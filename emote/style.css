@@ -1,0 +1,83 @@
+/* Emote — visual spec from DESIGN.md
+ *
+ * Window background: #000000 (pure black)
+ * Corner radius: 0 everywhere
+ * Window outline: 1px solid rgba(255,255,255,0.05)
+ * Drop shadow: none
+ * Palette: flat, monochrome, light text on black
+ */
+
+/* Base window and containers */
+window,
+.emote-root,
+.emote-sidebar,
+.emote-content {
+  background-color: #000000;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Single hairline border on the window surface only */
+window.emote-picker {
+  border: 1px solid rgba(255,255,255,0.05);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* All buttons and interactive elements: no rounded corners, flat */
+button,
+.emote-emoji-button {
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+button:hover,
+.emote-emoji-button:hover {
+  background-color: rgba(255,255,255,0.08);
+}
+
+/* Light monochrome text */
+label,
+.emote-category-label {
+  color: #e0e0e0;
+}
+
+/* Subtle selection highlight */
+.emote-emoji-button.selected,
+.emote-category-button:selected {
+  background-color: rgba(255,255,255,0.12);
+}
+
+/* Search entry */
+entry {
+  border-radius: 0;
+  background-color: rgba(255,255,255,0.05);
+  color: #e0e0e0;
+  border: 1px solid rgba(255,255,255,0.05);
+}
+
+entry:focus {
+  border-color: rgba(255,255,255,0.15);
+}
+
+/* Category sidebar */
+.emote-sidebar {
+  background-color: #0a0a0a;
+  border-right: 1px solid rgba(255,255,255,0.05);
+}
+
+.emote-category-button {
+  padding: 12px 16px;
+  text-align: left;
+}
+
+/* Emoji grid */
+.emote-grid {
+  background-color: #000000;
+}
+
+/* No accent colors anywhere */
+* {
+  -gtk-secondary-caret-color: #e0e0e0;
+}
