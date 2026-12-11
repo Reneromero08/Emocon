@@ -23,6 +23,7 @@ def main():
     query_value = None
     want_version = False
     want_auto_paste = False
+    want_selftest = False
 
     i = 1
     while i < len(sys.argv):
@@ -43,6 +44,10 @@ def main():
             want_auto_paste = True
             i += 1
             continue
+        if a == "--selftest":
+            want_selftest = True
+            i += 1
+            continue
         known_args.append(a)
         i += 1
 
@@ -53,6 +58,9 @@ def main():
     data_path = os.path.join(DATA_DIR, "data", "emoji.json")
     with open(data_path, encoding="utf-8") as f:
         emoji_data = json.load(f)
+
+    if want_selftest:
+        return _selftest(emoji_data, query_value)
 
     app = Adw.Application(application_id=APP_ID)
     app.connect("activate", lambda a: _on_activate(a, emoji_data, query_value, want_auto_paste))
@@ -76,6 +84,51 @@ def _on_activate(app, emoji_data, query_value, auto_paste):
         win._auto_paste = True
 
     GLib.timeout_add_seconds(30, lambda: (win.hide() or app.quit(), False)[1])
+
+
+def _selftest(emoji_data, query_value):
+    """Hidden selftest mode — print machine-readable JSON state and exit."""
+    from gi.repository import Gtk
+    from emocon.window import PickerWindow
+
+    app = Adw.Application(application_id=APP_ID)
+    app.connect("activate", lambda a: _selftest_activate(a, emoji_data, query_value))
+    return app.run([])
+
+
+def _selftest_activate(app, emoji_data, query_value):
+    from emocon.window import PickerWindow
+
+    win = PickerWindow(application=app, emoji_data=emoji_data)
+    win.present()
+
+    if query_value:
+        win.search_entry.set_text(query_value)
+        win._on_search_changed(win.search_entry)
+
+    # Let the window realize and process events
+    while GLib.MainContext.default().pending():
+        GLib.MainContext.default().iteration(False)
+
+    # Small delay to let layout settle
+    for _ in range(50):
+        GLib.MainContext.default().iteration(False)
+        GLib.usleep(10000)  # 10ms
+
+    # Test clipboard round-trip: click first emoji cell if on emoji tab
+    if win.current_tab == 0:
+        buttons = win._get_emoji_buttons()
+        if buttons:
+            buttons[0].emit("clicked")
+            # Let clipboard settle
+            for _ in range(20):
+                GLib.MainContext.default().iteration(False)
+                GLib.usleep(10000)
+
+    state = win.selftest_state()
+    print(json.dumps(state))
+    win.destroy()
+    app.quit()
 
 
 if __name__ == "__main__":

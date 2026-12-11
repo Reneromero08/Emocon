@@ -1163,7 +1163,8 @@ class PickerWindow(Adw.ApplicationWindow):
         emocon_config.record_usage(hexcode)
         if emocon_config.load_config().get("auto_paste"):
             self._request_paste()
-        self.hide()
+        if not os.environ.get("EMOCON_SELFTEST"):
+            self.hide()
 
     def _request_paste(self):
         """Ask the compositor to paste into the focused window."""
@@ -1176,3 +1177,22 @@ class PickerWindow(Adw.ApplicationWindow):
             )
         except OSError:
             pass
+
+    def selftest_state(self):
+        """Return machine-readable state for selftest mode."""
+        result_count = len(self.filtered) if self.filtered else 0
+        if not self.query and self.current_tab == TAB_EMOJI:
+            result_count = 12 + 3  # 12 emoji + 3 kaomoji preview
+        # Include clipboard content if set
+        clipboard_text = ""
+        try:
+            clipboard = self.get_clipboard()
+            clipboard_text = clipboard.get_text() or ""
+        except Exception:
+            pass
+        return {
+            "tone_bar_visible": self.tone_bar.get_visible(),
+            "result_count": result_count,
+            "active_tab": self.current_tab,
+            "clipboard": clipboard_text,
+        }

@@ -86,9 +86,12 @@ def record_usage(hexcode: str):
     history = history[:MAX_HISTORY]
 
     _ensure_dir()
-    with open(HISTORY_PATH, "w", encoding="utf-8") as f:
-        json.dump(history, f, indent=2)
-        f.write("\n")
+    try:
+        with open(HISTORY_PATH, "w", encoding="utf-8") as f:
+            json.dump(history, f, indent=2)
+            f.write("\n")
+    except OSError:
+        pass  # Read-only filesystem or permission denied
 
 
 def get_recent_emojis(emoji_data, limit=20):

@@ -35,6 +35,8 @@ Configuration lives in `~/.config/emocon/`:
 
 ## Development
 
+Run `make check` before claiming done.
+
 ```bash
 # Verify identity, defect fixes, clean-room compliance
 bash verify-emocon.sh
