@@ -192,8 +192,8 @@ class PickerWindow(Adw.ApplicationWindow):
     def __init__(self, emoji_data=None, **kwargs):
         super().__init__(**kwargs)
         self.set_title("Emocon")
-        # Defect 7: window size 363x404
-        self.set_default_size(363, 404)
+        # Defect 7: window size adjusted for 6-column grid
+        self.set_default_size(424, 404)
         self.set_resizable(False)
         self.add_css_class("emocon-root")
 
