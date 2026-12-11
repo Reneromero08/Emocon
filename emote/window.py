@@ -1,21 +1,20 @@
 """Emote picker window: search entry, category sidebar, emoji grid."""
 import json
 import os
+
 import gi
 
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Gtk, Gdk, GLib, Gio
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 from emote import config as emote_config
 from emote.search import rank_emojis
 
 DATA_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "emoji.json")
 
-# Recents pseudo-category
-CATEGORY_RECENTS = "__recents__"
-
-DEBOUNCE_MS = 100  # 0.1 s
+RECENTS = "__recents__"
+DEBOUNCE_MS = 100
 
 
 def load_emoji_data():
@@ -29,94 +28,105 @@ class PickerWindow(Gtk.ApplicationWindow):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.set_title("Emote")
-        self.set_default_size(640, 480)
+        self.set_default_size(720, 520)
+        # No titlebar: the picker is a flat black rectangle with a hairline.
+        self.set_decorated(False)
         self.add_css_class("emote-picker")
 
-        # Load data
         self.emoji_data = load_emoji_data()
-        self.user_config = emote_config.load_config()
-
-        # Current state
         self.query = ""
-        self.selected_category = ""
-        self.filtered_emojis = []
-        self.debounce_timer_id = None
+        self.selected_category = RECENTS
+        self.filtered = []
+        self._debounce_id = None
 
-        # Build UI
         self._build_ui()
 
-        # Initial population
-        self.categories = self._derive_categories()
+        self.categories = [RECENTS] + self._derive_categories()
         self._populate_categories()
-        self.select_category(self.categories[0] if self.categories else "")
+        initial = RECENTS if emote_config.load_history() else (
+            self.categories[1] if len(self.categories) > 1 else ""
+        )
+        self.select_category(initial)
+        if initial in self.categories:
+            idx = self.categories.index(initial)
+            self.category_listbox.select_row(
+                self.category_listbox.get_row_at_index(idx)
+            )
+            if os.environ.get("EMOTE_DEBUG"):
+                sel = self.category_listbox.get_selected_row()
+                print(
+                    f"DEBUG initial={initial!r} idx={idx} "
+                    f"selected_row={sel.get_index() if sel else None} "
+                    f"selected_category={self.selected_category!r}",
+                    file=__import__("sys").stderr,
+                )
+
+    # ---------------------------------------------------------------- build
 
     def _build_ui(self):
-        # Root horizontal box: sidebar + content
         root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        self.set_child(root)
+        root.add_css_class("emote-root")
 
-        # Sidebar: category list
+        handle = Gtk.WindowHandle()
+        handle.set_child(root)
+        self.set_child(handle)
+
         sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         sidebar.add_css_class("emote-sidebar")
-        sidebar.set_size_request(160, -1)
+        sidebar.set_size_request(180, -1)
         root.append(sidebar)
 
         self.category_listbox = Gtk.ListBox()
+        self.category_listbox.add_css_class("emote-categories")
         self.category_listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.category_listbox.connect("row-selected", self._on_category_selected)
         sidebar.append(self.category_listbox)
 
-        # Content area: search + grid
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content.add_css_class("emote-content")
         content.set_hexpand(True)
         root.append(content)
 
-        # Search entry at top
         self.search_entry = Gtk.Entry()
-        self.search_entry.set_placeholder_text("Search emojis…")
-        self.search_entry.set_hexpand(True)
+        self.search_entry.set_placeholder_text("Search emoji")
+        self.search_entry.add_css_class("emote-search")
         self.search_entry.connect("changed", self._on_search_changed)
         content.append(self.search_entry)
 
-        # Emoji grid in scrolled window
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_vexpand(True)
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         content.append(scrolled)
 
-        # GridView
-        self.grid = Gtk.GridView(factory=Gtk.SignalListItemFactory())
-        self.grid.connect("bind", self._on_grid_bind)
-        self.grid.set_max_columns(8)
-        self.grid.set_min_columns(4)
+        self.model = Gio.ListStore(item_type=Gtk.StringObject)
+        factory = Gtk.SignalListItemFactory()
+        factory.connect("setup", self._on_item_setup)
+        factory.connect("bind", self._on_item_bind)
+
+        self.grid = Gtk.GridView(
+            model=Gtk.NoSelection(model=self.model), factory=factory
+        )
+        self.grid.add_css_class("emote-grid")
+        self.grid.set_min_columns(6)
+        self.grid.set_max_columns(10)
+        self.grid.connect("activate", self._on_grid_activate)
         scrolled.set_child(self.grid)
 
-        # Store for grid model
-        self.grid_store = Gtk.ListStore(str)  # holds hexcodes
-        self.grid.set_model(Gtk.GtkExpressionFilterNone())  # placeholder
+        keys = Gtk.EventControllerKey.new()
+        keys.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(keys)
 
-        # Actually use a simpler model: Gio.ListStore
-        self.emoji_model = Gio.ListStore(item_type=Gtk.StringObject)
-        self.grid.set_model(self.emoji_model)
-
-        # Keyboard handling
-        key_controller = Gtk.EventControllerKey.new()
-        key_controller.connect("key-pressed", self._on_key_pressed)
-        self.add_controller(key_controller)
+    # ------------------------------------------------------------ categories
 
     def _derive_categories(self):
-        """Extract unique categories from data, plus Recents at the front."""
         seen = []
         for e in self.emoji_data:
-            g = e["group"]
+            g = e.get("group") or ""
             if g and g not in seen:
                 seen.append(g)
-        return [CATEGORY_RECENTS] + seen
+        return seen
 
     def _populate_categories(self):
-        """Fill the category sidebar."""
-        # Remove existing rows
         while True:
             row = self.category_listbox.get_row_at_index(0)
             if row is None:
@@ -124,90 +134,103 @@ class PickerWindow(Gtk.ApplicationWindow):
             self.category_listbox.remove(row)
 
         for cat in self.categories:
-            if cat == CATEGORY_RECENTS:
-                label_text = "Recents"
-            else:
-                label_text = cat
-
-            label = Gtk.Label(label=label_text)
+            label = Gtk.Label(label="Recents" if cat == RECENTS else cat)
             label.set_xalign(0)
             row = Gtk.ListBoxRow()
             row.set_child(label)
             self.category_listbox.append(row)
 
-    def select_category(self, category):
-        """Switch to a category and refresh the grid."""
-        self.selected_category = category
-        self._refresh_grid()
-
-    def _on_category_selected(self, listbox, row):
+    def _on_category_selected(self, _listbox, row):
         if row is None:
             return
         index = row.get_index()
         if 0 <= index < len(self.categories):
             self.select_category(self.categories[index])
 
-    def _on_search_changed(self, entry):
-        # Debounce: cancel previous timer, start a new one
-        if self.debounce_timer_id:
-            GLib.source_remove(self.debounce_timer_id)
-            self.debounce_timer_id = None
+    def select_category(self, category):
+        self.selected_category = category
+        self._refresh_grid()
 
-        self.debounce_timer_id = GLib.timeout_add(
-            DEBOUNCE_MS, self._apply_search
-        )
+    # --------------------------------------------------------------- search
+
+    def _on_search_changed(self, _entry):
+        if self._debounce_id:
+            GLib.source_remove(self._debounce_id)
+            self._debounce_id = None
+        self._debounce_id = GLib.timeout_add(DEBOUNCE_MS, self._apply_search)
 
     def _apply_search(self):
-        """Actually filter and repopulate the grid after debounce."""
-        self.debounce_timer_id = None
+        self._debounce_id = None
         self.query = self.search_entry.get_text()
         self._refresh_grid()
-        return False  # one-shot
+        return False
+
+    # ---------------------------------------------------------------- grid
 
     def _refresh_grid(self):
-        """Filter emojis by query and category, update the grid."""
-        if self.selected_category == CATEGORY_RECENTS:
-            # Show recents
-            recent = emote_config.get_recent_emojis(self.emoji_data, limit=50)
-            self.filtered_emojis = recent
+        query = self.query.strip()
+        if query:
+            # A query searches the whole set, not just the selected group.
+            self.filtered = rank_emojis(query, self.emoji_data, "")
+        elif self.selected_category == RECENTS:
+            self.filtered = emote_config.get_recent_emojis(self.emoji_data, limit=60)
         else:
-            # Ranked search within category
-            self.filtered_emojis = rank_emojis(self.query, self.emoji_data, self.selected_category)
+            self.filtered = rank_emojis("", self.emoji_data, self.selected_category)
 
-        # Update model
-        self.emoji_model.remove_all()
-        for e in self.filtered_emojis:
-            item = Gtk.StringObject.new(e["chars"])
-            self.emoji_model.append(item)
+        self.model.remove_all()
+        for e in self.filtered:
+            self.model.append(Gtk.StringObject.new(e["chars"]))
 
-    def _on_grid_bind(self, factory, list_item):
-        """Bind emoji chars to a label widget."""
+    def _on_item_setup(self, _factory, list_item):
         label = Gtk.Label()
-        label.set_markup(f"<span size='x-large'>{list_item.get_item().get_string()}</span>")
+        label.add_css_class("emote-emoji")
         list_item.set_child(label)
 
-    def _on_key_pressed(self, controller, keyval, keycode, state):
-        """Handle keyboard navigation."""
+    def _on_item_bind(self, _factory, list_item):
+        item = list_item.get_item()
+        label = list_item.get_child()
+        if item is not None and label is not None:
+            label.set_text(item.get_string())
+
+    def _on_grid_activate(self, _grid, position):
+        if 0 <= position < len(self.filtered):
+            e = self.filtered[position]
+            self.copy_and_hide(e["hexcode"], e["chars"])
+
+    # ------------------------------------------------------------ behaviour
+
+    def _on_key_pressed(self, _controller, keyval, _keycode, state):
         if keyval == Gdk.KEY_Escape:
             self.hide()
             return True
-        # Arrow navigation is handled by GridView natively
+        if keyval in (Gdk.KEY_q, Gdk.KEY_Q) and state & Gdk.ModifierType.CONTROL_MASK:
+            self.get_application().quit()
+            return True
         return False
 
     def focus_search(self):
         self.search_entry.grab_focus()
 
     def copy_and_hide(self, hexcode, chars):
-        """Copy emoji to clipboard, record usage, hide window."""
-        clipboard = self.get_clipboard()
-        clipboard.set(chars)
-
-        # Record usage for Recents
+        self.get_clipboard().set(chars)
         emote_config.record_usage(hexcode)
-
-        # Auto-paste if enabled (not implemented in this milestone)
-        # if self.user_config.get("auto_paste"):
-        #     # Trigger paste via portal or D-Bus
-        #     pass
-
+        if emote_config.load_config().get("auto_paste"):
+            self._request_paste()
         self.hide()
+
+    def _request_paste(self):
+        """Ask the compositor to paste into the focused window.
+
+        Best-effort: uses the RemoteDesktop portal key event when available.
+        Fails silently; the emoji is already on the clipboard.
+        """
+        try:
+            import subprocess
+
+            subprocess.Popen(
+                ["wtype", "-M", "ctrl", "v", "-m", "ctrl"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass

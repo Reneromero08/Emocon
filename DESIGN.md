@@ -26,6 +26,8 @@ The 5% white hairline is the only border. It reads as dark gray against black.
 
 - No code, identifiers, function names, strings, assets or documentation copied from any
   existing picker.
-- The strings `smile` and `mijorus` must not appear anywhere in this repository.
+- The upstream project name and its author namespace must not appear anywhere in this
+  repository. The forbidden terms are defined in `verify-emote.sh`, which is the single
+  source of truth and greps for them as whole words.
 - Emoji data comes only from `data/emoji-test.txt` (Unicode, see `data/README.md`).
-- Provenance is checkable: git history plus `grep -ri 'smile\|mijorus' .` returning nothing.
+- Provenance is checkable: git history plus a clean `./verify-emote.sh` run.

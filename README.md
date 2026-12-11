@@ -86,3 +86,21 @@ bash verify-emote.sh
 ## License
 
 This project is a clean-room implementation. No code was copied from any upstream emoji picker.
+
+## Running
+
+```bash
+python3 tools/build_emoji.py     # regenerate data/emoji.json from Unicode data
+python3 emote.py                 # open the picker
+python3 emote.py --query rocket  # open with a prefilled search
+python3 emote.py --version
+```
+
+Keys: type to search, arrows to move, Enter to copy and close, Esc to close, Ctrl+Q to quit.
+
+## Verification
+
+```bash
+./verify-emote.sh                # identity, history, hashes, clean-room grep
+GDK_BACKEND=x11 python3 tools/verify_copy.py   # clipboard + history round trip
+```

@@ -1,83 +1,108 @@
 /* Emote — visual spec from DESIGN.md
- *
- * Window background: #000000 (pure black)
- * Corner radius: 0 everywhere
- * Window outline: 1px solid rgba(255,255,255,0.05)
- * Drop shadow: none
- * Palette: flat, monochrome, light text on black
+ * background #000000 · radius 0 · 1px rgba(255,255,255,0.05) outline · no shadow
  */
 
-/* Base window and containers */
-window,
-.emote-root,
-.emote-sidebar,
-.emote-content {
-  background-color: #000000;
-  border-radius: 0;
-  box-shadow: none;
-}
-
-/* Single hairline border on the window surface only */
 window.emote-picker {
-  border: 1px solid rgba(255,255,255,0.05);
-  border-radius: 0;
-  box-shadow: none;
-}
-
-/* All buttons and interactive elements: no rounded corners, flat */
-button,
-.emote-emoji-button {
-  border-radius: 0;
-  box-shadow: none;
-  background: transparent;
-}
-
-button:hover,
-.emote-emoji-button:hover {
-  background-color: rgba(255,255,255,0.08);
-}
-
-/* Light monochrome text */
-label,
-.emote-category-label {
-  color: #e0e0e0;
-}
-
-/* Subtle selection highlight */
-.emote-emoji-button.selected,
-.emote-category-button:selected {
-  background-color: rgba(255,255,255,0.12);
-}
-
-/* Search entry */
-entry {
-  border-radius: 0;
-  background-color: rgba(255,255,255,0.05);
-  color: #e0e0e0;
-  border: 1px solid rgba(255,255,255,0.05);
-}
-
-entry:focus {
-  border-color: rgba(255,255,255,0.15);
-}
-
-/* Category sidebar */
-.emote-sidebar {
-  background-color: #0a0a0a;
-  border-right: 1px solid rgba(255,255,255,0.05);
-}
-
-.emote-category-button {
-  padding: 12px 16px;
-  text-align: left;
-}
-
-/* Emoji grid */
-.emote-grid {
   background-color: #000000;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 0;
+  box-shadow: none;
 }
 
-/* No accent colors anywhere */
-* {
-  -gtk-secondary-caret-color: #e0e0e0;
+window.emote-picker:backdrop {
+  background-color: #000000;
+  border-color: rgba(255, 255, 255, 0.05);
+}
+
+.emote-root,
+.emote-content,
+.emote-grid,
+scrolledwindow {
+  background-color: #000000;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Sidebar: same black, separated by a hairline only */
+.emote-sidebar {
+  background-color: #000000;
+  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 0;
+}
+
+/* Category list */
+.emote-categories {
+  background-color: transparent;
+  border-radius: 0;
+}
+
+.emote-categories row {
+  background-color: transparent;
+  border-radius: 0;
+  padding: 8px 14px;
+}
+
+.emote-categories row label {
+  color: #9a9a9a;
+  font-size: 13px;
+}
+
+.emote-categories row:hover label {
+  color: #e6e6e6;
+}
+
+.emote-categories row:selected {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+.emote-categories row:selected label {
+  color: #ffffff;
+}
+
+/* Search */
+entry.emote-search {
+  background-color: #000000;
+  color: #ffffff;
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 10px 14px;
+  font-size: 14px;
+}
+
+entry.emote-search:focus,
+entry.emote-search:focus-within {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: none;
+  outline: none;
+}
+
+entry.emote-search placeholder {
+  color: #6b6b6b;
+}
+
+/* Emoji cells */
+.emote-emoji {
+  font-size: 26px;
+  padding: 6px;
+}
+
+.emote-grid > child:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.emote-grid > child:selected {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+/* No rounded corners anywhere, no accent chrome */
+button,
+entry,
+list,
+listbox,
+row,
+popover,
+scrollbar {
+  border-radius: 0;
 }
