@@ -8,25 +8,25 @@
 
 /* ------------------------------------------------------------- panel card */
 
-.emote-panel {
+.emocon-panel {
   background-color: @window_bg_color;
   border: 1px solid alpha(@dim_label_color, 0.25);
   border-radius: 10px;
 }
 
-.emote-panel:backdrop {
+.emocon-panel:backdrop {
   background-color: @window_bg_color;
 }
 
 /* ------------------------------------------------------------ title row */
 
-.emote-title {
+.emocon-title {
   color: @heading_color;
   font-size: 13px;
   font-weight: 600;
 }
 
-.emote-titlebtn {
+.emocon-titlebtn {
   min-width: 22px;
   min-height: 22px;
   padding: 0;
@@ -37,18 +37,25 @@
   box-shadow: none;
 }
 
-.emote-titlebtn:hover {
+.emocon-titlebtn:hover {
   background-color: alpha(@dim_label_color, 0.12);
   color: @heading_color;
 }
 
-.emote-titlebtn:active {
+.emocon-titlebtn:active {
   background-color: alpha(@dim_label_color, 0.2);
 }
 
 /* ------------------------------------------------------------- tab strip */
 
-.emote-tab {
+.emocon-tabstrip {
+  background: none;
+  border-bottom: 1px solid alpha(@dim_label_color, 0.15);
+  padding: 0 4px;
+  min-height: 34px;
+}
+
+.emocon-tab {
   min-width: 34px;
   min-height: 30px;
   padding: 2px 6px;
@@ -60,16 +67,16 @@
   font-size: 15px;
 }
 
-.emote-tab:hover {
+.emocon-tab:hover {
   background-color: alpha(@dim_label_color, 0.1);
   color: @heading_color;
 }
 
-.emote-tab:checked {
+.emocon-tab:checked {
   color: @heading_color;
 }
 
-.emote-tabindicator {
+.emocon-tabindicator {
   background-color: @accent_color;
   border-radius: 2px;
   min-width: 16px;
@@ -78,7 +85,7 @@
 
 /* ---------------------------------------------------------------- search */
 
-.emote-search {
+.emocon-search {
   background-color: @view_bg_color;
   color: @view_fg_color;
   border: 1px solid alpha(@dim_label_color, 0.3);
@@ -88,24 +95,24 @@
   box-shadow: none;
 }
 
-.emote-search:focus-within {
+.emocon-search:focus-within {
   border-color: @accent_color;
   box-shadow: none;
 }
 
-.emote-search image {
+.emocon-search image {
   color: @dim_label_color;
 }
 
 /* ------------------------------------------------------- section headers */
 
-.emote-section {
+.emocon-section {
   color: @heading_color;
   font-size: 13px;
   font-weight: 600;
 }
 
-.emote-chev {
+.emocon-chev {
   min-width: 22px;
   min-height: 22px;
   padding: 0;
@@ -116,44 +123,44 @@
   color: @dim_label_color;
 }
 
-.emote-chev:hover {
+.emocon-chev:hover {
   background-color: alpha(@dim_label_color, 0.12);
   color: @heading_color;
 }
 
 /* ------------------------------------------------------------ emoji grid */
 
-.emote-grid {
+.emocon-grid {
   background: none;
 }
 
-.emote-cell {
-  min-width: 40px;
-  min-height: 40px;
+.emocon-cell {
+  min-width: 36px;
+  min-height: 36px;
   padding: 0;
   border-radius: 8px;
   background: none;
   border: 2px solid transparent;
   box-shadow: none;
-  font-size: 26px;
+  font-size: 18px;
 }
 
-.emote-cell:hover {
+.emocon-cell:hover {
   background-color: alpha(@dim_label_color, 0.1);
 }
 
-.emote-cell:selected {
+.emocon-cell:selected {
   background-color: alpha(@dim_label_color, 0.14);
   border-color: @accent_color;
 }
 
-.emote-cell:focus-visible {
+.emocon-cell:focus-visible {
   outline: none;
 }
 
 /* ------------------------------------------------------------ skin tones */
 
-.emote-tone {
+.emocon-tone {
   min-width: 22px;
   min-height: 22px;
   padding: 0;
@@ -162,17 +169,17 @@
   box-shadow: none;
 }
 
-.emote-tone:hover {
+.emocon-tone:hover {
   border-color: alpha(@dim_label_color, 0.4);
 }
 
-.emote-tone:checked {
+.emocon-tone:checked {
   border-color: @accent_color;
 }
 
 /* ------------------------------------------------------ category buttons */
 
-.emote-cat {
+.emocon-cat {
   min-width: 56px;
   min-height: 56px;
   padding: 0;
@@ -183,20 +190,20 @@
   font-size: 24px;
 }
 
-.emote-cat:hover {
+.emocon-cat:hover {
   background-color: alpha(@dim_label_color, 0.16);
 }
 
-.emote-cat:active {
+.emocon-cat:active {
   background-color: alpha(@dim_label_color, 0.24);
 }
 
-.emote-catlabel {
+.emocon-catlabel {
   color: @dim_label_color;
   font-size: 11px;
 }
 
-.emote-back {
+.emocon-back {
   min-width: 26px;
   min-height: 26px;
   padding: 0;
@@ -207,14 +214,14 @@
   color: @dim_label_color;
 }
 
-.emote-back:hover {
+.emocon-back:hover {
   background-color: alpha(@dim_label_color, 0.12);
   color: @heading_color;
 }
 
 /* ----------------------------------------------------- chips and text grids */
 
-.emote-chip {
+.emocon-chip {
   min-height: 26px;
   padding: 2px 10px;
   border-radius: 13px;
@@ -225,16 +232,16 @@
   font-size: 12px;
 }
 
-.emote-chip:hover {
+.emocon-chip:hover {
   background-color: alpha(@dim_label_color, 0.16);
 }
 
-.emote-chip:checked {
+.emocon-chip:checked {
   background-color: alpha(@accent_color, 0.18);
   color: @accent_color;
 }
 
-.emote-textcell {
+.emocon-textcell {
   min-height: 30px;
   padding: 2px 8px;
   border-radius: 6px;
@@ -245,50 +252,50 @@
   font-size: 13px;
 }
 
-.emote-textcell:hover {
+.emocon-textcell:hover {
   background-color: alpha(@dim_label_color, 0.1);
 }
 
-.emote-textcell:selected {
+.emocon-textcell:selected {
   background-color: alpha(@dim_label_color, 0.14);
   border-color: @accent_color;
 }
 
 /* --------------------------------------------------------- empty states */
 
-.emote-empty-title {
+.emocon-empty-title {
   color: @heading_color;
   font-size: 15px;
   font-weight: 600;
 }
 
-.emote-empty-body {
+.emocon-empty-body {
   color: @dim_label_color;
   font-size: 12px;
 }
 
-.emote-empty-icon {
+.emocon-empty-icon {
   color: @dim_label_color;
   font-size: 40px;
 }
 
-.emote-empty-icon-warning {
+.emocon-empty-icon-warning {
   color: @dim_label_color;
   font-size: 40px;
 }
 
 /* ---------------------------------------------------------------- misc */
 
-.emote-separator {
+.emocon-separator {
   background-color: alpha(@dim_label_color, 0.2);
   min-height: 1px;
 }
 
-.emote-scroll > scrollbar {
+.emocon-scroll > scrollbar {
   background: none;
   border: none;
 }
 
-window.emote-root {
-  background-color: transparent;
+window.emocon-root {
+  background-color: @window_bg_color;
 }

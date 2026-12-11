@@ -24,7 +24,7 @@ EXPECTED = "\U0001F680"
 
 
 def main():
-    app = Adw.Application(application_id="io.github.reneshizzle.Emote.Test")
+    app = Adw.Application(application_id="io.github.reneshizzle.Emocon.Test")
 
     def on_activate(_app):
         win = PickerWindow(application=app)

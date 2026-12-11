@@ -1,8 +1,8 @@
-# Emote — design
+# Emocon — design
 
 ## Visual language
 
-Emote follows the desktop's system colour scheme (light or dark) using
+Emocon follows the desktop's system colour scheme (light or dark) using
 libadwaita's standard colour tokens. Nothing is hard-coded to a scheme.
 
 | Property | Value |
@@ -52,18 +52,18 @@ tabs; the active tab gets a 2–3px accent-blue underline ~16px wide.
 
 | Layer | Value |
 |---|---|
-| Display name | Emote |
-| Application id | `io.github.reneshizzle.Emote` |
-| Desktop id | `io.github.reneshizzle.Emote.desktop` |
-| Config dir | `~/.config/emote/` |
-| Entry point | `emote.py` |
+| Display name | Emocon |
+| Application id | `io.github.reneshizzle.Emocon` |
+| Desktop id | `io.github.reneshizzle.Emocon.desktop` |
+| Config dir | `~/.config/emocon/` |
+| Entry point | `emocon.py` |
 
 ## Clean-room rules
 
 - No code, identifiers, function names, strings, assets or documentation copied from any
   existing picker.
 - The upstream project name and its author namespace must not appear anywhere in this
-  repository. The forbidden terms are defined in `verify-emote.sh`, which is the single
+  repository. The forbidden terms are defined in `verify-emocon.sh`, which is the single
   source of truth and greps for them as whole words.
 - Emoji data comes only from `data/emoji-test.txt` (Unicode, see `data/README.md`).
-- Provenance is checkable: git history plus a clean `./verify-emote.sh` run.
+- Provenance is checkable: git history plus a clean `./verify-emocon.sh` run.

@@ -1,13 +1,13 @@
 """User config and history persistence for Emote.
 
-Config: ~/.config/emote/config.json
-History: ~/.config/emote/history.json (most-recent-first, capped at 30)
+Config: ~/.config/emocon/config.json
+History: ~/.config/emocon/history.json (most-recent-first, capped at 30)
 """
 import json
 import os
 import time
 
-CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "emote")
+CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "emocon")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 HISTORY_PATH = os.path.join(CONFIG_DIR, "history.json")
 
