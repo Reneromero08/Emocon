@@ -361,6 +361,9 @@ class PickerWindow(Adw.ApplicationWindow):
         keys.connect("key-pressed", self._on_key_pressed)
         self.add_controller(keys)
 
+        # Click-outside-to-close: hide when the window loses focus.
+        self.connect("notify::has-focus", self._on_focus_notify)
+
     def _build_title_row(self):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         row.set_margin_top(8)
@@ -576,6 +579,7 @@ class PickerWindow(Adw.ApplicationWindow):
             btn = Gtk.Button(label=e["chars"])
             btn.add_css_class("emote-cell")
             btn.set_tooltip_text(e["name"])
+            btn._emoji_data = e
             btn.connect("clicked", self._on_emoji_clicked, e)
             grid.append(btn)
 
@@ -633,8 +637,8 @@ class PickerWindow(Adw.ApplicationWindow):
         # This would be implemented when tone selection is active
         pass
 
-    def _add_section_header(self, parent, title):
-        """Add a section header with optional expand button."""
+    def _add_section_header(self, parent, title, collapsible=False, content_box=None):
+        """Add a section header row; optionally with a chevron that toggles content."""
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         row.set_margin_top(8)
         row.set_margin_bottom(4)
@@ -645,7 +649,23 @@ class PickerWindow(Adw.ApplicationWindow):
         label.set_xalign(0)
         row.append(label)
 
+        if collapsible and content_box is not None:
+            chevron = Gtk.Button()
+            chevron.add_css_class("flat")
+            chevron.set_icon_name("go-down-symbolic")
+            chevron.set_valign(Gtk.Align.CENTER)
+            chevron.connect("clicked", self._on_section_chevron, content_box)
+            row.append(chevron)
+
         parent.append(row)
+        return row
+
+    def _on_section_chevron(self, button, content_box):
+        """Toggle visibility of a collapsible section's content."""
+        visible = content_box.get_visible()
+        content_box.set_visible(not visible)
+        icon = "go-up-symbolic" if visible else "go-down-symbolic"
+        button.set_icon_name(icon)
 
     def _add_empty_state(self, parent, title, body):
         """Add an empty state message."""
@@ -804,7 +824,72 @@ class PickerWindow(Adw.ApplicationWindow):
         if keyval in (Gdk.KEY_q, Gdk.KEY_Q) and state & Gdk.ModifierType.CONTROL_MASK:
             self.get_application().quit()
             return True
+
+        # Arrow key navigation within the current grid
+        if keyval in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
+            self._navigate_grid(keyval)
+            return True
+
+        # Enter to select currently focused emoji
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            focused = self.get_focus()
+            if focused and hasattr(focused, "_emoji_data"):
+                e = focused._emoji_data
+                self.copy_and_hide(e["hexcode"], e["chars"])
+                return True
+
         return False
+
+    def _navigate_grid(self, keyval):
+        """Move focus between emoji cells using the arrow keys."""
+        buttons = self._get_emoji_buttons()
+        if not buttons:
+            return
+
+        current = self.get_focus()
+        try:
+            index = buttons.index(current)
+        except ValueError:
+            index = -1
+
+        columns = 6
+        if keyval == Gdk.KEY_Left:
+            new_index = index - 1 if index > 0 else len(buttons) - 1
+        elif keyval == Gdk.KEY_Right:
+            new_index = (index + 1) % len(buttons)
+        elif keyval == Gdk.KEY_Up:
+            new_index = index - columns if index - columns >= 0 else index
+        elif keyval == Gdk.KEY_Down:
+            new_index = index + columns if index + columns < len(buttons) else index
+
+        if 0 <= new_index < len(buttons):
+            buttons[new_index].grab_focus()
+
+    def _get_emoji_buttons(self):
+        """Collect emoji cell buttons from the currently visible view, in order."""
+        buttons = []
+        view = self.content_stack.get_visible_child_name()
+        if view == "emoji":
+            self._collect_emoji_buttons(self.emoji_box, buttons)
+        elif view == "category":
+            self._collect_emoji_buttons(self.category_box, buttons)
+        return buttons
+
+    def _collect_emoji_buttons(self, widget, buttons):
+        """Recursively collect widgets carrying _emoji_data."""
+        if widget is None:
+            return
+        if hasattr(widget, "_emoji_data"):
+            buttons.append(widget)
+        child = widget.get_first_child()
+        while child is not None:
+            self._collect_emoji_buttons(child, buttons)
+            child = child.get_next_sibling()
+
+    def _on_focus_notify(self, _window, _param):
+        """Hide the panel when it loses focus (click-outside-to-close)."""
+        if not self.has_focus():
+            self.hide()
 
     def focus_search(self):
         self.search_entry.grab_focus()
