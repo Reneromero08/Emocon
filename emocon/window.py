@@ -41,10 +41,10 @@ TAB_CLIPBOARD = 5
 
 TAB_ICONS = [
     "face-smile-big-symbolic",      # Emoji (smiley face)
-    "input-keyboard-symbolic",      # Kaomoji (keyboard)
-    "image-x-generic-symbolic",     # GIF (image)
-    "format-text-plaintext-symbolic",  # Text emoticons
-    "view-grid-symbolic",           # Symbols (grid)
+    "face-cool-symbolic",           # Kaomoji (cool face - text emoticons like ;-))
+    "image-x-generic-symbolic",     # GIF (image icon - represents GIF content)
+    "format-text-plaintext-symbolic",  # Text emoticons (text representation)
+    "starred-symbolic",             # Symbols (star - represents special symbols)
     "edit-paste-symbolic",          # Clipboard
 ]
 
@@ -182,10 +182,64 @@ TONE_COLORS = [
 
 
 def load_emoji_data():
+    """Load emoji data and filter entries by font coverage."""
     if not os.path.exists(DATA_PATH):
         return []
     with open(DATA_PATH, encoding="utf-8") as f:
-        return json.load(f)
+        emoji_data = json.load(f)
+
+    # Filter entries by font coverage: query Pango font coverage at load time
+    # and drop entries whose codepoints are not covered by the installed emoji font
+    try:
+        from fontTools.ttLib import TTFont
+
+        # Find the emoji font (Noto Color Emoji)
+        font_paths = [
+            "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/truetype/noto/NotoColorEmoji-Regular.ttf",
+        ]
+        font_path = None
+        for path in font_paths:
+            if os.path.exists(path):
+                font_path = path
+                break
+
+        if font_path:
+            font = TTFont(font_path, fontNumber=0)
+            cmap = font.getBestCmap()
+
+            # Filter: keep only entries whose first codepoint is in the font's cmap
+            filtered = []
+            dropped_count = 0
+            for entry in emoji_data:
+                # Extract first codepoint from hexcode (e.g., "1F600" or "1F468 200D 1F469")
+                hexcode = entry.get("hexcode", "")
+                if not hexcode:
+                    filtered.append(entry)
+                    continue
+
+                # Get first codepoint
+                first_cp = int(hexcode.split()[0], 16)
+
+                # Check if this codepoint is covered by the font
+                if first_cp in cmap:
+                    filtered.append(entry)
+                else:
+                    dropped_count += 1
+
+            # Report the number of dropped entries
+            if dropped_count > 0:
+                print(f"Filtered {dropped_count} emoji entries not covered by installed emoji font")
+
+            return filtered
+    except ImportError:
+        # fontTools not available, return unfiltered data
+        pass
+    except Exception as e:
+        # Font coverage check failed, return unfiltered data
+        print(f"Warning: Could not check font coverage: {e}")
+
+    return emoji_data
 
 
 class PickerWindow(Adw.ApplicationWindow):
