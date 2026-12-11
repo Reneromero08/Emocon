@@ -43,7 +43,7 @@ TAB_ICONS = [
     "face-smile-big-symbolic",      # Emoji (smiley face)
     "face-cool-symbolic",           # Kaomoji (cool face - text emoticons like ;-))
     "image-x-generic-symbolic",     # GIF (image icon - represents GIF content)
-    "format-text-plaintext-symbolic",  # Text emoticons (text representation)
+    "face-wink-symbolic",           # Text emoticons (wink face - represents text emoticon style)
     "starred-symbolic",             # Symbols (star - represents special symbols)
     "edit-paste-symbolic",          # Clipboard
 ]
@@ -182,18 +182,30 @@ TONE_COLORS = [
 
 
 def load_emoji_data():
-    """Load emoji data and filter entries by font coverage."""
+    """Load emoji data and filter entries by font coverage and dotted circle rendering."""
     if not os.path.exists(DATA_PATH):
         return []
     with open(DATA_PATH, encoding="utf-8") as f:
         emoji_data = json.load(f)
 
-    # Filter entries by font coverage: query Pango font coverage at load time
-    # and drop entries whose codepoints are not covered by the installed emoji font
+    # Filter entries by font coverage and dotted circle rendering
+    filtered = []
+    font_dropped = 0
+    circle_dropped = 0
+
+    # Check for combining marks that would render as dotted circles
+    combining_ranges = [
+        (0x0300, 0x036F),  # Combining Diacritical Marks
+        (0x1AB0, 0x1AFF),  # Combining Diacritical Marks Extended
+        (0x1DC0, 0x1DFF),  # Combining Diacritical Marks Supplement
+        (0x20D0, 0x20FF),  # Combining Diacritical Marks for Symbols
+        (0xFE20, 0xFE2F),  # Combining Half Marks
+    ]
+
+    # Find the emoji font (Noto Color Emoji)
     try:
         from fontTools.ttLib import TTFont
 
-        # Find the emoji font (Noto Color Emoji)
         font_paths = [
             "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
             "/usr/share/fonts/truetype/noto/NotoColorEmoji-Regular.ttf",
@@ -208,11 +220,7 @@ def load_emoji_data():
             font = TTFont(font_path, fontNumber=0)
             cmap = font.getBestCmap()
 
-            # Filter: keep only entries whose first codepoint is in the font's cmap
-            filtered = []
-            dropped_count = 0
             for entry in emoji_data:
-                # Extract first codepoint from hexcode (e.g., "1F600" or "1F468 200D 1F469")
                 hexcode = entry.get("hexcode", "")
                 if not hexcode:
                     filtered.append(entry)
@@ -221,25 +229,70 @@ def load_emoji_data():
                 # Get first codepoint
                 first_cp = int(hexcode.split()[0], 16)
 
+                # Check if this entry is a combining mark (would render as dotted circle)
+                is_combining = False
+                for start, end in combining_ranges:
+                    if start <= first_cp <= end:
+                        is_combining = True
+                        break
+
+                if is_combining:
+                    circle_dropped += 1
+                    continue
+
                 # Check if this codepoint is covered by the font
                 if first_cp in cmap:
                     filtered.append(entry)
                 else:
-                    dropped_count += 1
+                    font_dropped += 1
+        else:
+            # No font found, keep all non-combining entries
+            for entry in emoji_data:
+                hexcode = entry.get("hexcode", "")
+                if not hexcode:
+                    filtered.append(entry)
+                    continue
 
-            # Report the number of dropped entries
-            if dropped_count > 0:
-                print(f"Filtered {dropped_count} emoji entries not covered by installed emoji font")
+                first_cp = int(hexcode.split()[0], 16)
+                is_combining = False
+                for start, end in combining_ranges:
+                    if start <= first_cp <= end:
+                        is_combining = True
+                        break
 
-            return filtered
+                if not is_combining:
+                    filtered.append(entry)
+                else:
+                    circle_dropped += 1
     except ImportError:
-        # fontTools not available, return unfiltered data
-        pass
+        # fontTools not available, just filter combining marks
+        for entry in emoji_data:
+            hexcode = entry.get("hexcode", "")
+            if not hexcode:
+                filtered.append(entry)
+                continue
+
+            first_cp = int(hexcode.split()[0], 16)
+            is_combining = False
+            for start, end in combining_ranges:
+                if start <= first_cp <= end:
+                    is_combining = True
+                    break
+
+            if not is_combining:
+                filtered.append(entry)
+            else:
+                circle_dropped += 1
     except Exception as e:
         # Font coverage check failed, return unfiltered data
         print(f"Warning: Could not check font coverage: {e}")
+        filtered = emoji_data
 
-    return emoji_data
+    # Report dropped entries
+    if font_dropped > 0 or circle_dropped > 0:
+        print(f"Filtered {font_dropped} entries not covered by font, {circle_dropped} entries that would render as dotted circles")
+
+    return filtered
 
 
 class PickerWindow(Adw.ApplicationWindow):
@@ -585,17 +638,31 @@ class PickerWindow(Adw.ApplicationWindow):
             self.filtered = rank_emojis(query, self.emoji_data, "")
             self._add_emoji_grid(self.emoji_box, self.filtered)
         else:
-            # Default: show "Emoji" section header + all emojis grid
+            # Default: show preview sections (2 rows emoji, 1 row kaomoji)
+            # Show "Emoji" header + 2 rows preview (12 emoji)
             self._add_section_header(self.emoji_box, "Emoji")
-            self._add_emoji_grid(self.emoji_box, self.emoji_data)
+            self._add_emoji_grid(self.emoji_box, self.emoji_data[:12])  # 2 rows x 6 columns
 
-            # Kaomoji section with chevron + 3-column text grid
+            # Kaomoji section with chevron + 1 row preview (3 kaomoji)
             kaomoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             self._add_section_header(self.emoji_box, "Kaomoji", collapsible=True, content_box=kaomoji_box)
             self.emoji_box.append(kaomoji_box)
 
-            # Add kaomoji as text entries in a 3-column grid
-            self._add_kaomoji_grid(kaomoji_box)
+            # Add only 3 kaomoji for preview (1 row)
+            kaomoji_preview = ["（・∀・）", "(・_・;)", "(^○^)"]
+            cols = 3
+            preview_grid = Gtk.Grid()
+            preview_grid.set_column_spacing(8)
+            preview_grid.set_row_spacing(4)
+            preview_grid.add_css_class("emocon-grid")
+
+            for i, k in enumerate(kaomoji_preview):
+                btn = Gtk.Button(label=k)
+                btn.add_css_class("emocon-textcell")
+                btn.connect("clicked", self._on_emoji_clicked, {"chars": k, "name": "kaomoji"})
+                preview_grid.attach(btn, i, 0, 1, 1)
+
+            kaomoji_box.append(preview_grid)
 
     def _add_kaomoji_grid(self, parent):
         """Add a 3-column grid of kaomoji text entries."""
