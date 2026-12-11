@@ -1,108 +1,294 @@
-/* Emote — visual spec from DESIGN.md
- * background #000000 · radius 0 · 1px rgba(255,255,255,0.05) outline · no shadow
+/* Emote — visual language (see DESIGN.md).
+ *
+ * Colour comes from libadwaita's named tokens (@window_bg_color,
+ * @view_bg_color, @card_bg_color, @accent_color, @heading_color,
+ * @dim_label_color, …) so the panel follows the desktop's system colour
+ * scheme in both light and dark mode. Nothing is hard-coded to a scheme.
  */
 
-window.emote-picker {
-  background-color: #000000;
-  border: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 0;
-  box-shadow: none;
+/* ------------------------------------------------------------- panel card */
+
+.emote-panel {
+  background-color: @window_bg_color;
+  border: 1px solid alpha(@dim_label_color, 0.25);
+  border-radius: 10px;
 }
 
-window.emote-picker:backdrop {
-  background-color: #000000;
-  border-color: rgba(255, 255, 255, 0.05);
+.emote-panel:backdrop {
+  background-color: @window_bg_color;
 }
 
-.emote-root,
-.emote-content,
-.emote-grid,
-scrolledwindow {
-  background-color: #000000;
-  border-radius: 0;
-  box-shadow: none;
-}
+/* ------------------------------------------------------------ title row */
 
-/* Sidebar: same black, separated by a hairline only */
-.emote-sidebar {
-  background-color: #000000;
-  border-right: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 0;
-}
-
-/* Category list */
-.emote-categories {
-  background-color: transparent;
-  border-radius: 0;
-}
-
-.emote-categories row {
-  background-color: transparent;
-  border-radius: 0;
-  padding: 8px 14px;
-}
-
-.emote-categories row label {
-  color: #9a9a9a;
+.emote-title {
+  color: @heading_color;
   font-size: 13px;
+  font-weight: 600;
 }
 
-.emote-categories row:hover label {
-  color: #e6e6e6;
-}
-
-.emote-categories row:selected {
-  background-color: rgba(255, 255, 255, 0.07);
-}
-
-.emote-categories row:selected label {
-  color: #ffffff;
-}
-
-/* Search */
-entry.emote-search {
-  background-color: #000000;
-  color: #ffffff;
+.emote-titlebtn {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  color: @dim_label_color;
+  background: none;
   border: none;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  border-radius: 0;
   box-shadow: none;
-  padding: 10px 14px;
-  font-size: 14px;
 }
 
-entry.emote-search:focus,
-entry.emote-search:focus-within {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+.emote-titlebtn:hover {
+  background-color: alpha(@dim_label_color, 0.12);
+  color: @heading_color;
+}
+
+.emote-titlebtn:active {
+  background-color: alpha(@dim_label_color, 0.2);
+}
+
+/* ------------------------------------------------------------- tab strip */
+
+.emote-tab {
+  min-width: 34px;
+  min-height: 30px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: none;
+  border: none;
   box-shadow: none;
+  color: @dim_label_color;
+  font-size: 15px;
+}
+
+.emote-tab:hover {
+  background-color: alpha(@dim_label_color, 0.1);
+  color: @heading_color;
+}
+
+.emote-tab:checked {
+  color: @heading_color;
+}
+
+.emote-tabindicator {
+  background-color: @accent_color;
+  border-radius: 2px;
+  min-width: 16px;
+  min-height: 3px;
+}
+
+/* ---------------------------------------------------------------- search */
+
+.emote-search {
+  background-color: @view_bg_color;
+  color: @view_fg_color;
+  border: 1px solid alpha(@dim_label_color, 0.3);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 13px;
+  box-shadow: none;
+}
+
+.emote-search:focus-within {
+  border-color: @accent_color;
+  box-shadow: none;
+}
+
+.emote-search image {
+  color: @dim_label_color;
+}
+
+/* ------------------------------------------------------- section headers */
+
+.emote-section {
+  color: @heading_color;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.emote-chev {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: @dim_label_color;
+}
+
+.emote-chev:hover {
+  background-color: alpha(@dim_label_color, 0.12);
+  color: @heading_color;
+}
+
+/* ------------------------------------------------------------ emoji grid */
+
+.emote-grid {
+  background: none;
+}
+
+.emote-cell {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border-radius: 8px;
+  background: none;
+  border: 2px solid transparent;
+  box-shadow: none;
+  font-size: 26px;
+}
+
+.emote-cell:hover {
+  background-color: alpha(@dim_label_color, 0.1);
+}
+
+.emote-cell:selected {
+  background-color: alpha(@dim_label_color, 0.14);
+  border-color: @accent_color;
+}
+
+.emote-cell:focus-visible {
   outline: none;
 }
 
-entry.emote-search placeholder {
-  color: #6b6b6b;
+/* ------------------------------------------------------------ skin tones */
+
+.emote-tone {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: 11px;
+  border: 2px solid transparent;
+  box-shadow: none;
 }
 
-/* Emoji cells */
-.emote-emoji {
-  font-size: 26px;
-  padding: 6px;
+.emote-tone:hover {
+  border-color: alpha(@dim_label_color, 0.4);
 }
 
-.emote-grid > child:hover {
-  background-color: rgba(255, 255, 255, 0.06);
+.emote-tone:checked {
+  border-color: @accent_color;
 }
 
-.emote-grid > child:selected {
-  background-color: rgba(255, 255, 255, 0.12);
+/* ------------------------------------------------------ category buttons */
+
+.emote-cat {
+  min-width: 56px;
+  min-height: 56px;
+  padding: 0;
+  border-radius: 28px;
+  background-color: alpha(@dim_label_color, 0.08);
+  border: none;
+  box-shadow: none;
+  font-size: 24px;
 }
 
-/* No rounded corners anywhere, no accent chrome */
-button,
-entry,
-list,
-listbox,
-row,
-popover,
-scrollbar {
-  border-radius: 0;
+.emote-cat:hover {
+  background-color: alpha(@dim_label_color, 0.16);
+}
+
+.emote-cat:active {
+  background-color: alpha(@dim_label_color, 0.24);
+}
+
+.emote-catlabel {
+  color: @dim_label_color;
+  font-size: 11px;
+}
+
+.emote-back {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: @dim_label_color;
+}
+
+.emote-back:hover {
+  background-color: alpha(@dim_label_color, 0.12);
+  color: @heading_color;
+}
+
+/* ----------------------------------------------------- chips and text grids */
+
+.emote-chip {
+  min-height: 26px;
+  padding: 2px 10px;
+  border-radius: 13px;
+  background-color: alpha(@dim_label_color, 0.08);
+  border: none;
+  box-shadow: none;
+  color: @heading_color;
+  font-size: 12px;
+}
+
+.emote-chip:hover {
+  background-color: alpha(@dim_label_color, 0.16);
+}
+
+.emote-chip:checked {
+  background-color: alpha(@accent_color, 0.18);
+  color: @accent_color;
+}
+
+.emote-textcell {
+  min-height: 30px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: none;
+  border: 1px solid transparent;
+  box-shadow: none;
+  color: @view_fg_color;
+  font-size: 13px;
+}
+
+.emote-textcell:hover {
+  background-color: alpha(@dim_label_color, 0.1);
+}
+
+.emote-textcell:selected {
+  background-color: alpha(@dim_label_color, 0.14);
+  border-color: @accent_color;
+}
+
+/* --------------------------------------------------------- empty states */
+
+.emote-empty-title {
+  color: @heading_color;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.emote-empty-body {
+  color: @dim_label_color;
+  font-size: 12px;
+}
+
+.emote-empty-icon {
+  color: @dim_label_color;
+  font-size: 40px;
+}
+
+.emote-empty-icon-warning {
+  color: @dim_label_color;
+  font-size: 40px;
+}
+
+/* ---------------------------------------------------------------- misc */
+
+.emote-separator {
+  background-color: alpha(@dim_label_color, 0.2);
+  min-height: 1px;
+}
+
+.emote-scroll > scrollbar {
+  background: none;
+  border: none;
+}
+
+window.emote-root {
+  background-color: transparent;
 }
