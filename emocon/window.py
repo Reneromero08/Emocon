@@ -779,9 +779,10 @@ class PickerWindow(Adw.ApplicationWindow):
         # Use a Grid for precise 6-column layout
         cols = 6
         grid = Gtk.Grid()
-        grid.set_column_spacing(2)
-        grid.set_row_spacing(2)
+        grid.set_column_spacing(0)
+        grid.set_row_spacing(3)
         grid.add_css_class("emocon-grid")
+        grid.set_margin_start(13)
 
         for i, e in enumerate(emojis):
             chars = e.get("chars", "")
@@ -792,6 +793,7 @@ class PickerWindow(Adw.ApplicationWindow):
             btn.add_css_class("emocon-cell")
             btn.set_tooltip_text(e.get("name", ""))
             btn._emoji_data = e
+            btn.set_size_request(50, 50)
             btn.connect("clicked", self._on_emoji_clicked, e)
             grid.attach(btn, i % cols, i // cols, 1, 1)
 

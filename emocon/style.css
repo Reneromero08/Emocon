@@ -6,6 +6,22 @@
  * scheme in both light and dark mode. Nothing is hard-coded to a scheme.
  */
 
+/* Define missing libadwaita tokens */
+@define-color heading_color @window_fg_color;
+@define-color dim_label_color alpha(@window_fg_color, 0.62);
+
+/* Set default color on window */
+window.emocon-root {
+  color: @window_fg_color;
+}
+/* Emote — visual language (see DESIGN.md).
+ *
+ * Colour comes from libadwaita's named tokens (@window_bg_color,
+ * @view_bg_color, @card_bg_color, @accent_color, @heading_color,
+ * @dim_label_color, …) so the panel follows the desktop's system colour
+ * scheme in both light and dark mode. Nothing is hard-coded to a scheme.
+ */
+
 /* ------------------------------------------------------------- panel card */
 
 .emocon-panel {
@@ -137,14 +153,14 @@
 }
 
 .emocon-cell {
-  min-width: 24px;
-  min-height: 24px;
+  min-width: 50px;
+  min-height: 50px;
   padding: 0;
   border-radius: 4px;
   background: none;
   border: 2px solid transparent;
   box-shadow: none;
-  font-size: 14px;
+  font-size: 24px;
 }
 
 .emocon-cell:hover {
