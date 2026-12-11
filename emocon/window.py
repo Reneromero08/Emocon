@@ -40,9 +40,9 @@ TAB_SYMBOLS = 4
 TAB_CLIPBOARD = 5
 
 TAB_ICONS = [
-    "face-smile-symbolic",          # Emoji (smiley face)
+    "face-smile-big-symbolic",      # Emoji (smiley face)
     "input-keyboard-symbolic",      # Kaomoji (keyboard)
-    "image-x-generic-symbolic",     # GIF
+    "image-x-generic-symbolic",     # GIF (image)
     "format-text-plaintext-symbolic",  # Text emoticons
     "view-grid-symbolic",           # Symbols (grid)
     "edit-paste-symbolic",          # Clipboard
@@ -174,10 +174,10 @@ SUBGROUP_NAMES = {
 }
 
 # Skin tone hex codes and their representative emoji
-TONE_CODES = ["1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"]
-TONE_NAMES = ["Light", "Medium-Light", "Medium", "Medium-Dark", "Dark"]
+TONE_CODES = ["1F3FA", "1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"]
+TONE_NAMES = ["Default", "Light", "Medium-Light", "Medium", "Medium-Dark", "Dark"]
 TONE_COLORS = [
-    "#FFDBB4", "#FFD09B", "#E0AC8A", "#C68642", "#8D5524"
+    "#F5D0C5", "#FFDBB4", "#FFD09B", "#E0AC8A", "#C68642", "#8D5524"
 ]
 
 
@@ -192,8 +192,8 @@ class PickerWindow(Adw.ApplicationWindow):
     def __init__(self, emoji_data=None, **kwargs):
         super().__init__(**kwargs)
         self.set_title("Emocon")
-        # Defect 7: window size adjusted for 6-column grid
-        self.set_default_size(424, 404)
+        # Target 363x404 — set explicitly, prevent content from forcing extra width
+        self.set_default_size(363, 404)
         self.set_resizable(False)
         self.add_css_class("emocon-root")
 
@@ -237,7 +237,6 @@ class PickerWindow(Adw.ApplicationWindow):
         self.tab_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self.tab_strip.add_css_class("emocon-tabstrip")
         self.tab_buttons = []
-        self.tab_indicators = []
         for i in range(6):
             btn = Gtk.ToggleButton()
             btn.add_css_class("emocon-tab")
@@ -247,14 +246,6 @@ class PickerWindow(Adw.ApplicationWindow):
             btn.connect("toggled", self._on_tab_toggled, i)
             self.tab_strip.append(btn)
             self.tab_buttons.append(btn)
-
-            indicator = Gtk.Box()
-            indicator.add_css_class("emocon-tabindicator")
-            indicator.set_visible(i == TAB_EMOJI)
-            indicator.set_halign(Gtk.Align.CENTER)
-            indicator.set_valign(Gtk.Align.END)
-            self.tab_strip.append(indicator)
-            self.tab_indicators.append(indicator)
 
         root.append(self.tab_strip)
 
@@ -271,23 +262,29 @@ class PickerWindow(Adw.ApplicationWindow):
         self.search_entry.set_hexpand(True)
         root.append(self.search_entry)
 
-        # Skin-tone row — always visible under the search bar
-        self.tone_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.tone_bar.set_halign(Gtk.Align.CENTER)
-        self.tone_bar.set_margin_top(6)
+        # Skin-tone row — left-aligned color swatches under search
+        self.tone_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.tone_bar.set_halign(Gtk.Align.START)
+        self.tone_bar.set_margin_start(8)
+        self.tone_bar.set_margin_top(4)
         self.tone_bar.set_margin_bottom(4)
-        # Use a base emoji with each skin tone modifier
-        tone_bases = ["👋", "👋🏻", "👋🏼", "👋🏽", "👋🏾", "👋🏿"]
-        tone_names = ["Default", "Light", "Medium-Light", "Medium", "Medium-Dark", "Dark"]
-        for idx, (tone, name) in enumerate(zip(tone_bases, tone_names)):
+        
+        # Create 6 tone swatches with colors
+        for idx, (code, name, color) in enumerate(zip(TONE_CODES, TONE_NAMES, TONE_COLORS)):
             btn = Gtk.ToggleButton()
             btn.add_css_class("emocon-tone")
             btn.set_tooltip_text(name)
-            lbl = Gtk.Label()
-            lbl.set_markup(f'<span size="large">{tone}</span>')
-            btn.set_child(lbl)
+            btn.set_active(idx == 0)  # Default to first tone
+            
+            # Create colored circle swatch
+            swatch = Gtk.Label()
+            swatch.add_css_class("emocon-tone-swatch")
+            swatch.set_markup(f'<span foreground="{color}" size="large">●</span>')
+            btn.set_child(swatch)
+            
             btn.connect("toggled", self._on_tone_toggled, idx)
             self.tone_bar.append(btn)
+        
         root.append(self.tone_bar)
 
         # Content stack
@@ -470,10 +467,8 @@ class PickerWindow(Adw.ApplicationWindow):
         for i, b in enumerate(self.tab_buttons):
             if i != index:
                 b.set_active(False)
-                self.tab_indicators[i].set_visible(False)
 
         self.current_tab = index
-        self.tab_indicators[index].set_visible(True)
         self._refresh_content()
 
     def _switch_to_tab(self, index):
@@ -539,9 +534,39 @@ class PickerWindow(Adw.ApplicationWindow):
             # Default: show "Emoji" section header + all emojis grid
             self._add_section_header(self.emoji_box, "Emoji")
             self._add_emoji_grid(self.emoji_box, self.emoji_data)
-            # Then show Kaomoji section below
-            self._add_section_header(self.emoji_box, "Kaomoji")
-            self._add_emoji_grid(self.emoji_box, self.emoji_data[:100])  # placeholder kaomoji
+
+            # Kaomoji section with chevron + 3-column text grid
+            kaomoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self._add_section_header(self.emoji_box, "Kaomoji", collapsible=True, content_box=kaomoji_box)
+            self.emoji_box.append(kaomoji_box)
+
+            # Add kaomoji as text entries in a 3-column grid
+            self._add_kaomoji_grid(kaomoji_box)
+
+    def _add_kaomoji_grid(self, parent):
+        """Add a 3-column grid of kaomoji text entries."""
+        kaomoji_list = [
+            "（・∀・）", "(・_・;)", "(^○^)", "(´・ω・`)",
+            "(^▽^)", "(¬‿¬)", "(°ロ°)", "(>ω<)",
+            "(＾▽＾)", "(；一_一)", "(╯°□°）╯", "(° ͜ʖ°)",
+            "(⌐■_■)", "(￢‿￢)", "( ͡° ͜ʖ ͡°)", "(ʘ‿ʘ)",
+            "(・∀・)ｲｲ!!", "(´• ω •`)", "(>‿◠)✧", "(✿◠‿◠)",
+            "(・∀・)ｲｲﾖ!", "(｀・ω・´)", "(＾o＾)ﾉ", "(・∀・)ﾔｯﾎｰ",
+        ]
+
+        cols = 3
+        grid = Gtk.Grid()
+        grid.set_column_spacing(8)
+        grid.set_row_spacing(4)
+        grid.add_css_class("emocon-grid")
+
+        for i, k in enumerate(kaomoji_list):
+            btn = Gtk.Button(label=k)
+            btn.add_css_class("emocon-textcell")
+            btn.connect("clicked", self._on_emoji_clicked, {"chars": k, "name": "kaomoji"})
+            grid.attach(btn, i % cols, i // cols, 1, 1)
+
+        parent.append(grid)
 
     def _show_category_view(self):
         """Show the category grid view with back arrow and circular category buttons."""
@@ -627,9 +652,13 @@ class PickerWindow(Adw.ApplicationWindow):
         grid.add_css_class("emocon-grid")
 
         for i, e in enumerate(emojis):
-            btn = Gtk.Button(label=e["chars"])
+            chars = e.get("chars", "")
+            # Skip entries that would render as hexcode boxes (missing glyphs)
+            if not chars:
+                continue
+            btn = Gtk.Button(label=chars)
             btn.add_css_class("emocon-cell")
-            btn.set_tooltip_text(e["name"])
+            btn.set_tooltip_text(e.get("name", ""))
             btn._emoji_data = e
             btn.connect("clicked", self._on_emoji_clicked, e)
             grid.attach(btn, i % cols, i // cols, 1, 1)
@@ -637,9 +666,10 @@ class PickerWindow(Adw.ApplicationWindow):
         parent.append(grid)
 
     def _add_tone_picker(self, parent):
-        """Add skin tone picker row — Defect 5."""
-        tone_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        tone_row.set_halign(Gtk.Align.CENTER)
+        """Add skin tone picker row — left-aligned color swatches."""
+        tone_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        tone_row.set_halign(Gtk.Align.START)
+        tone_row.set_margin_start(8)
         tone_row.set_margin_top(4)
         tone_row.set_margin_bottom(4)
 
@@ -649,14 +679,11 @@ class PickerWindow(Adw.ApplicationWindow):
             btn.set_tooltip_text(name)
             btn.set_active(i == self._tone_selection)
 
-            # Create tone swatch as a label with the skin tone color
-            label = Gtk.Label(label="●")
-            label.add_css_class("emocon-tone-swatch")
-            # Use inline style for the swatch color
-            label.set_markup(
-                f'<span foreground="{color}" font_size="large">●</span>'
-            )
-            btn.set_child(label)
+            # Create tone swatch as a colored circle
+            swatch = Gtk.Label()
+            swatch.add_css_class("emocon-tone-swatch")
+            swatch.set_markup(f'<span foreground="{color}">●</span>')
+            btn.set_child(swatch)
 
             btn.connect("toggled", self._on_tone_toggled, i)
             tone_row.append(btn)
