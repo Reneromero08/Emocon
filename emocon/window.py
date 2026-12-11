@@ -40,12 +40,12 @@ TAB_SYMBOLS = 4
 TAB_CLIPBOARD = 5
 
 TAB_ICONS = [
-    "face-smile-big-symbolic",      # Emoji (smiley face)
-    "face-cool-symbolic",           # Kaomoji (cool face - text emoticons like ;-))
-    "image-x-generic-symbolic",     # GIF (image icon - represents GIF content)
-    "face-wink-symbolic",           # Text emoticons (wink face - represents text emoticon style)
-    "starred-symbolic",             # Symbols (star - represents special symbols)
-    "edit-paste-symbolic",          # Clipboard
+    "face-smile-big-symbolic",          # Emoji (smiley face)
+    "face-cool-symbolic",               # Kaomoji (cool face - text emoticons like (・∀・))
+    "image-x-generic-symbolic",         # GIF (image icon - represents GIF content)
+    "format-text-direction-ltr-symbolic",  # Text emoticons (text representation like ;-) - NOT a face)
+    "starred-symbolic",                 # Symbols (star - represents special symbols)
+    "edit-paste-symbolic",              # Clipboard
 ]
 
 TAB_LABELS = ["Emoji", "Kaomoji", "GIF", "Text emoticons", "Symbols", "Clipboard"]
@@ -576,6 +576,13 @@ class PickerWindow(Adw.ApplicationWindow):
                 b.set_active(False)
 
         self.current_tab = index
+        
+        # Show skin-tone row only on Emoji tab (where tones apply)
+        if index == TAB_EMOJI:
+            self.tone_bar.set_visible(True)
+        else:
+            self.tone_bar.set_visible(False)
+        
         self._refresh_content()
 
     def _switch_to_tab(self, index):
@@ -639,9 +646,13 @@ class PickerWindow(Adw.ApplicationWindow):
             self._add_emoji_grid(self.emoji_box, self.filtered)
         else:
             # Default: show preview sections (2 rows emoji, 1 row kaomoji)
-            # Show "Emoji" header + 2 rows preview (12 emoji)
-            self._add_section_header(self.emoji_box, "Emoji")
-            self._add_emoji_grid(self.emoji_box, self.emoji_data[:12])  # 2 rows x 6 columns
+            # Show "Emoji" header with chevron + 2 rows preview (12 emoji)
+            emoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self._add_section_header(self.emoji_box, "Emoji", collapsible=True, content_box=emoji_box)
+            self.emoji_box.append(emoji_box)
+
+            # Add 12 emoji preview (2 rows x 6 columns)
+            self._add_emoji_grid(emoji_box, self.emoji_data[:12])
 
             # Kaomoji section with chevron + 1 row preview (3 kaomoji)
             kaomoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
