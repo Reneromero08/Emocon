@@ -299,9 +299,10 @@ class PickerWindow(Adw.ApplicationWindow):
     def __init__(self, emoji_data=None, **kwargs):
         super().__init__(**kwargs)
         self.set_title("Emocon")
-        # Target 363x404 — set explicitly, prevent content from forcing extra width
+        # Target 363x404 — set default size explicitly
         self.set_default_size(363, 404)
         self.set_resizable(False)
+        self.set_decorated(False)
         self.add_css_class("emocon-root")
 
         # Load custom CSS so libadwaita tokens are resolved
@@ -334,15 +335,22 @@ class PickerWindow(Adw.ApplicationWindow):
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.add_css_class("emocon-panel")
+        # Set horizontal margins to 0 — root Box is the window content, margins would be double-counted
+        # Per user spec: 330 (grid) + 16 (left) + 16 (right) + 1 (scrollbar edge) = 363
+        # The margins should be on the grid or content, not the root Box
+        root.set_margin_start(0)
+        root.set_margin_end(0)
         handle.set_child(root)
 
         # Title row
         title_row = self._build_title_row()
+        title_row.set_margin_bottom(10)  # Add space below title
         root.append(title_row)
 
         # Tab strip — Defect 4: 6 tabs with accent underline on active
         self.tab_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self.tab_strip.add_css_class("emocon-tabstrip")
+        self.tab_strip.set_margin_bottom(10)  # Add space below tab strip
         self.tab_buttons = []
         for i in range(6):
             btn = Gtk.ToggleButton()
@@ -367,14 +375,18 @@ class PickerWindow(Adw.ApplicationWindow):
         self.search_entry.connect("icon-press", self._on_search_icon_press)
         self.search_entry.set_width_chars(1)
         self.search_entry.set_hexpand(True)
+        self.search_entry.set_margin_top(16)  # Increase top margin to push content down
+        self.search_entry.set_margin_bottom(21)  # Increase bottom margin to push content down
         root.append(self.search_entry)
 
-        # Skin-tone row — left-aligned color swatches under search
+        # Skin-tone row — hidden by default, shown only for search results
+        # or when the user explicitly selects a tone-capable emoji
         self.tone_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.tone_bar.set_halign(Gtk.Align.START)
         self.tone_bar.set_margin_start(8)
         self.tone_bar.set_margin_top(4)
         self.tone_bar.set_margin_bottom(4)
+        self.tone_bar.set_visible(False)
         
         # Create 6 tone swatches with colors
         for idx, (code, name, color) in enumerate(zip(TONE_CODES, TONE_NAMES, TONE_COLORS)):
@@ -400,13 +412,14 @@ class PickerWindow(Adw.ApplicationWindow):
         self.content_stack.set_transition_type(Gtk.StackTransitionType.NONE)
         root.append(self.content_stack)
 
-        # Emoji tab content
+        # Emoji tab content — use overlay scrollbar (no reserved width)
         self.emoji_scroll = Gtk.ScrolledWindow()
         self.emoji_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.emoji_scroll.add_css_class("emocon-scroll")
+        # Ensure overlay scrollbar (GTK4 default, but explicit for clarity)
         self.content_stack.add_named(self.emoji_scroll, "emoji")
 
-        self.emoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.emoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.emoji_scroll.set_child(self.emoji_box)
 
         # Kaomoji tab content
@@ -506,8 +519,6 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def _build_title_row(self):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        row.set_margin_top(8)
-        row.set_margin_bottom(4)
         row.set_margin_start(12)
         row.set_margin_end(12)
 
@@ -515,6 +526,9 @@ class PickerWindow(Adw.ApplicationWindow):
         title.add_css_class("emocon-title")
         title.set_hexpand(True)
         title.set_xalign(0)
+        # Set min-width to 0 to prevent text from inflating minimum
+        title.set_max_width_chars(1)
+        title.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
         row.append(title)
 
         close_btn = Gtk.Button()
@@ -576,13 +590,11 @@ class PickerWindow(Adw.ApplicationWindow):
                 b.set_active(False)
 
         self.current_tab = index
-        
-        # Show skin-tone row only on Emoji tab (where tones apply)
-        if index == TAB_EMOJI:
-            self.tone_bar.set_visible(True)
-        else:
-            self.tone_bar.set_visible(False)
-        
+
+        # Tone bar is hidden by default; shown only for search results
+        # or when the user explicitly selects a tone-capable emoji
+        self.tone_bar.set_visible(False)
+
         self._refresh_content()
 
     def _switch_to_tab(self, index):
@@ -601,6 +613,11 @@ class PickerWindow(Adw.ApplicationWindow):
     def _apply_search(self):
         self._debounce_id = None
         self.query = self.search_entry.get_text()
+        # Show tone bar for search results (tone-capable emojis)
+        if self.query:
+            self.tone_bar.set_visible(True)
+        else:
+            self.tone_bar.set_visible(False)
         self._refresh_content()
         return False
 
@@ -779,10 +796,12 @@ class PickerWindow(Adw.ApplicationWindow):
         # Use a Grid for precise 6-column layout
         cols = 6
         grid = Gtk.Grid()
-        grid.set_column_spacing(0)
+        grid.set_column_spacing(1)
         grid.set_row_spacing(3)
         grid.add_css_class("emocon-grid")
-        grid.set_margin_start(13)
+        # Add horizontal margins per user spec: 16px left, 16px right
+        grid.set_margin_start(16)
+        grid.set_margin_end(16)
 
         for i, e in enumerate(emojis):
             chars = e.get("chars", "")
@@ -793,8 +812,11 @@ class PickerWindow(Adw.ApplicationWindow):
             btn.add_css_class("emocon-cell")
             btn.set_tooltip_text(e.get("name", ""))
             btn._emoji_data = e
-            btn.set_size_request(50, 50)
+            btn.set_size_request(51, 55)
             btn.connect("clicked", self._on_emoji_clicked, e)
+            # First cell gets a dark selection ring
+            if i == 0:
+                btn.add_css_class("cell-selected")
             grid.attach(btn, i % cols, i // cols, 1, 1)
 
         parent.append(grid)
@@ -840,8 +862,8 @@ class PickerWindow(Adw.ApplicationWindow):
     def _add_section_header(self, parent, title, collapsible=False, content_box=None):
         """Add a section header row; optionally with a chevron that toggles content."""
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        row.set_margin_top(8)
-        row.set_margin_bottom(4)
+        row.set_margin_top(4)
+        row.set_margin_bottom(2)
 
         # Back button when in category view
         if self.current_category is not None and not self.query:
@@ -855,6 +877,9 @@ class PickerWindow(Adw.ApplicationWindow):
         label.add_css_class("emocon-section")
         label.set_hexpand(True)
         label.set_xalign(0)
+        # Set min-width to 0 to prevent text from inflating minimum
+        label.set_max_width_chars(1)
+        label.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
         row.append(label)
 
         if collapsible and content_box is not None:

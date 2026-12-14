@@ -92,24 +92,26 @@ a.connect('activate',on_activate)
 a.run([])" 2>/dev/null
 check "All six tabs exist and switch" test $? -eq 0
 
-# 6. Tone bar: visible on emoji, hidden on GIF
+# 6. Tone bar: hidden by default on emoji tab, shown when searching
 timeout 10 python3 -c "
 import gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1')
 from gi.repository import Adw, GLib
-from emocon.window import PickerWindow, TAB_GIF
+from emocon.window import PickerWindow
 import json
 d=json.load(open('data/emoji.json'))
 a=Adw.Application(application_id='io.github.reneshizzle.Emocon')
 def on_activate(x):
     w=PickerWindow(application=x,emoji_data=d)
     w.present()
-    assert w.tone_bar.get_visible()
-    w._switch_to_tab(TAB_GIF)
-    assert not w.tone_bar.get_visible()
+    assert not w.tone_bar.get_visible(), 'Tone bar should be hidden by default'
+    # Simulate search
+    w.search_entry.set_text('rocket')
+    w._apply_search()
+    assert w.tone_bar.get_visible(), 'Tone bar should show for search results'
     x.quit()
 a.connect('activate',on_activate)
 a.run([])" 2>/dev/null
-check "Skin-tone row hidden on GIF, visible on Emoji" test $? -eq 0
+check "Skin-tone row hidden by default, shown on search" test $? -eq 0
 
 # 7. --query rocket = 1 result
 timeout 10 python3 emocon.py --selftest --query rocket 2>/dev/null|grep -q '"result_count": 1'
