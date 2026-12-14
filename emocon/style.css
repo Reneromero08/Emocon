@@ -10,15 +10,18 @@
 @define-color heading_color @window_fg_color;
 @define-color dim_label_color alpha(@window_fg_color, 0.62);
 
-/* Set default color on window */
+/* Set default color on window; transparent surface so the card's rounded
+ * corners and shadow render on compositors (GNOME/Wayland). On a bare X
+ * server without a compositor the corners simply render square. */
 window.emocon-root {
   color: @window_fg_color;
+  background-color: transparent;
 }
 
 window.emocon-root, window.emocon-root.csd {
   margin: 0;
   padding: 0;
-  border-radius: 0;
+  border-radius: 8px;
   box-shadow: none;
 }
 
@@ -34,8 +37,9 @@ window.emocon-root, window.emocon-root.csd {
 
 .emocon-panel {
   background-color: @window_bg_color;
-  border: none;
-  border-radius: 0;
+  border: 1px solid alpha(@window_fg_color, 0.12);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
 }
 
 .emocon-panel:backdrop {
