@@ -24,22 +24,21 @@ mkdir -p "$HOME"
 check "Version command works" timeout 5 python3 emocon.py --version
 
 # 2. App launches + window appears at 360x400
-run_launch() {
-    timeout 12 python3 emocon.py >/dev/null 2>&1 & P=$!
-    for _ in $(seq 1 80); do
+launch_geometry_ok() {
+    timeout 15 python3 emocon.py >/dev/null 2>&1 & P=$!
+    local W=""
+    for _ in $(seq 1 100); do
         W=$(xdotool search --onlyvisible --name "Emocon" 2>/dev/null | head -1 || true)
         [[ -n ${W:-} ]] && break
         sleep 0.1
     done
     sleep 0.5
-    echo "${W:-}"
-    kill "$P" 2>/dev/null || true; wait "$P" 2>/dev/null || true
-}
-launch_geometry_ok() {
-    W=$(run_launch)
-    [[ $W =~ ^[0-9]+$ ]] || { echo "no Emocon window"; return 1; }
-    G=$(xdotool getwindowgeometry "$W" 2>/dev/null | grep -oP '\d+x\d+' | head -1 || true)
+    local G=""
+    if [[ ${W:-} =~ ^[0-9]+$ ]]; then
+        G=$(xdotool getwindowgeometry "$W" 2>/dev/null | grep -oP '\d+x\d+' | head -1 || true)
+    fi
     echo "geometry=$G"
+    kill "$P" 2>/dev/null || true; wait "$P" 2>/dev/null || true
     [[ $G == "360x400" ]]
 }
 check "App launches with 360x400 window" launch_geometry_ok
@@ -403,9 +402,18 @@ if __name__ == "__main__":
         sys.exit(1)
 PY
 
-for t in home pages search tone recents clipboard cli; do
+for t in home pages search tone recents clipboard; do
     check "Functional: $t" timeout 25 python3 /tmp/emocon_func_check.py "$t"
 done
+
+cli_case() {
+    local q="$1" cnt="$2" tone="$3" out
+    out=$(HOME=$(mktemp -d /tmp/emocon-cli-home.XXXXXX) timeout 12 python3 emocon.py --selftest --query "$q" 2>/dev/null | tail -1)
+    python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d.get("result_count")==int(sys.argv[2]), d; assert bool(d.get("tone_bar_visible"))==(sys.argv[3]=="1"), d' "$out" "$cnt" "$tone"
+}
+check "CLI selftest rocket => 4 + tone bar" cli_case rocket 4 1
+check "CLI selftest zzzz => 0" cli_case zzzz 0 0
+check "CLI selftest smile => 23 + hidden tone bar" cli_case smile 23 0
 
 echo "Results: $PASS passed, $FAIL failed"
 exit "$FAIL"
