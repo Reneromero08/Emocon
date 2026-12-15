@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Emocon entry point."""
+import os
+if os.environ.get("DISPLAY"):
+    os.environ.setdefault("GDK_BACKEND", "x11")
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -73,7 +76,11 @@ def _on_activate(app, emoji_data, query_value, auto_paste):
 
     win = getattr(app, "picker_window", None)
     if win is None:
+        from emocon import x11util
+        active = x11util.get_active_window()
         win = PickerWindow(application=app, emoji_data=emoji_data)
+        if active:
+            win._last_target_xid = active
         app.picker_window = win
     win.present()
 

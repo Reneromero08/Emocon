@@ -1,0 +1,135 @@
+"""Minimal X11 helpers for always-on-top and active-window tracking (ctypes libX11)."""
+import ctypes
+
+_lib = None
+_display = None
+
+
+class _XClientMessageData(ctypes.Union):
+    _fields_ = [("b", ctypes.c_char * 20), ("s", ctypes.c_short * 10), ("l", ctypes.c_long * 5)]
+
+
+class _XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("message_type", ctypes.c_ulong),
+        ("format", ctypes.c_int),
+        ("data", _XClientMessageData),
+    ]
+
+
+class _XEvent(ctypes.Union):
+    _fields_ = [("type", ctypes.c_int), ("xclient", _XClientMessageEvent),
+                ("pad", ctypes.c_long * 24)]
+
+
+def _get_lib():
+    global _lib, _display
+    if _lib is None:
+        lib = ctypes.CDLL("libX11.so.6")
+        lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        lib.XOpenDisplay.restype = ctypes.c_void_p
+        lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        lib.XDefaultRootWindow.restype = ctypes.c_ulong
+        lib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        lib.XInternAtom.restype = ctypes.c_ulong
+        lib.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int,
+                                   ctypes.c_long, ctypes.c_void_p]
+        lib.XSendEvent.restype = ctypes.c_int
+        lib.XFlush.argtypes = [ctypes.c_void_p]
+        lib.XGetWindowProperty.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long,
+            ctypes.c_long, ctypes.c_int, ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        lib.XGetWindowProperty.restype = ctypes.c_int
+        lib.XFree.argtypes = [ctypes.c_void_p]
+        lib.XGetInputFocus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong),
+                                       ctypes.POINTER(ctypes.c_int)]
+        lib.XGetInputFocus.restype = ctypes.c_int
+        lib.XFlush.restype = ctypes.c_int
+        lib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.XSync.restype = ctypes.c_int
+        _lib = lib
+        _display = lib.XOpenDisplay(None)
+    return _lib, _display
+
+
+def _atom(lib, disp, name):
+    return lib.XInternAtom(disp, name.encode(), 0)
+
+
+def set_window_states(xid, above=True, sticky=True):
+    """Ask the window manager to add _NET_WM_STATE_ABOVE / STICKY for xid."""
+    try:
+        lib, disp = _get_lib()
+        if not disp or not xid:
+            return False
+        root = lib.XDefaultRootWindow(disp)
+        ev = _XEvent()
+        ev.xclient.type = 33  # ClientMessage
+        ev.xclient.serial = 0
+        ev.xclient.send_event = 1
+        ev.xclient.display = disp
+        ev.xclient.window = int(xid)
+        ev.xclient.message_type = _atom(lib, disp, "_NET_WM_STATE")
+        ev.xclient.format = 32
+        states = []
+        if above:
+            states.append(_atom(lib, disp, "_NET_WM_STATE_ABOVE"))
+        if sticky:
+            states.append(_atom(lib, disp, "_NET_WM_STATE_STICKY"))
+        if not states:
+            return False
+        ev.xclient.data.l[0] = 1  # add
+        ev.xclient.data.l[1] = states[0]
+        ev.xclient.data.l[2] = states[1] if len(states) > 1 else 0
+        ev.xclient.data.l[3] = 1  # source indication: normal application
+        ev.xclient.data.l[4] = 0
+        mask = (1 << 20) | (1 << 19)  # SubstructureRedirect | SubstructureNotify
+        ok = lib.XSendEvent(disp, root, 0, mask, ctypes.byref(ev))
+        lib.XFlush(disp)
+        return bool(ok)
+    except Exception:
+        return False
+
+
+def get_active_window():
+    """Return the X11 _NET_ACTIVE_WINDOW id, or 0."""
+    try:
+        lib, disp = _get_lib()
+        if not disp:
+            return 0
+        root = lib.XDefaultRootWindow(disp)
+        atom = _atom(lib, disp, "_NET_ACTIVE_WINDOW")
+        actual_type = ctypes.c_ulong(0)
+        actual_format = ctypes.c_int(0)
+        nitems = ctypes.c_ulong(0)
+        bytes_after = ctypes.c_ulong(0)
+        prop = ctypes.c_void_p()
+        rc = lib.XGetWindowProperty(
+            disp, root, atom, 0, 1, 0, 33,  # XA_WINDOW = 33
+            ctypes.byref(actual_type), ctypes.byref(actual_format),
+            ctypes.byref(nitems), ctypes.byref(bytes_after), ctypes.byref(prop),
+        )
+        result = 0
+        if rc == 0 and prop.value and nitems.value >= 1:
+            result = int(ctypes.cast(prop, ctypes.POINTER(ctypes.c_ulong))[0])
+        if prop.value:
+            lib.XFree(prop)
+        if result and result > 1:
+            return result
+        focus = ctypes.c_ulong(0)
+        revert = ctypes.c_int(0)
+        lib.XGetInputFocus(disp, ctypes.byref(focus), ctypes.byref(revert))
+        if focus.value > 1:
+            return int(focus.value)
+        return 0
+    except Exception:
+        return 0

@@ -7,7 +7,10 @@ Kaomoji/Symbols content).
 
 ## Features
 
-- **360×400 undecorated panel** matching the measured live Windows panel.
+- **360×400 undecorated persistent always-on-top panel** matching the measured live Windows
+  panel. It uses the X11/Xwayland backend for always-on-top state, focus tracking and
+  paste insertion; it stays open across emoji clicks and focus changes and closes on Esc
+  (or the close button).
 - **Six top-level icons**: Home, Emoji, GIF, Kaomoji, Symbols, Clipboard.
   - **Home**: search + recent Emoji preview (12) and recent Kaomoji preview.
   - **Emoji**: back arrow + 7 category buttons (Recent, Smiley faces and animals,
@@ -34,9 +37,11 @@ Kaomoji/Symbols content).
 - **Light + dark mode** following the system colour scheme, with the Windows
   palette (`#EEEEEE`, `#FAFAFA`, `#0067C0`, `#191919`, `#5B5B5B`; dark `#202020`,
   `#2B2B2B`, `#4CC2FF`, `#FFFFFF`, `#9E9E9E`).
-- **Insertion**: activation copies to the clipboard, hides the picker, and pastes into
-  the focused app via `xdotool` (X11/XWayland) with `wtype` fallback (Linux delivery
-  mechanism in place of Windows TSF; see `REVERSE-ENGINEERING.md`).
+- **Insertion**: activation copies the glyph, remembers the last focused X11/XWayland
+  app window while the panel stays open, reactivates that window and injects Ctrl+V via
+  `xdotool` (`wtype` fallback). You can click multiple emojis in a row without closing
+  the panel (Linux delivery mechanism in place of Windows TSF; see
+  `REVERSE-ENGINEERING.md`).
 
 ## Usage
 

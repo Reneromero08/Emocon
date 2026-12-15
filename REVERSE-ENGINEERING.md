@@ -27,7 +27,8 @@ corrected these:
   below the panel (verified in live captures and pristine `ref/tabs/tab1..6.png`).
 - **Activation**: Windows inserts emoji/kaomoji/symbols directly into the focused app
   via TSF, **does not touch the clipboard**, and **leaves the panel open** after click
-  or Enter. Esc, close X, or focus loss/click outside close it.
+  or Enter. Persistent topmost panel stays open across clicks/focus changes; only Esc
+  (or close X) closes it in Emocon.
 - **Home has six top-level icons**, not six persistent tabs:
   Home, Emoji, GIF, Kaomoji, Symbols, Clipboard. Emoji/GIF/Kaomoji/Symbols pages
   replace the icon strip with a page toolbar (back arrow + category controls); the
@@ -119,11 +120,12 @@ the VM has only Segoe UI so glyph widths differ by 1–4 px.
 ## 5. Linux deviation and remaining gaps
 
 - **Direct insertion vs clipboard**: Windows inserts via TSF without touching
-  clipboard. On Linux Emocon copies to the GTK clipboard, hides the panel so focus
-  returns to the previously focused app, then injects Ctrl+V via `xdotool` for
-  X11/XWayland windows with a `wtype` fallback for Wayland-native targets (failure
-  silent; clipboard copy remains as manual fallback). This is a platform limitation,
-  documented.
+  clipboard. Emocon forces the X11/Xwayland GDK backend so the undecorated panel can be
+  persistent always-on-top (`_NET_WM_STATE_ABOVE`/`STICKY`), tracks the last focused
+  non-Emocon X11 window while open, and on every emoji click reacts/focuses that
+  target window via `xdotool` and injects Ctrl+V without closing the panel. A `wtype`
+  fallback exists for compositors supporting virtual-keyboard (GNOME Mutter does not);
+  clipboard keeps the glyph as manual fallback. Only Esc/close X hides the panel.
 - **Window placement**: Windows anchors the panel near the focused text caret.
   Cross-toolkit Linux Wayland caret placement is not available; Emocon uses normal
   window placement.

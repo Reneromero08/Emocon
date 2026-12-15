@@ -43,11 +43,14 @@ The visible panel is **360×400 px**, undecorated, non-resizable.
   exact/prefix/word-prefix/substring over names/tags. Home preview caps at 12 and
   shows a chevron to the full filtered Emoji page; zero results renders blank content.
 - Tone selection recolours all visible tone-capable cells immediately and persists.
-- Clicking/Enter copies to the GTK clipboard, hides the picker so focus returns to the
-  writing app, then sends Ctrl+V via `xdotool` (X11/XWayland) or `wtype` fallback;
-  recents update and persist.
-- Arrow keys move the selection ring; Enter activates focused/first cell; Esc and
-  focus loss hide the panel. No 30-second auto-quit timer.
+- The panel is persistent and always-on-top (`GDK_BACKEND=x11` / Xwayland,
+  `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY`). It does not close on emoji clicks or
+  focus loss; only Esc (or the close button) hides it.
+- Clicking/Enter copies to the GTK clipboard, keeps the panel open, reactivates the last
+  focused X11/Xwayland app window and sends Ctrl+V via `xdotool` (wtype fallback); users
+  can insert multiple emojis in one session; recents update and persist.
+- Arrow keys move the selection ring; Enter activates focused/first cell; Esc hides and
+  exits; closing X hides. No 30-second auto-quit timer and no focus-loss auto-hide.
 - Kaomoji/Symbols chips scroll horizontally with arrow buttons and jump/underline the
   corresponding stacked section.
 - Clipboard Turn on enables history, imports current clipboard text, shows cards and

@@ -2,6 +2,8 @@
 import json
 import math
 import os
+if os.environ.get("DISPLAY"):
+    os.environ.setdefault("GDK_BACKEND", "x11")
 
 import gi
 
@@ -11,6 +13,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk
 
 from emocon import config as emocon_config
+from emocon import x11util
 from emocon.search import base_emojis, is_tone_variant, search_emojis
 
 ROOT_DIR = os.path.dirname(os.path.dirname(__file__))
@@ -387,6 +390,9 @@ class PickerWindow(Adw.ApplicationWindow):
         self._home_kaomoji_buttons = []
         self._grid_focus_idx = 0
         self._had_focus = False
+        self._xid = 0
+        self._last_target_xid = 0
+        self._track_id = None
         self._kaomoji_built = False
         self._symbols_built = False
         self._kaomoji_dirty = True
@@ -413,6 +419,53 @@ class PickerWindow(Adw.ApplicationWindow):
             self.add_css_class("dark")
         else:
             self.remove_css_class("dark")
+
+    def _on_window_map(self, *_args):
+        GLib.idle_add(self._apply_x11_window)
+
+    def _get_x11_xid(self):
+        try:
+            gi.require_version("GdkX11", "4.0")
+            from gi.repository import GdkX11
+            surface = self.get_surface()
+            if surface is not None:
+                xid = GdkX11.X11Surface.get_xid(surface)
+                if xid:
+                    return int(xid)
+        except Exception:
+            pass
+        try:
+            import subprocess
+            out = subprocess.check_output(
+                ["xdotool", "search", "--onlyvisible", "--pid", str(os.getpid()), "--name", "Emocon"],
+                stderr=subprocess.DEVNULL, text=True, timeout=1,
+            ).strip().splitlines()
+            if out:
+                return int(out[0])
+        except Exception:
+            pass
+        return 0
+
+    def _apply_x11_window(self):
+        xid = self._get_x11_xid()
+        if xid:
+            self._xid = xid
+            x11util.set_window_states(xid, above=True, sticky=True)
+            if self._track_id is None:
+                self._track_id = GLib.timeout_add(100, self._track_active_window)
+        return False
+
+    def _track_active_window(self):
+        if not self.get_visible():
+            return True
+        if not self._xid:
+            xid = self._get_x11_xid()
+            if xid:
+                self._xid = xid
+        active = x11util.get_active_window()
+        if active and active != self._xid:
+            self._last_target_xid = active
+        return True
 
     def _build_emoji_categories(self):
         cats = {name: [] for name in self.panels.get("emoji_category_order", []) if name != "Recent"}
@@ -524,14 +577,11 @@ class PickerWindow(Adw.ApplicationWindow):
     # --------------------------------------------------------------- build
 
     def _build_ui(self):
-        handle = Gtk.WindowHandle()
-        self.set_content(handle)
-
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.add_css_class("emocon-panel")
         root.set_margin_start(0)
         root.set_margin_end(0)
-        handle.set_child(root)
+        self.set_content(root)
 
         title_row = self._build_title_row()
         title_row.set_margin_top(10)
@@ -640,7 +690,7 @@ class PickerWindow(Adw.ApplicationWindow):
         keys.connect("key-pressed", self._on_key_pressed)
         self.add_controller(keys)
 
-        self.connect("notify::has-focus", self._on_focus_notify)
+        self.connect("map", self._on_window_map)
 
     def _build_title_row(self):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -1017,22 +1067,34 @@ class PickerWindow(Adw.ApplicationWindow):
     def _deliver_to_focused_app(self):
         if os.environ.get("EMOCON_SELFTEST"):
             return
-        self.hide()
-        GLib.timeout_add(160, self._paste_tick)
+        target = self._last_target_xid
+        own = self._xid
+        GLib.timeout_add(60, lambda: (self._paste_to_target(target, own), False)[1])
 
-    def _paste_tick(self):
-        self._request_paste()
-        return False
+    def _paste_to_target(self, target=0, own=0):
+        self._request_paste(target, own)
 
-    def _request_paste(self):
+    def _request_paste(self, target=0, own=0):
+        target = int(target or 0)
+        own = int(own or self._xid or 0)
         script = (
+            'TARGET=%d; OWN=%d; ' % (target, own) +
             'if command -v xdotool >/dev/null 2>&1; then '
-            'w=$(xdotool getactivewindow 2>/dev/null || xdotool getwindowfocus 2>/dev/null || true); '
-            'if [ -n "$w" ]; then '
-            'n=$(xdotool getwindowname "$w" 2>/dev/null || true); '
-            'if [ -n "$n" ] && [ "$n" != "Emocon" ]; then '
-            'xdotool key --clearmodifiers ctrl+v; exit 0; '
-            'fi; fi; fi; '
+            'if [ -n "$TARGET" ] && [ "$TARGET" != "0" ] && [ "$TARGET" != "$OWN" ] && '
+            'xdotool getwindowgeometry --shell "$TARGET" >/dev/null 2>&1; then '
+            'tn=$(xdotool getwindowname "$TARGET" 2>/dev/null || true); '
+            'if [ -n "$tn" ] && [ "$tn" != "Emocon" ]; then '
+            'xdotool windowactivate --sync "$TARGET" 2>/dev/null || true; '
+            'xdotool windowfocus "$TARGET" 2>/dev/null || true; '
+            'sleep 0.05; '
+            'cur=$(xdotool getwindowfocus 2>/dev/null || true); '
+            'if [ "$cur" = "$TARGET" ]; then '
+            'xdotool key --clearmodifiers ctrl+v; exit 0; fi; fi; fi; '
+            'cur=$(xdotool getactivewindow 2>/dev/null || xdotool getwindowfocus 2>/dev/null || true); '
+            'if [ -n "$cur" ] && [ "$cur" != "$OWN" ]; then '
+            'name=$(xdotool getwindowname "$cur" 2>/dev/null || true); '
+            'if [ -n "$name" ] && [ "$name" != "Emocon" ]; then '
+            'xdotool key --clearmodifiers ctrl+v; exit 0; fi; fi; fi; '
             'if command -v wtype >/dev/null 2>&1; then '
             'wtype -M ctrl -k v -m ctrl; fi'
         )
@@ -1642,6 +1704,9 @@ class PickerWindow(Adw.ApplicationWindow):
     def _on_key_pressed(self, _controller, keyval, _keycode, state):
         if keyval == Gdk.KEY_Escape:
             self.hide()
+            app = self.get_application()
+            if app is not None:
+                GLib.timeout_add(40, lambda: (app.quit(), False)[1])
             return True
         if keyval in (Gdk.KEY_q, Gdk.KEY_Q) and state & Gdk.ModifierType.CONTROL_MASK:
             app = self.get_application()
@@ -1669,8 +1734,6 @@ class PickerWindow(Adw.ApplicationWindow):
     def _on_focus_notify(self, _window, _param):
         if self.has_focus():
             self._had_focus = True
-        elif self._had_focus:
-            self.hide()
 
     def focus_search(self):
         self.search_entry.grab_focus()

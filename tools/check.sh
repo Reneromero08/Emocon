@@ -340,7 +340,7 @@ def test_tone():
         finally:
             _sp.Popen = orig
         assert_eq(read_clip(w), exp, "click copies tone variant")
-        assert not w.get_visible(), "panel hides for insertion"
+        assert w.get_visible(), "panel stays open/persistent"
         assert calls and "ctrl+v" in str(calls[0]), f"paste command {calls}"
         w.show_emoji_category("Food and plants"); pump(150)
         assert not w.tone_bar.get_visible(), "tone hidden in Food"
@@ -367,7 +367,7 @@ def test_recents():
         finally:
             _sp.Popen = orig
         assert_eq(read_clip(w), target, "copied emoji")
-        assert not w.get_visible(), "panel hides after activation for paste"
+        assert w.get_visible(), "panel stays open after emoji click"
         assert calls and "ctrl+v" in str(calls[0]), f"paste command {calls}"
         got = emoji_labels(w)
         assert_eq(got[0], target, "recent moved to front")
