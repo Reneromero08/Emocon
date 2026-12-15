@@ -1,4 +1,4 @@
-"""Emocon picker window — Win11-style tabbed emoji panel."""
+"""Emocon picker window — functional 1:1 replica of the Windows 11 emoji panel."""
 import json
 import math
 import os
@@ -8,17 +8,31 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 from emocon import config as emocon_config
-from emocon.search import rank_emojis
+from emocon.search import base_emojis, is_tone_variant, search_emojis
 
-DATA_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "emoji.json")
-CSS_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "emocon", "style.css")
+ROOT_DIR = os.path.dirname(os.path.dirname(__file__))
+DATA_PATH = os.path.join(ROOT_DIR, "data", "emoji.json")
+PANELS_PATH = os.path.join(ROOT_DIR, "data", "windows_panels.json")
+CSS_PATH = os.path.join(ROOT_DIR, "emocon", "style.css")
+
+DEBOUNCE_MS = 100
+SKIN_TONE_TOKENS = ["1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"]
+TONE_COLORS = [
+    (255, 200, 61), (247, 215, 196), (216, 176, 148),
+    (187, 145, 103), (142, 86, 46), (97, 61, 48),
+]
+TONE_NAMES = ["Default", "Light", "Medium-Light", "Medium", "Medium-Dark", "Dark"]
+
+PAGE_ORDER = ["home", "emoji", "gif", "kaomoji", "symbols", "clipboard"]
+PAGE_TAB_INDEX = {p: i for i, p in enumerate(PAGE_ORDER)}
+TAB_LABELS = ["Home", "Emoji", "GIF", "Kaomoji", "Symbols", "Clipboard"]
+TONE_TOKENS_SET = set(SKIN_TONE_TOKENS)
 
 
 def _load_css():
-    """Load the app's custom CSS into the default display."""
     display = Gdk.Display.get_default()
     if display is None:
         return
@@ -28,182 +42,33 @@ def _load_css():
         display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
     )
 
-RECENTS = "__recents__"
-DEBOUNCE_MS = 100
 
-# ---------------------------------------------------------------- tab definitions
-# 6 tabs in Win11 order: Emoji, Kaomoji, GIF, Text emoticons, Symbols, Clipboard
-TAB_EMOJI = 0
-TAB_KAOMOJI = 1
-TAB_GIF = 2
-TAB_TEXT = 3
-TAB_SYMBOLS = 4
-TAB_CLIPBOARD = 5
-
-TAB_ICONS = [
-    "face-smile-big-symbolic",          # Emoji (smiley face)
-    "face-cool-symbolic",               # Kaomoji (cool face - text emoticons like (・∀・))
-    "image-x-generic-symbolic",         # GIF (image icon - represents GIF content)
-    "format-text-direction-ltr-symbolic",  # Text emoticons (text representation like ;-) - NOT a face)
-    "starred-symbolic",                 # Symbols (star - represents special symbols)
-    "edit-paste-symbolic",              # Clipboard
-]
-
-TAB_LABELS = ["Emoji", "Kaomoji", "GIF", "Text emoticons", "Symbols", "Clipboard"]
-
-# ---------------------------------------------------------------- category icon map
-CATEGORY_ICON_MAP = {
-    "Smileys & Emotion": "user-info-symbolic",
-    "People & Body": "face-laugh-symbolic",
-    "Animals & Nature": "face-devilish-symbolic",
-    "Food & Drink": "face-worried-symbolic",
-    "Travel & Places": "view-grid-symbolic",
-    "Activities": "media-playback-start-symbolic",
-    "Objects": "edit-copy-symbolic",
-    "Symbols": "dialog-information-symbolic",
-    "Flags": "starred-symbolic",
-    "Component": "face-smirk-symbolic",
-}
-
-# ---------------------------------------------------------------- subgroup display names
-SUBGROUP_NAMES = {
-    "face-smiling": "Smileys & Emotion",
-    "face-affection": "Face Affection",
-    "face-tongue": "Face Tongue",
-    "face-hand": "Face Hand",
-    "face-neutral-skeptical": "Neutral & Skeptical",
-    "face-sleepy": "Sleepy",
-    "face-unwell": "Unwell",
-    "face-hat": "Face Hat",
-    "face-glasses": "Face Glasses",
-    "face-concerned": "Concerned",
-    "face-negative": "Negative",
-    "face-costume": "Costume",
-    "cat-face": "Cat Face",
-    "monkey-face": "Monkey Face",
-    "heart": "Heart",
-    "emotion": "Emotion",
-    "person": "Person",
-    "family": "Family",
-    "person-gesture": "Person Gesture",
-    "person-role": "Person Role",
-    "person-fantasy": "Person Fantasy",
-    "person-activity": "Person Activity",
-    "person-resting": "Person Resting",
-    "person-sport": "Person Sport",
-    "person-symbol": "Person Symbol",
-    "body-parts": "Body Parts",
-    "gender": "Gender",
-    "hair-style": "Hair Style",
-    "skin-tone": "Skin Tone",
-    "animal-mammal": "Animal Mammal",
-    "animal-bird": "Animal Bird",
-    "animal-reptile": "Animal Reptile",
-    "animal-amphibian": "Animal Amphibian",
-    "animal-bug": "Animal Bug",
-    "animal-marine": "Animal Marine",
-    "plant-flower": "Plant Flower",
-    "plant-other": "Plant Other",
-    "food-fruit": "Food Fruit",
-    "food-vegetable": "Food Vegetable",
-    "food-prepared": "Food Prepared",
-    "food-asian": "Food Asian",
-    "food-sweet": "Food Sweet",
-    "drink": "Drink",
-    "dishware": "Dishware",
-    "place-building": "Place Building",
-    "place-geographic": "Place Geographic",
-    "place-religious": "Place Religious",
-    "place-other": "Place Other",
-    "place-map": "Place Map",
-    "travel-airplane": "Travel Airplane",
-    "travel-air": "Travel Air",
-    "transport-ground": "Transport Ground",
-    "transport-water": "Transport Water",
-    "transport-air": "Transport Air",
-    "hotel": "Hotel",
-    "time": "Time",
-    "event": "Event",
-    "celebration": "Celebration",
-    "award-medal": "Award Medal",
-    "game": "Game",
-    "art": "Art",
-    "sport": "Sport",
-    "music": "Music",
-    "musical-instrument": "Musical Instrument",
-    "computer": "Computer",
-    "phone": "Phone",
-    "office": "Office",
-    "light & video": "Light & Video",
-    "book-paper": "Book Paper",
-    "paper": "Paper",
-    "money": "Money",
-    "mail": "Mail",
-    "lock": "Lock",
-    "tool": "Tool",
-    "science": "Science",
-    "medical": "Medical",
-    "arrow": "Arrow",
-    "math": "Math",
-    "punctuation": "Punctuation",
-    "currency": "Currency",
-    "other-symbol": "Other Symbol",
-    "geometric": "Geometric",
-    "av-symbol": "AV Symbol",
-    "keycap": "Keycap",
-    "alphanum": "Alphanum",
-    "warning": "Warning",
-    "flag": "Flag",
-    "country-flag": "Country Flag",
-    "subdivision-flag": "Subdivision Flag",
-    "zodiac": "Zodiac",
-    "clothing": "Clothing",
-    "other-object": "Other Object",
-    "household": "Household",
-    "sound": "Sound",
-    "sky & weather": "Sky & Weather",
-    "writing": "Writing",
-    "arts & crafts": "Arts & Crafts",
-    "transport-sign": "Transport Sign",
-    "hand-fingers-closed": "Hand Fingers Closed",
-    "hand-fingers-open": "Hand Fingers Open",
-    "hand-fingers-partial": "Hand Fingers Partial",
-    "hand-single-finger": "Hand Single Finger",
-    "hands": "Hands",
-    "hand-prop": "Hand Prop",
-    "religion": "Religion",
-}
-
-# Skin tone hex codes and their representative emoji
-TONE_CODES = ["1F3FA", "1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"]
-TONE_NAMES = ["Default", "Light", "Medium-Light", "Medium", "Medium-Dark", "Dark"]
-TONE_COLORS = [
-    "#F5D0C5", "#FFDBB4", "#FFD09B", "#E0AC8A", "#C68642", "#8D5524"
-]
+def _load_panels():
+    try:
+        with open(PANELS_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
 
 
 def load_emoji_data():
-    """Load emoji data and filter entries by font coverage and dotted circle rendering."""
+    """Load emoji data and filter entries by font coverage / combining marks."""
     if not os.path.exists(DATA_PATH):
         return []
     with open(DATA_PATH, encoding="utf-8") as f:
         emoji_data = json.load(f)
 
-    # Filter entries by font coverage and dotted circle rendering
-    filtered = []
-    font_dropped = 0
-    circle_dropped = 0
-
-    # Check for combining marks that would render as dotted circles
     combining_ranges = [
-        (0x0300, 0x036F),  # Combining Diacritical Marks
-        (0x1AB0, 0x1AFF),  # Combining Diacritical Marks Extended
-        (0x1DC0, 0x1DFF),  # Combining Diacritical Marks Supplement
-        (0x20D0, 0x20FF),  # Combining Diacritical Marks for Symbols
-        (0xFE20, 0xFE2F),  # Combining Half Marks
+        (0x0300, 0x036F), (0x1AB0, 0x1AFF), (0x1DC0, 0x1DFF),
+        (0x20D0, 0x20FF), (0xFE20, 0xFE2F),
     ]
 
-    # Find the emoji font (Noto Color Emoji)
+    def is_combining(first_cp):
+        for start, end in combining_ranges:
+            if start <= first_cp <= end:
+                return True
+        return False
+
     try:
         from fontTools.ttLib import TTFont
 
@@ -211,90 +76,38 @@ def load_emoji_data():
             "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
             "/usr/share/fonts/truetype/noto/NotoColorEmoji-Regular.ttf",
         ]
-        font_path = None
-        for path in font_paths:
-            if os.path.exists(path):
-                font_path = path
-                break
-
+        font_path = next((p for p in font_paths if os.path.exists(p)), None)
         if font_path:
             font = TTFont(font_path, fontNumber=0)
             cmap = font.getBestCmap()
-
+            filtered = []
             for entry in emoji_data:
                 hexcode = entry.get("hexcode", "")
                 if not hexcode:
                     filtered.append(entry)
                     continue
-
-                # Get first codepoint
                 first_cp = int(hexcode.split()[0], 16)
-
-                # Check if this entry is a combining mark (would render as dotted circle)
-                is_combining = False
-                for start, end in combining_ranges:
-                    if start <= first_cp <= end:
-                        is_combining = True
-                        break
-
-                if is_combining:
-                    circle_dropped += 1
+                if is_combining(first_cp):
                     continue
-
-                # Check if this codepoint is covered by the font
                 if first_cp in cmap:
                     filtered.append(entry)
-                else:
-                    font_dropped += 1
-        else:
-            # No font found, keep all non-combining entries
-            for entry in emoji_data:
-                hexcode = entry.get("hexcode", "")
-                if not hexcode:
-                    filtered.append(entry)
-                    continue
+            return filtered
+    except Exception:
+        pass
 
-                first_cp = int(hexcode.split()[0], 16)
-                is_combining = False
-                for start, end in combining_ranges:
-                    if start <= first_cp <= end:
-                        is_combining = True
-                        break
-
-                if not is_combining:
-                    filtered.append(entry)
-                else:
-                    circle_dropped += 1
-    except ImportError:
-        # fontTools not available, just filter combining marks
-        for entry in emoji_data:
-            hexcode = entry.get("hexcode", "")
-            if not hexcode:
-                filtered.append(entry)
-                continue
-
-            first_cp = int(hexcode.split()[0], 16)
-            is_combining = False
-            for start, end in combining_ranges:
-                if start <= first_cp <= end:
-                    is_combining = True
-                    break
-
-            if not is_combining:
-                filtered.append(entry)
-            else:
-                circle_dropped += 1
-    except Exception as e:
-        # Font coverage check failed, return unfiltered data
-        print(f"Warning: Could not check font coverage: {e}")
-        filtered = emoji_data
-
-    # Report dropped entries
-    if font_dropped > 0 or circle_dropped > 0:
-        print(f"Filtered {font_dropped} entries not covered by font, {circle_dropped} entries that would render as dotted circles")
-
+    filtered = []
+    for entry in emoji_data:
+        hexcode = entry.get("hexcode", "")
+        if not hexcode:
+            filtered.append(entry)
+            continue
+        first_cp = int(hexcode.split()[0], 16)
+        if not is_combining(first_cp):
+            filtered.append(entry)
     return filtered
 
+
+# --------------------------------------------------------------- cairo icons
 
 def _rrect(cr, x, y, w, h, r):
     cr.new_sub_path()
@@ -305,14 +118,6 @@ def _rrect(cr, x, y, w, h, r):
     cr.close_path()
 
 
-def _text_centered(cr, text, size, cy):
-    cr.select_font_face("Sans")
-    cr.set_font_size(size)
-    ext = cr.text_extents(text)
-    cr.move_to(8 - ext.width / 2 - ext.x_bearing, cy - ext.height / 2 - ext.y_bearing)
-    cr.show_text(text)
-
-
 def _draw_tab_icon(area, cr, w, h, kind):
     cr.translate(8, 8)
     cr.scale(1.18, 1.18)
@@ -320,7 +125,7 @@ def _draw_tab_icon(area, cr, w, h, kind):
     col = area.get_color()
     cr.set_source_rgba(col.red, col.green, col.blue, col.alpha)
     cr.set_line_width(1.3)
-    cr.set_line_cap(1)  # round
+    cr.set_line_cap(1)
     cr.set_line_join(1)
     if kind == 0:  # card with heart
         _rrect(cr, 1.2, 2.8, 11.4, 11.4, 2.0)
@@ -332,7 +137,7 @@ def _draw_tab_icon(area, cr, w, h, kind):
         cr.curve_to(hx + hs * 0.9, hy - hs * 1.3, hx + hs * 1.6, hy - hs * 0.1, hx, hy + hs)
         cr.close_path()
         cr.fill()
-    elif kind == 1:  # smiley
+    elif kind == 1:  # face
         cr.arc(8, 8, 6.2, 0, 2 * math.pi)
         cr.stroke()
         cr.arc(5.7, 6.6, 0.9, 0, 2 * math.pi)
@@ -355,7 +160,7 @@ def _draw_tab_icon(area, cr, w, h, kind):
         ext = cr.text_extents(";-)")
         cr.move_to(8 - ext.width / 2 - ext.x_bearing, 8 - ext.height / 2 - ext.y_bearing)
         cr.show_text(";-)")
-    elif kind == 4:  # symbols: % and circle on top, triangle and plus below
+    elif kind == 4:  # symbols
         cr.set_line_width(1.1)
         cr.arc(3.3, 2.9, 1.3, 0, 2 * math.pi); cr.stroke()
         cr.arc(7.4, 5.1, 1.3, 0, 2 * math.pi); cr.stroke()
@@ -388,57 +193,220 @@ def _make_tab_icon(kind):
     return area
 
 
+def _draw_tool_icon(area, cr, w, h, kind):
+    col = area.get_color()
+    cr.set_source_rgba(col.red, col.green, col.blue, col.alpha)
+    cr.set_line_width(1.4)
+    cr.set_line_cap(1)
+    cr.set_line_join(1)
+    if kind == "back":
+        cr.move_to(12.5, 8); cr.line_to(3.5, 8); cr.stroke()
+        cr.move_to(7.5, 4); cr.line_to(3.5, 8); cr.line_to(7.5, 12); cr.stroke()
+    elif kind == "clock":
+        cr.arc(8, 8, 6.0, 0, 2 * math.pi); cr.stroke()
+        cr.move_to(8, 4.6); cr.line_to(8, 8.2); cr.line_to(10.6, 9.8); cr.stroke()
+    elif kind == "face":
+        cr.arc(8, 8, 6.0, 0, 2 * math.pi); cr.stroke()
+        cr.arc(5.8, 6.7, 0.85, 0, 2 * math.pi); cr.fill()
+        cr.arc(10.2, 6.7, 0.85, 0, 2 * math.pi); cr.fill()
+        cr.arc(8, 8.2, 3.4, 0.15 * math.pi, 0.85 * math.pi); cr.stroke()
+    elif kind == "people":
+        cr.arc(5.7, 6.2, 2.0, 0, 2 * math.pi); cr.stroke()
+        cr.arc(10.4, 6.2, 2.0, 0, 2 * math.pi); cr.stroke()
+        cr.arc(5.7, 13.0, 3.4, 1.15 * math.pi, 1.85 * math.pi); cr.stroke()
+        cr.arc(10.4, 13.0, 3.4, 1.15 * math.pi, 1.85 * math.pi); cr.stroke()
+    elif kind == "celebration":
+        _rrect(cr, 3.1, 7.4, 9.8, 6.0, 1.0); cr.stroke()
+        cr.move_to(8, 7.4); cr.line_to(8, 13.4); cr.stroke()
+        cr.arc(6.2, 5.2, 1.5, 0, 2 * math.pi); cr.stroke()
+        cr.arc(9.8, 5.2, 1.5, 0, 2 * math.pi); cr.stroke()
+    elif kind == "food":
+        cr.move_to(2.0, 13.2); cr.line_to(13.6, 13.2); cr.line_to(8.0, 3.0); cr.close_path(); cr.stroke()
+        for cx, cy in ((7.2, 9.0), (9.2, 11.0), (9.5, 8.0)):
+            cr.arc(cx, cy, 0.9, 0, 2 * math.pi); cr.fill()
+    elif kind == "transport":
+        _rrect(cr, 2.0, 6.0, 12.0, 5.8, 1.6); cr.stroke()
+        cr.move_to(4.4, 6.0); cr.line_to(6.2, 3.4); cr.line_to(10.0, 3.4); cr.line_to(11.8, 6.0); cr.stroke()
+        cr.arc(4.6, 12.3, 1.25, 0, 2 * math.pi); cr.fill()
+        cr.arc(11.4, 12.3, 1.25, 0, 2 * math.pi); cr.fill()
+    elif kind == "symbol":
+        hx, hy, hs = 8.0, 9.0, 4.6
+        cr.new_path()
+        cr.move_to(hx, hy + hs * 0.85)
+        cr.curve_to(hx - hs * 1.5, hy - hs * 0.15, hx - hs * 0.9, hy - hs * 1.2, hx, hy - hs * 0.4)
+        cr.curve_to(hx + hs * 0.9, hy - hs * 1.2, hx + hs * 1.5, hy - hs * 0.15, hx, hy + hs * 0.85)
+        cr.close_path()
+        cr.stroke()
+    elif kind == "gifarrow":
+        cr.move_to(2.0, 11.8); cr.line_to(5.8, 7.6); cr.line_to(8.6, 9.8); cr.line_to(13.6, 4.2); cr.stroke()
+        cr.move_to(10.2, 4.2); cr.line_to(13.6, 4.2); cr.line_to(13.6, 7.6); cr.stroke()
+    elif kind == "leftchev":
+        cr.move_to(10.0, 4.0); cr.line_to(6.0, 8.0); cr.line_to(10.0, 12.0); cr.stroke()
+    elif kind == "rightchev":
+        cr.move_to(6.0, 4.0); cr.line_to(10.0, 8.0); cr.line_to(6.0, 12.0); cr.stroke()
+    elif kind == "menu":
+        for cx in (4.0, 8.0, 12.0):
+            cr.arc(cx, 8.0, 1.05, 0, 2 * math.pi); cr.fill()
+    elif kind == "pin":
+        cr.move_to(5.0, 10.5); cr.line_to(10.8, 4.7); cr.stroke()
+        cr.move_to(9.5, 3.4); cr.line_to(12.6, 6.5); cr.stroke()
+        cr.move_to(4.5, 9.2); cr.line_to(6.8, 11.5); cr.stroke()
+
+
+def _make_tool_icon(kind):
+    area = Gtk.DrawingArea()
+    area.set_content_width(16)
+    area.set_content_height(16)
+    area.set_halign(Gtk.Align.CENTER)
+    area.set_valign(Gtk.Align.CENTER)
+    area.set_draw_func(_draw_tool_icon, kind)
+    return area
+
+
+CATEGORY_TOOL_ICONS = {
+    "Recent": "clock",
+    "Smiley faces and animals": "face",
+    "People": "people",
+    "Celebrations and objects": "celebration",
+    "Food and plants": "food",
+    "Transportation and places": "transport",
+    "Symbols": "symbol",
+}
+
+
+def _draw_swatch(area, cr, w, h, data):
+    color, selected = data
+    r, g, b = color
+    cr.arc(11, 11, 7.4, 0, 2 * math.pi)
+    cr.set_source_rgb(r / 255.0, g / 255.0, b / 255.0)
+    cr.fill()
+    if selected:
+        cr.arc(11, 11, 9.0, 0, 2 * math.pi)
+        cr.set_source_rgb(0, 103 / 255.0, 192 / 255.0)
+        cr.set_line_width(2.0)
+        cr.stroke()
+
+
+def _draw_clipboard_icon(area, cr, w, h, data):
+    dark = data
+    fg = (0.85, 0.85, 0.85) if dark else (0.25, 0.25, 0.25)
+    cr.set_source_rgb(*fg)
+    cr.set_line_width(1.5)
+    cr.set_line_join(1)
+    _rrect(cr, 3.0, 8.0, 32.0, 42.0, 4.0)
+    cr.stroke()
+    _rrect(cr, 12.0, 3.0, 14.0, 9.0, 2.0)
+    cr.set_source_rgb(0.18, 0.18, 0.18) if dark else cr.set_source_rgb(0.92, 0.92, 0.92)
+    cr.fill_preserve()
+    cr.set_source_rgb(*fg)
+    cr.stroke()
+    cr.arc(14.0, 25.0, 1.7, 0, 2 * math.pi); cr.fill()
+    cr.arc(24.0, 25.0, 1.7, 0, 2 * math.pi); cr.fill()
+    cr.arc(19.0, 27.0, 6.5, 0.15 * math.pi, 0.85 * math.pi); cr.stroke()
+
 
 class PickerWindow(Adw.ApplicationWindow):
     def __init__(self, emoji_data=None, **kwargs):
         super().__init__(**kwargs)
         self.set_title("Emocon")
-        # Target 363x404 — set default size explicitly
-        self.set_default_size(360, 404)
+
+        self.panels = _load_panels()
+        size = self.panels.get("panel_size", [360, 400])
+        self.set_default_size(int(size[0]), int(size[1]))
         self.set_resizable(False)
         self.set_decorated(False)
         self.add_css_class("emocon-root")
-
-        # Load custom CSS so libadwaita tokens are resolved
         _load_css()
 
         sm = Adw.StyleManager.get_default()
         self._sync_scheme(sm)
         sm.connect("notify::dark", self._sync_scheme)
 
-        # Use provided emoji_data or load from disk
-        if emoji_data is not None:
-            self.emoji_data = emoji_data
-        else:
-            self.emoji_data = load_emoji_data()
+        self.all_emoji = emoji_data if emoji_data is not None else load_emoji_data()
+        self.by_hex = {e["hexcode"]: e for e in self.all_emoji}
+        self.base_emojis = base_emojis(self.all_emoji)
+        self.by_chars_base = {}
+        for e in self.base_emojis:
+            self.by_chars_base.setdefault(e["chars"], e)
+        self.by_chars_all = {}
+        for e in self.all_emoji:
+            self.by_chars_all.setdefault(e["chars"], e)
+
+        self.tone_variants = {}
+        for e in self.all_emoji:
+            toks = e["hexcode"].split()
+            tones = [t for t in toks if t in TONE_TOKENS_SET]
+            if len(tones) == 1 and tones[0] in SKIN_TONE_TOKENS:
+                base_hex = " ".join(t for t in toks if t not in TONE_TOKENS_SET)
+                if base_hex in self.by_hex:
+                    idx = SKIN_TONE_TOKENS.index(tones[0]) + 1
+                    self.tone_variants.setdefault(base_hex, {})[idx] = e
+
+        self.emoji_categories = self._build_emoji_categories()
+
+        cfg = emocon_config.load_config()
+        self._auto_paste = False
+        self.tone_index = max(0, min(5, int(cfg.get("tone_index", 0) or 0)))
+        self.clipboard_history_enabled = bool(cfg.get("clipboard_history_enabled", False))
+        self.clipboard_items = list(cfg.get("clipboard_items", []) or [])
+        self._clipboard_poll_id = None
+        self._last_clipboard_text = None
+
+        def _default_hex(chars_list):
+            out = []
+            for c in chars_list:
+                e = self.by_chars_base.get(c) or self.by_chars_all.get(c)
+                if e is not None and e["hexcode"] not in out:
+                    out.append(e["hexcode"])
+            return out
+
+        self.emoji_recent_default = _default_hex(self.panels.get("emoji_recent_default_chars", []))
+        saved_emoji = [h for h in cfg.get("emoji_recent", []) if h in self.by_hex]
+        self.emoji_recent = saved_emoji if saved_emoji else list(self.emoji_recent_default)
+
+        kao_def = list(self.panels.get("kaomoji_recent_default", []))
+        saved_kao = list(cfg.get("kaomoji_recent", []) or [])
+        self.kaomoji_recent = saved_kao if saved_kao else kao_def
+
+        sym_def = list(self.panels.get("symbols_recent_default", []))
+        saved_sym = list(cfg.get("symbols_recent", []) or [])
+        self.symbols_recent = saved_sym if saved_sym else sym_def
+
+        self.page = "home"
+        self.current_tab = 0
+        self.emoji_category = "Recent"
+        self.kaomoji_chip = "Recent"
+        self.symbols_chip = "Recent"
         self.query = ""
-        self.current_tab = TAB_EMOJI
-        self.current_category = None  # None = all categories view
-        self.category_drill = None  # (group, subgroup) when drilled into category
         self.filtered = []
         self._debounce_id = None
-        self._tone_selection = None  # currently selected tone index (0-4) or None
-        self._tone_base_hex = None   # hexcode of the base emoji for tone selection
-
-        self.categories = self._derive_categories()
+        self._chevron_visible = False
+        self._emoji_buttons = []
+        self._kaomoji_buttons = []
+        self._symbols_buttons = []
+        self._home_kaomoji_buttons = []
+        self._grid_focus_idx = 0
+        self._had_focus = False
+        self._kaomoji_built = False
+        self._symbols_built = False
+        self._kaomoji_dirty = True
+        self._symbols_dirty = True
+        self._kaomoji_sections = {}
+        self._symbols_sections = {}
+        self._kaomoji_offsets = {}
+        self._symbols_offsets = {}
+        self._kaomoji_recent_grid = None
+        self._symbols_recent_grid = None
+        self._chip_indicators = {}
+        self.tone_bar = Gtk.Box()
+        self.tone_bar.set_visible(False)
 
         self._build_ui()
         self._refresh_content()
+        if self.clipboard_history_enabled:
+            self._start_clipboard_poll()
 
-    def _draw_emocon_scrollbar(self, area, cr, w, h):
-        adj = self.emoji_scroll.get_vadjustment()
-        upper = adj.get_upper(); page = adj.get_page_size()
-        if upper <= page or upper <= 0 or h <= 0:
-            return
-        frac = page / upper
-        thumb = max(20.0, frac * h)
-        pos = (adj.get_value() / max(1.0, upper - page)) * (h - thumb)
-        if self.has_css_class("dark"):
-            cr.set_source_rgba(0.62, 0.62, 0.62, 1)
-        else:
-            cr.set_source_rgba(0.36, 0.36, 0.36, 1)
-        cr.rectangle(0, pos, 2, thumb)
-        cr.fill()
+    # --------------------------------------------------------------- helpers
 
     def _sync_scheme(self, sm, *_):
         if getattr(sm, "get_dark", lambda: False)():
@@ -446,7 +414,114 @@ class PickerWindow(Adw.ApplicationWindow):
         else:
             self.remove_css_class("dark")
 
-    # ---------------------------------------------------------------- build
+    def _build_emoji_categories(self):
+        cats = {name: [] for name in self.panels.get("emoji_category_order", []) if name != "Recent"}
+        for e in self.base_emojis:
+            group = e.get("group", "")
+            subgroup = e.get("subgroup", "")
+            if group == "Smileys & Emotion" or (group == "Animals & Nature" and subgroup.startswith("animal-")):
+                cats.setdefault("Smiley faces and animals", []).append(e)
+            elif group == "People & Body":
+                cats.setdefault("People", []).append(e)
+            elif group in ("Activities", "Objects"):
+                cats.setdefault("Celebrations and objects", []).append(e)
+            elif group == "Food & Drink" or (group == "Animals & Nature" and subgroup.startswith("plant-")):
+                cats.setdefault("Food and plants", []).append(e)
+            elif group == "Travel & Places":
+                cats.setdefault("Transportation and places", []).append(e)
+            elif group in ("Symbols", "Flags"):
+                cats.setdefault("Symbols", []).append(e)
+        return cats
+
+    def _is_tone_capable(self, entry):
+        if entry is None:
+            return False
+        return entry["hexcode"] in self.tone_variants and bool(self.tone_variants[entry["hexcode"]])
+
+    def _display_entry(self, entry, apply_tone=True):
+        if entry is None:
+            return None
+        if apply_tone and self.tone_index > 0:
+            variants = self.tone_variants.get(entry["hexcode"])
+            if variants and self.tone_index in variants:
+                return variants[self.tone_index]
+        return entry
+
+    def _clear_box(self, box):
+        while True:
+            child = box.get_first_child()
+            if child is None:
+                break
+            box.remove(child)
+
+    def _make_section_row(self, title, chevron=False, callback=None):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.set_margin_top(10)
+        row.set_margin_bottom(2)
+        row.set_margin_start(17)
+        row.set_margin_end(17)
+        label = Gtk.Label(label=title)
+        label.add_css_class("emocon-section")
+        label.set_hexpand(True)
+        label.set_xalign(0)
+        label.set_max_width_chars(1)
+        label.set_ellipsize(3)
+        row.append(label)
+        if chevron:
+            btn = Gtk.Button()
+            btn.add_css_class("emocon-chev")
+            btn.set_icon_name("go-next-symbolic")
+            btn.set_valign(Gtk.Align.CENTER)
+            btn.set_can_focus(False)
+            if callback is not None:
+                btn.connect("clicked", lambda *_: callback())
+            row.append(btn)
+        return row
+
+    def _make_nav_button(self, kind, active, callback, indicator=True, width=40):
+        btn = Gtk.Button()
+        btn.add_css_class("emocon-tab")
+        btn.set_size_request(width, -1)
+        btn.set_can_focus(False)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        col.set_halign(Gtk.Align.CENTER)
+        col.set_valign(Gtk.Align.START)
+        icon = _make_tab_icon(kind) if isinstance(kind, int) else _make_tool_icon(kind)
+        col.append(icon)
+        ind = Gtk.Box()
+        ind.add_css_class("emocon-tabindicator")
+        if not active:
+            ind.add_css_class("inactive")
+        ind.set_size_request(16, 3)
+        ind.set_halign(Gtk.Align.CENTER)
+        if not indicator:
+            ind.set_opacity(0.0)
+        col.append(ind)
+        btn.set_child(col)
+        if callback is not None:
+            btn.connect("clicked", lambda *_: callback())
+        return btn, ind
+
+    def _make_chip_button(self, name, active, callback):
+        btn = Gtk.Button()
+        btn.add_css_class("emocon-chipbtn")
+        btn.set_can_focus(False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_halign(Gtk.Align.CENTER)
+        label = Gtk.Label(label=name)
+        box.append(label)
+        ind = Gtk.Box()
+        ind.add_css_class("emocon-chipindicator")
+        if not active:
+            ind.add_css_class("inactive")
+        ind.set_size_request(16, 3)
+        ind.set_halign(Gtk.Align.CENTER)
+        box.append(ind)
+        btn.set_child(box)
+        btn.connect("clicked", lambda *_: callback(name))
+        return btn, ind
+
+    # --------------------------------------------------------------- build
 
     def _build_ui(self):
         handle = Gtk.WindowHandle()
@@ -454,50 +529,34 @@ class PickerWindow(Adw.ApplicationWindow):
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.add_css_class("emocon-panel")
-        # Set horizontal margins to 0 — root Box is the window content, margins would be double-counted
-        # Per user spec: 330 (grid) + 16 (left) + 16 (right) + 1 (scrollbar edge) = 363
-        # The margins should be on the grid or content, not the root Box
         root.set_margin_start(0)
         root.set_margin_end(0)
         handle.set_child(root)
 
-        # Title row
         title_row = self._build_title_row()
-        title_row.set_margin_top(8)
-        title_row.set_margin_bottom(20)  # Add space below title
+        title_row.set_margin_top(10)
+        title_row.set_margin_bottom(18)
         root.append(title_row)
 
-        # Tab strip — Defect 4: 6 tabs with accent underline on active
+        self.header_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        root.append(self.header_slot)
+
         self.tab_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
         self.tab_strip.set_margin_start(17)
         self.tab_strip.add_css_class("emocon-tabstrip")
-        self.tab_strip.set_margin_bottom(10)  # Add space below tab strip
+        self.tab_strip.set_margin_bottom(10)
         self.tab_buttons = []
         self.tab_indicators = []
         for i in range(6):
-            btn = Gtk.ToggleButton()
-            btn.add_css_class("emocon-tab")
-            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            col.set_halign(Gtk.Align.CENTER)
-            col.set_valign(Gtk.Align.START)
-            col.append(_make_tab_icon(i))
-            ind = Gtk.Box()
-            ind.add_css_class("emocon-tabindicator")
-            ind.set_size_request(14, 3)
-            ind.set_halign(Gtk.Align.CENTER)
-            ind.set_visible(i == TAB_EMOJI)
-            col.append(ind)
-            btn.set_child(col)
+            name = PAGE_ORDER[i]
+            btn, ind = self._make_nav_button(
+                i, name == "home", lambda idx=i: self.show_page(PAGE_ORDER[idx])
+            )
             btn.set_tooltip_text(TAB_LABELS[i])
-            btn.set_active(i == TAB_EMOJI)
-            btn.connect("toggled", self._on_tab_toggled, i)
             self.tab_strip.append(btn)
             self.tab_buttons.append(btn)
             self.tab_indicators.append(ind)
 
-        root.append(self.tab_strip)
-
-        # Search entry
         self.search_entry = Gtk.Entry()
         self.search_entry.set_placeholder_text("Search")
         self.search_entry.add_css_class("emocon-search")
@@ -511,44 +570,16 @@ class PickerWindow(Adw.ApplicationWindow):
         self.search_entry.set_hexpand(True)
         self.search_entry.set_margin_start(16)
         self.search_entry.set_margin_end(16)
-        self.search_entry.set_margin_top(5)  # Increase top margin to push content down
-        self.search_entry.set_margin_bottom(11)  # Increase bottom margin to push content down
+        self.search_entry.set_margin_top(5)
+        self.search_entry.set_margin_bottom(11)
         root.append(self.search_entry)
 
-        # Skin-tone row — hidden by default, shown only for search results
-        # or when the user explicitly selects a tone-capable emoji
-        self.tone_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        self.tone_bar.set_halign(Gtk.Align.START)
-        self.tone_bar.set_margin_start(8)
-        self.tone_bar.set_margin_top(4)
-        self.tone_bar.set_margin_bottom(4)
-        self.tone_bar.set_visible(False)
-        
-        # Create 6 tone swatches with colors
-        for idx, (code, name, color) in enumerate(zip(TONE_CODES, TONE_NAMES, TONE_COLORS)):
-            btn = Gtk.ToggleButton()
-            btn.add_css_class("emocon-tone")
-            btn.set_tooltip_text(name)
-            btn.set_active(idx == 0)  # Default to first tone
-            
-            # Create colored circle swatch
-            swatch = Gtk.Label()
-            swatch.add_css_class("emocon-tone-swatch")
-            swatch.set_markup(f'<span foreground="{color}" size="large">●</span>')
-            btn.set_child(swatch)
-            
-            btn.connect("toggled", self._on_tone_toggled, idx)
-            self.tone_bar.append(btn)
-        
-        root.append(self.tone_bar)
-
-        # Content stack
         self.content_stack = Gtk.Stack()
         self.content_stack.set_vexpand(True)
         self.content_stack.set_transition_type(Gtk.StackTransitionType.NONE)
         root.append(self.content_stack)
 
-        # Emoji tab content — use overlay scrollbar (no reserved width)
+        # Home + Emoji page share the overlay-scroll emoji content
         self.emoji_scroll = Gtk.ScrolledWindow()
         self.emoji_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.emoji_scroll.add_css_class("emocon-scroll")
@@ -570,99 +601,45 @@ class PickerWindow(Adw.ApplicationWindow):
         self.emoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.emoji_scroll.set_child(self.emoji_box)
 
-        # Kaomoji tab content
+        # GIF page
+        self.gif_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.gif_box.set_halign(Gtk.Align.CENTER)
+        self.gif_box.set_valign(Gtk.Align.START)
+        self.gif_box.set_margin_top(51)
+        self.content_stack.add_named(self.gif_box, "gif")
+        self._render_gif()
+
+        # Kaomoji page
         self.kaomoji_scroll = Gtk.ScrolledWindow()
         self.kaomoji_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.kaomoji_scroll.add_css_class("emocon-scroll")
+        self.kaomoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.kaomoji_box.set_margin_top(8)
+        self.kaomoji_scroll.set_child(self.kaomoji_box)
         self.content_stack.add_named(self.kaomoji_scroll, "kaomoji")
 
-        self.kaomoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.kaomoji_scroll.set_child(self.kaomoji_box)
-
-        # GIF tab content — Defect 8: search field + offline message + Reload page
-        self.gif_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.gif_box.set_halign(Gtk.Align.CENTER)
-        self.gif_box.set_valign(Gtk.Align.CENTER)
-        self.content_stack.add_named(self.gif_box, "gif")
-
-        # GIF search field
-        self.gif_search = Gtk.Entry()
-        self.gif_search.set_placeholder_text("Search Tenor GIFs")
-        self.gif_search.add_css_class("emocon-search")
-        self.gif_search.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "edit-find-symbolic")
-        self.gif_search.set_icon_activatable(Gtk.EntryIconPosition.PRIMARY, False)
-        self.gif_search.set_width_chars(1)
-        self.gif_search.set_hexpand(True)
-        self.gif_box.append(self.gif_search)
-
-        gif_icon = Gtk.Label(label="⚠")
-        gif_icon.add_css_class("emocon-empty-icon-warning")
-        self.gif_box.append(gif_icon)
-
-        gif_title = Gtk.Label(label="You're offline")
-        gif_title.add_css_class("emocon-empty-title")
-        self.gif_box.append(gif_title)
-
-        gif_body = Gtk.Label(label="Check your network and try again.")
-        gif_body.add_css_class("emocon-empty-body")
-        gif_body.set_wrap(True)
-        gif_body.set_max_width_chars(30)
-        self.gif_box.append(gif_body)
-
-        gif_btn = Gtk.Button(label="Reload page")
-        gif_btn.add_css_class("suggested-action")
-        gif_btn.connect("clicked", self._on_gif_reload)
-        self.gif_box.append(gif_btn)
-
-        # Text emoticons tab — Defect 8: text emoticon grid
-        self.text_scroll = Gtk.ScrolledWindow()
-        self.text_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.text_scroll.add_css_class("emocon-scroll")
-        self.content_stack.add_named(self.text_scroll, "text")
-
-        self.text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.text_scroll.set_child(self.text_box)
-
-        # Symbols tab content
+        # Symbols page
         self.symbols_scroll = Gtk.ScrolledWindow()
         self.symbols_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.symbols_scroll.add_css_class("emocon-scroll")
+        self.symbols_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.symbols_box.set_margin_top(8)
+        self.symbols_scroll.set_child(self.symbols_box)
         self.content_stack.add_named(self.symbols_scroll, "symbols")
 
-        self.symbols_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.symbols_scroll.set_child(self.symbols_box)
+        # Clipboard page
+        self.clipboard_scroll = Gtk.ScrolledWindow()
+        self.clipboard_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.clipboard_scroll.add_css_class("emocon-scroll")
+        self.clipboard_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.clipboard_box.set_margin_top(8)
+        self.clipboard_scroll.set_child(self.clipboard_box)
+        self.content_stack.add_named(self.clipboard_scroll, "clipboard")
 
-        # Clipboard tab — Defect 8: "Turn on clipboard history" empty state
-        self.clipboard_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.clipboard_box.set_halign(Gtk.Align.CENTER)
-        self.clipboard_box.set_valign(Gtk.Align.CENTER)
-        self.content_stack.add_named(self.clipboard_box, "clipboard")
-
-        clip_icon = Gtk.Label(label="📋")
-        clip_icon.add_css_class("emocon-empty-icon")
-        self.clipboard_box.append(clip_icon)
-
-        clip_title = Gtk.Label(label="Turn on clipboard history")
-        clip_title.add_css_class("emocon-empty-title")
-        self.clipboard_box.append(clip_title)
-
-        clip_body = Gtk.Label(label="Enable clipboard history to access your recent copies.")
-        clip_body.add_css_class("emocon-empty-body")
-        clip_body.set_wrap(True)
-        clip_body.set_max_width_chars(30)
-        self.clipboard_box.append(clip_body)
-
-        clip_btn = Gtk.Button(label="Turn on")
-        clip_btn.add_css_class("suggested-action")
-        clip_btn.connect("clicked", lambda _: None)
-        self.clipboard_box.append(clip_btn)
-
-        # Keyboard controller
         keys = Gtk.EventControllerKey.new()
         keys.connect("key-pressed", self._on_key_pressed)
         self.add_controller(keys)
 
-        # Click-outside-to-close
         self.connect("notify::has-focus", self._on_focus_notify)
 
     def _build_title_row(self):
@@ -681,8 +658,8 @@ class PickerWindow(Adw.ApplicationWindow):
         _gi = Gtk.Image.new_from_icon_name("view-grid-symbolic")
         _gi.set_pixel_size(14)
         grid_btn.set_child(_gi)
-        grid_btn.set_tooltip_text("Categories")
-        grid_btn.connect("clicked", lambda _: self._show_category_view())
+        grid_btn.set_tooltip_text("Emoji and more")
+        grid_btn.set_can_focus(False)
         row.append(grid_btn)
 
         dot_btn = Gtk.Button()
@@ -692,6 +669,7 @@ class PickerWindow(Adw.ApplicationWindow):
         dot.set_content_height(14)
         dot.set_halign(Gtk.Align.CENTER)
         dot.set_valign(Gtk.Align.CENTER)
+
         def _draw_dot(area, cr, w, h):
             c = area.get_color()
             cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
@@ -700,9 +678,11 @@ class PickerWindow(Adw.ApplicationWindow):
             cr.stroke()
             cr.arc(10.2, 10.2, 1.7, 0, 2 * math.pi)
             cr.stroke()
+
         dot.set_draw_func(_draw_dot)
         dot_btn.set_child(dot)
         dot_btn.set_tooltip_text("Emoji and more")
+        dot_btn.set_can_focus(False)
         row.append(dot_btn)
 
         spacer = Gtk.Box()
@@ -712,679 +692,299 @@ class PickerWindow(Adw.ApplicationWindow):
         close_btn = Gtk.Button()
         close_btn.add_css_class("emocon-titlebtn")
         close_btn.set_icon_name("window-close-symbolic")
-        close_btn.connect("clicked", lambda _: self.hide())
+        close_btn.set_can_focus(False)
+        close_btn.connect("clicked", lambda *_: self.hide())
         row.append(close_btn)
-
         return row
 
-    # ------------------------------------------------------------ categories
-
-    def _derive_categories(self):
-        """Derive the 10 emoji categories from data, in Unicode order."""
-        # Define the 10 standard categories in Unicode order
-        category_order = [
-            "Smileys & Emotion",
-            "People & Body",
-            "Animals & Nature",
-            "Food & Drink",
-            "Travel & Places",
-            "Activities",
-            "Objects",
-            "Symbols",
-            "Flags",
-            "Component",
-        ]
-
-        seen = []
-        for e in self.emoji_data:
-            g = e.get("group") or ""
-            if g and g not in seen:
-                seen.append(g)
-
-        # Return in canonical order, filtering to only what exists in data
-        result = [g for g in category_order if g in seen]
-        # Add any extras not in the canonical list
-        for g in seen:
-            if g not in result:
-                result.append(g)
-        return result
-
-    def _get_subgroups(self, group):
-        """Get ordered list of subgroups for a group."""
-        seen = []
-        for e in self.emoji_data:
-            if e["group"] == group and e["subgroup"] not in seen:
-                seen.append(e["subgroup"])
-        return seen
-
-    # --------------------------------------------------------------- tabs
-
-    def _on_tab_toggled(self, btn, index):
-        if not btn.get_active():
+    def _draw_emocon_scrollbar(self, area, cr, w, h):
+        adj = self.emoji_scroll.get_vadjustment()
+        upper = adj.get_upper()
+        page = adj.get_page_size()
+        if upper <= page or upper <= 0 or h <= 0:
             return
-        # Deactivate other tabs
-        for i, b in enumerate(self.tab_buttons):
-            if i != index:
-                b.set_active(False)
+        frac = page / upper
+        thumb = max(20.0, frac * h)
+        pos = (adj.get_value() / max(1.0, upper - page)) * (h - thumb)
+        if self.has_css_class("dark"):
+            cr.set_source_rgba(0.62, 0.62, 0.62, 1)
+        else:
+            cr.set_source_rgba(0.36, 0.36, 0.36, 1)
+        cr.rectangle(0, pos, 2, thumb)
+        cr.fill()
 
-        self.current_tab = index
-        for i, ind in enumerate(getattr(self, "tab_indicators", [])):
-            ind.set_visible(i == index)
+    # ------------------------------------------------------------ toolbars
 
-        # Tone bar is hidden by default; shown only for search results
-        # or when the user explicitly selects a tone-capable emoji
-        self.tone_bar.set_visible(False)
+    def _build_page_toolbar(self):
+        tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        tb.add_css_class("emocon-toolstrip")
+        tb.set_margin_start(3)
+        tb.set_margin_bottom(10)
+        back, _ = self._make_nav_button("back", False, lambda: self.show_page("home"), indicator=False)
+        tb.append(back)
+        spacer = Gtk.Box()
+        spacer.set_size_request(12, -1)
+        tb.append(spacer)
 
-        self._refresh_content()
+        if self.page == "emoji":
+            for name in self.panels.get("emoji_category_order", []):
+                kind = CATEGORY_TOOL_ICONS.get(name, "symbol")
+                btn, _ = self._make_nav_button(
+                    kind, self.emoji_category == name,
+                    lambda n=name: self.show_emoji_category(n), indicator=True
+                )
+                btn.set_tooltip_text(name)
+                tb.append(btn)
+        elif self.page == "gif":
+            clock, _ = self._make_nav_button("clock", False, None, indicator=True)
+            tb.append(clock)
+            gifb, _ = self._make_nav_button("gifarrow", True, None, indicator=True)
+            gifb.set_tooltip_text("GIF")
+            tb.append(gifb)
+        elif self.page in ("kaomoji", "symbols"):
+            self._chip_indicators = {}
+            is_kao = self.page == "kaomoji"
+            active = self.kaomoji_chip if is_kao else self.symbols_chip
 
-    def _switch_to_tab(self, index):
-        if 0 <= index < len(self.tab_buttons):
-            self.tab_buttons[index].set_active(True)
-            self._on_tab_toggled(self.tab_buttons[index], index)
+            left_btn = Gtk.Button()
+            left_btn.add_css_class("emocon-scrollbtn")
+            left_btn.set_child(_make_tool_icon("leftchev"))
+            left_btn.set_can_focus(False)
+            left_btn.set_visible(False)
+            tb.append(left_btn)
 
-    # --------------------------------------------------------------- search
+            self.chip_scroller = Gtk.ScrolledWindow()
+            self.chip_scroller.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
+            self.chip_scroller.set_size_request(-1, 29)
+            self.chip_scroller.set_hexpand(True)
+            self.chip_scroller.set_valign(Gtk.Align.CENTER)
+            chip_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            chip_box.set_valign(Gtk.Align.CENTER)
+            clock_cb = (lambda: self.select_kaomoji_chip("Recent")) if is_kao else (lambda: self.select_symbols_chip("Recent"))
+            clock, clk_ind = self._make_nav_button("clock", active == "Recent", clock_cb, indicator=True)
+            self._chip_indicators["Recent"] = clk_ind
+            chip_box.append(clock)
+            cat_order = self.panels.get("kaomoji" if is_kao else "symbols_category_order", [])
+            data_cats = self.panels.get("kaomoji" if is_kao else "symbols", {})
+            chips = [n for n in cat_order if n != "Recent" and n in data_cats]
+            for name in chips:
+                callback = self.select_kaomoji_chip if is_kao else self.select_symbols_chip
+                chip, ind = self._make_chip_button(name, active == name, callback)
+                self._chip_indicators[name] = ind
+                chip_box.append(chip)
+            self.chip_scroller.set_child(chip_box)
+            tb.append(self.chip_scroller)
+
+            right_btn = Gtk.Button()
+            right_btn.add_css_class("emocon-scrollbtn")
+            right_btn.set_child(_make_tool_icon("rightchev"))
+            right_btn.set_can_focus(False)
+            tb.append(right_btn)
+
+            self._chip_left_btn = left_btn
+            self._chip_right_btn = right_btn
+            left_btn.connect("clicked", lambda *_: self._scroll_chips(-140))
+            right_btn.connect("clicked", lambda *_: self._scroll_chips(140))
+            try:
+                adj = self.chip_scroller.get_hadjustment()
+                adj.connect("value-changed", lambda *_: self._update_chip_arrows())
+                adj.connect("changed", lambda *_: self._update_chip_arrows())
+            except Exception:
+                pass
+            GLib.idle_add(self._idle_chip_arrows)
+        return tb
+
+    def _scroll_chips(self, delta):
+        try:
+            adj = self.chip_scroller.get_hadjustment()
+            val = adj.get_value() + delta
+            val = max(adj.get_lower(), min(val, adj.get_upper() - adj.get_page_size()))
+            adj.set_value(val)
+            self._update_chip_arrows()
+        except Exception:
+            pass
+
+    def _update_chip_arrows(self):
+        try:
+            adj = self.chip_scroller.get_hadjustment()
+            val = adj.get_value()
+            page = adj.get_page_size()
+            upper = adj.get_upper()
+            self._chip_left_btn.set_visible(val > 1.0)
+            self._chip_right_btn.set_visible(val + page < upper - 1.0)
+        except Exception:
+            pass
+
+    def _idle_chip_arrows(self):
+        self._update_chip_arrows()
+        return False
+
+    def _set_chip_active(self, name):
+        for n, ind in self._chip_indicators.items():
+            if n == name:
+                ind.remove_css_class("inactive")
+            else:
+                ind.add_css_class("inactive")
+
+    def _update_tab_indicators(self):
+        idx = PAGE_TAB_INDEX.get(self.page, 0)
+        for i, ind in enumerate(self.tab_indicators):
+            if i == idx:
+                ind.remove_css_class("inactive")
+            else:
+                ind.add_css_class("inactive")
+
+    # ------------------------------------------------------------ search
 
     def _on_search_changed(self, _entry):
+        self._sync_search_icon()
         if self._debounce_id:
             GLib.source_remove(self._debounce_id)
             self._debounce_id = None
         self._debounce_id = GLib.timeout_add(DEBOUNCE_MS, self._apply_search)
 
+    def _sync_search_icon(self):
+        try:
+            has = bool(self.search_entry.get_text())
+            self.search_entry.set_icon_from_icon_name(
+                Gtk.EntryIconPosition.SECONDARY,
+                "edit-clear-symbolic" if has else None,
+            )
+            self.search_entry.set_icon_activatable(Gtk.EntryIconPosition.SECONDARY, has)
+        except Exception:
+            pass
+
     def _apply_search(self):
         self._debounce_id = None
         self.query = self.search_entry.get_text()
-        # Show tone bar for search results (tone-capable emojis)
-        if self.query:
-            self.tone_bar.set_visible(True)
-        else:
-            self.tone_bar.set_visible(False)
-        self._refresh_content()
+        if self.page in ("home", "emoji"):
+            self.emoji_scroll.get_vadjustment().set_value(0)
+            self._refresh_content()
         return False
 
     def _on_search_icon_press(self, _entry, icon_pos, _event):
         if icon_pos == Gtk.EntryIconPosition.SECONDARY:
             self.search_entry.set_text("")
 
-    # --------------------------------------------------------------- content
+    # ------------------------------------------------------------ tone bar
 
-    def _refresh_content(self):
-        """Refresh the visible content based on current tab."""
-        if self.current_tab == TAB_EMOJI:
-            self.content_stack.set_visible_child_name("emoji")
-            self._refresh_emoji_tab()
-        elif self.current_tab == TAB_KAOMOJI:
-            self.content_stack.set_visible_child_name("kaomoji")
-            self._refresh_kaomoji_tab()
-        elif self.current_tab == TAB_GIF:
-            self.content_stack.set_visible_child_name("gif")
-        elif self.current_tab == TAB_TEXT:
-            self.content_stack.set_visible_child_name("text")
-            self._refresh_text_tab()
-        elif self.current_tab == TAB_SYMBOLS:
-            self.content_stack.set_visible_child_name("symbols")
-            self._refresh_symbols_tab()
-        elif self.current_tab == TAB_CLIPBOARD:
-            self.content_stack.set_visible_child_name("clipboard")
-
-    def _refresh_emoji_tab(self):
-        """Refresh the emoji tab content."""
-        # Clear existing content
-        while True:
-            child = self.emoji_box.get_first_child()
-            if child is None:
-                break
-            self.emoji_box.remove(child)
-
-        query = self.query.strip()
-
-        if query:
-            # Search results
-            self.filtered = rank_emojis(query, self.emoji_data, "")
-            self._add_emoji_grid(self.emoji_box, self.filtered)
-        else:
-            # Default: show preview sections (2 rows emoji, 1 row kaomoji)
-            # Show "Emoji" header with chevron + 2 rows preview (12 emoji)
-            emoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            self._add_section_header(self.emoji_box, "Emoji", collapsible=True, content_box=emoji_box)
-            self.emoji_box.append(emoji_box)
-
-            # Add 12 emoji preview (2 rows x 6 columns)
-            self._add_emoji_grid(emoji_box, self.emoji_data[:12])
-
-            # Kaomoji section with chevron + 1 row preview (3 kaomoji)
-            spacer = Gtk.Box()
-            spacer.set_size_request(-1, 10)
-            self.emoji_box.append(spacer)
-            kaomoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            self._add_section_header(self.emoji_box, "Kaomoji", collapsible=True, content_box=kaomoji_box)
-            self.emoji_box.append(kaomoji_box)
-
-            # Add only 3 kaomoji for preview (1 row)
-            kaomoji_preview = ["（・∀・）", "(・_・;)", "(^○^)", "(´・ω・`)", "(^▽^)", "(¬‿¬)"]
-            cols = 3
-            preview_grid = Gtk.Grid()
-            preview_grid.set_column_spacing(8)
-            preview_grid.set_row_spacing(1)
-            preview_grid.set_margin_start(18)
-            preview_grid.set_margin_end(17)
-            preview_grid.set_margin_top(7)
-            preview_grid.add_css_class("emocon-grid")
-
-            for i, k in enumerate(kaomoji_preview):
-                btn = Gtk.Button(label=k)
-                btn.set_size_request(103, 42)
-                btn.add_css_class("emocon-textcell")
-                btn.connect("clicked", self._on_emoji_clicked, {"chars": k, "name": "kaomoji"})
-                preview_grid.attach(btn, i % cols, i // cols, 1, 1)
-
-            kaomoji_box.append(preview_grid)
-
-    def _add_kaomoji_grid(self, parent):
-        """Add a 3-column grid of kaomoji text entries."""
-        kaomoji_list = [
-            "（・∀・）", "(・_・;)", "(^○^)", "(´・ω・`)",
-            "(^▽^)", "(¬‿¬)", "(°ロ°)", "(>ω<)",
-            "(＾▽＾)", "(；一_一)", "(╯°□°）╯", "(° ͜ʖ°)",
-            "(⌐■_■)", "(￢‿￢)", "( ͡° ͜ʖ ͡°)", "(ʘ‿ʘ)",
-            "(・∀・)ｲｲ!!", "(´• ω •`)", "(>‿◠)✧", "(✿◠‿◠)",
-            "(・∀・)ｲｲﾖ!", "(｀・ω・´)", "(＾o＾)ﾉ", "(・∀・)ﾔｯﾎｰ",
-        ]
-
-        cols = 3
-        grid = Gtk.Grid()
-        grid.set_column_spacing(8)
-        grid.set_row_spacing(4)
-        grid.add_css_class("emocon-grid")
-
-        for i, k in enumerate(kaomoji_list):
-            btn = Gtk.Button(label=k)
-            btn.add_css_class("emocon-textcell")
-            btn.connect("clicked", self._on_emoji_clicked, {"chars": k, "name": "kaomoji"})
-            grid.attach(btn, i % cols, i // cols, 1, 1)
-
-        parent.append(grid)
-
-    def _show_category_view(self):
-        """Show the category grid view with back arrow and circular category buttons."""
-        # Defect 6: 10 circular category buttons + header showing category name
-        # Clear existing content
-        while True:
-            child = self.emoji_box.get_first_child()
-            if child is None:
-                break
-            self.emoji_box.remove(child)
-
-        # Category grid — 10 circular buttons
-        cat_grid = Gtk.FlowBox()
-        cat_grid.set_selection_mode(Gtk.SelectionMode.NONE)
-        cat_grid.set_max_children_per_line(5)
-        cat_grid.set_min_children_per_line(5)
-        cat_grid.set_homogeneous(True)
-        cat_grid.set_column_spacing(8)
-        cat_grid.set_row_spacing(8)
-        cat_grid.set_halign(Gtk.Align.CENTER)
-
-        for cat in self.categories:
-            icon_name = CATEGORY_ICON_MAP.get(cat, "user-info-symbolic")
-
-            btn_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            btn_box.set_halign(Gtk.Align.CENTER)
-
+    def _build_tone_bar(self, show):
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=19)
+        bar.set_halign(Gtk.Align.START)
+        bar.set_margin_start(23)
+        bar.set_margin_top(26)
+        bar.set_margin_bottom(6)
+        for idx, color in enumerate(TONE_COLORS):
             btn = Gtk.Button()
-            btn.add_css_class("emocon-cat")
-            btn.set_icon_name(icon_name)
-            btn.set_tooltip_text(cat)
+            btn.add_css_class("emocon-swatch")
+            btn.set_size_request(22, 22)
+            btn.set_tooltip_text(TONE_NAMES[idx])
+            btn.set_can_focus(False)
+            area = Gtk.DrawingArea()
+            area.set_content_width(22)
+            area.set_content_height(22)
+            area.set_draw_func(_draw_swatch, (color, idx == self.tone_index))
+            btn.set_child(area)
+            btn.connect("clicked", lambda *_, i=idx: self.set_tone(i))
+            bar.append(btn)
+        bar.set_visible(show)
+        return bar
 
-            label = Gtk.Label(label=cat)
-            label.add_css_class("emocon-catlabel")
-            label.set_wrap(True)
-            label.set_max_width_chars(10)
-            label.set_justify(Gtk.Justification.CENTER)
-
-            btn.connect("clicked", self._on_category_selected, cat)
-            btn_box.append(btn)
-            btn_box.append(label)
-            cat_grid.append(btn_box)
-
-        self.emoji_box.append(cat_grid)
-
-    def _on_category_selected(self, _widget, category):
-        """Handle category button click — drill into subgroup view."""
-        # Show subgroups for this category
-        subgroups = self._get_subgroups(category)
-        if not subgroups:
-            # If no subgroups, show all emojis from this group directly
-            filtered = [e for e in self.emoji_data if e["group"] == category]
-            self.current_category = (category, None)
+    def set_tone(self, index):
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            return
+        if index < 0 or index > 5:
+            return
+        self.tone_index = index
+        emocon_config.update_config(tone_index=index)
+        if self.page in ("home", "emoji"):
             self._refresh_content()
-            return
 
-        # If only one subgroup, drill directly into it
-        if len(subgroups) == 1:
-            self.current_category = (category, subgroups[0])
-            self._refresh_content()
-            return
+    # ------------------------------------------------------------ emoji grids
 
-        # Show subgroup selection — for simplicity, drill into first subgroup
-        self.current_category = (category, subgroups[0])
-        self._refresh_content()
+    def _cell_button(self, text, css_class, width, height, callback):
+        btn = Gtk.Button(label=text)
+        btn.add_css_class(css_class)
+        btn.set_size_request(width, height)
+        btn.set_can_focus(False)
+        try:
+            lbl = btn.get_child()
+            if isinstance(lbl, Gtk.Label):
+                lbl.set_ellipsize(3)
+                lbl.set_max_width_chars(1)
+                lbl.set_justify(Gtk.Justification.CENTER)
+        except Exception:
+            pass
+        if callback is not None:
+            btn.connect("clicked", lambda *_: callback())
+        return btn
 
-    def _on_back_clicked(self, _widget):
-        """Handle back button — return to category view."""
-        self.current_category = None
-        self._refresh_content()
+    def _make_emoji_button(self, entry, selected=False):
+        btn = self._cell_button(entry["chars"], "emocon-cell", 55, 55,
+                                lambda: self._on_emoji_button_clicked(btn))
+        btn.set_tooltip_text(entry.get("name", ""))
+        btn._emoji_data = entry
+        if selected:
+            btn.add_css_class("cell-selected")
+        return btn
 
-    def _add_emoji_grid(self, parent, emojis):
-        """Add an emoji grid to the parent box."""
-        if not emojis:
-            self._add_empty_state(parent, "No results", "Try a different search term.")
-            return
-
-        # Use a Grid for precise 6-column layout
-        cols = 6
+    def _build_emoji_grid(self, entries, parent, apply_tone=True, selected=False):
         grid = Gtk.Grid()
         grid.set_column_spacing(0)
         grid.set_row_spacing(4)
         grid.add_css_class("emocon-grid")
-        # Add horizontal margins per user spec: 16px left, 16px right
         grid.set_margin_start(16)
         grid.set_margin_end(14)
-        grid.set_margin_top(16)
-
-        for i, e in enumerate(emojis):
-            chars = e.get("chars", "")
-            # Skip entries that would render as hexcode boxes (missing glyphs)
-            if not chars:
-                continue
-            btn = Gtk.Button(label=chars)
-            btn.add_css_class("emocon-cell")
-            btn.set_tooltip_text(e.get("name", ""))
-            btn._emoji_data = e
-            btn.set_size_request(55, 55)
-            btn.connect("clicked", self._on_emoji_clicked, e)
-            # First cell gets a dark selection ring
-            if i == 0:
-                btn.add_css_class("cell-selected")
-            grid.attach(btn, i % cols, i // cols, 1, 1)
-
+        grid.set_margin_top(10)
+        for i, base in enumerate(entries):
+            shown = self._display_entry(base, apply_tone=apply_tone)
+            btn = self._make_emoji_button(shown, selected=(selected and i == 0))
+            grid.attach(btn, i % 6, i // 6, 1, 1)
+            self._emoji_buttons.append(btn)
+        if not selected:
+            self._grid_focus_idx = 0
         parent.append(grid)
+        return grid
 
-    def _add_tone_picker(self, parent):
-        """Add skin tone picker row — left-aligned color swatches."""
-        tone_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        tone_row.set_halign(Gtk.Align.START)
-        tone_row.set_margin_start(8)
-        tone_row.set_margin_top(4)
-        tone_row.set_margin_bottom(4)
-
-        for i, (code, name, color) in enumerate(zip(TONE_CODES, TONE_NAMES, TONE_COLORS)):
-            btn = Gtk.ToggleButton()
-            btn.add_css_class("emocon-tone")
-            btn.set_tooltip_text(name)
-            btn.set_active(i == self._tone_selection)
-
-            # Create tone swatch as a colored circle
-            swatch = Gtk.Label()
-            swatch.add_css_class("emocon-tone-swatch")
-            swatch.set_markup(f'<span foreground="{color}">●</span>')
-            btn.set_child(swatch)
-
-            btn.connect("toggled", self._on_tone_toggled, i)
-            tone_row.append(btn)
-
-        parent.append(tone_row)
-
-    def _on_tone_toggled(self, btn, index):
-        if btn.get_active():
-            self._tone_selection = index
-            # Deselect other tones
-            parent = btn.get_parent()
-            if parent:
-                for child in parent.get_children():
-                    if child != btn and isinstance(child, Gtk.ToggleButton):
-                        child.set_active(False)
-        else:
-            if self._tone_selection == index:
-                self._tone_selection = None
-
-    def _add_section_header(self, parent, title, collapsible=False, content_box=None):
-        """Add a section header row; optionally with a chevron that toggles content."""
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        row.set_margin_top(4)
-        row.set_margin_bottom(2)
-        row.set_margin_start(17)
-        row.set_margin_end(17)
-
-        # Back button when in category view
-        if self.current_category is not None and not self.query:
-            back_btn = Gtk.Button()
-            back_btn.add_css_class("emocon-back")
-            back_btn.set_icon_name("go-previous-symbolic")
-            back_btn.connect("clicked", self._on_back_clicked)
-            row.append(back_btn)
-
-        label = Gtk.Label(label=title)
-        label.add_css_class("emocon-section")
-        label.set_hexpand(True)
-        label.set_xalign(0)
-        # Set min-width to 0 to prevent text from inflating minimum
-        label.set_max_width_chars(1)
-        label.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
-        row.append(label)
-
-        if collapsible and content_box is not None:
-            chevron = Gtk.Button()
-            chevron.add_css_class("emocon-chev")
-            chevron.set_icon_name("go-next-symbolic")
-            chevron.set_valign(Gtk.Align.CENTER)
-            chevron.connect("clicked", self._on_section_chevron, content_box)
-            row.append(chevron)
-
-        parent.append(row)
-        return row
-
-    def _on_section_chevron(self, button, content_box):
-        """Toggle visibility of a collapsible section's content."""
-        visible = content_box.get_visible()
-        content_box.set_visible(not visible)
-        icon = "go-up-symbolic" if visible else "go-down-symbolic"
-        button.set_icon_name(icon)
-
-    def _add_empty_state(self, parent, title, body):
-        """Add an empty state message."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_halign(Gtk.Align.CENTER)
-        box.set_valign(Gtk.Align.CENTER)
-        box.set_vexpand(True)
-
-        icon = Gtk.Label(label="🔍")
-        icon.add_css_class("emocon-empty-icon")
-        box.append(icon)
-
-        title_label = Gtk.Label(label=title)
-        title_label.add_css_class("emocon-empty-title")
-        box.append(title_label)
-
-        body_label = Gtk.Label(label=body)
-        body_label.add_css_class("emocon-empty-body")
-        body_label.set_wrap(True)
-        box.append(body_label)
-
-        parent.append(box)
-
-    def _refresh_kaomoji_tab(self):
-        """Refresh the kaomoji tab — Defect 8: chips + 3-column text grid."""
-        while True:
-            child = self.kaomoji_box.get_first_child()
-            if child is None:
-                break
-            self.kaomoji_box.remove(child)
-
-        # Kaomoji categories (static data)
-        kaomoji_categories = [
-            ("Happy", ["( ͡° ͜ʖ ͡°)", "(•‿•)", "( ͡ᵔ ͜ʖ ͡ᵔ)", "(ᵔ◡◡ᵔ)", "(•̀ᴗ•́)و"]),
-            ("Sad", ["(╯°□°）╯︵ ┻━┻", "(・_・)", "(¬_¬)", "(°⌣°)", "(•̩̩̩̩_ •̩̩̩̩)"]),
-            ("Love", ["(♥‿♥)", "(❤_❤)", "(・o・)♡", "(♡˙︶˙♡)", "(~˘▾˘)~"]),
-            ("Surprise", ["(o_O)", "(°□°)", "(⊙▽⊙)", "(°ロ°)", "(☉_☉)"]),
-            ("Animals", ["(=^･ω･^=)", "<:3) ~", "(・(ᴗ・)・)", "(=ᵔᴥᵔ=)", "(•ω•)"]),
-        ]
-
-        # Add category chips
-        chip_row = Gtk.FlowBox()
-        chip_row.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        chip_row.set_max_children_per_line(3)
-        chip_row.set_homogeneous(False)
-        chip_row.set_column_spacing(4)
-        chip_row.set_row_spacing(4)
-
-        for cat_name, _ in kaomoji_categories:
-            chip = Gtk.ToggleButton(label=cat_name)
-            chip.add_css_class("emocon-chip")
-            chip.set_active(cat_name == "Happy")
-            chip_row.append(chip)
-
-        self.kaomoji_box.append(chip_row)
-
-        # Add "Recent" section header
-        self._add_section_header(self.kaomoji_box, "Recent")
-
-        # Defect 8: 3-column text grid
-        grid = Gtk.FlowBox()
-        grid.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        grid.set_max_children_per_line(3)
-        grid.set_homogeneous(True)
-        grid.set_column_spacing(4)
-        grid.set_row_spacing(4)
-
-        for _, items in kaomoji_categories:
-            for item in items:
-                btn = Gtk.Button(label=item)
-                btn.add_css_class("emocon-textcell")
-                btn.connect("clicked", self._on_text_clicked, item)
-                grid.append(btn)
-
-        self.kaomoji_box.append(grid)
-
-    def _refresh_symbols_tab(self):
-        """Refresh the symbols tab — Defect 8: chips + 6-column glyph grid."""
-        while True:
-            child = self.symbols_box.get_first_child()
-            if child is None:
-                break
-            self.symbols_box.remove(child)
-
-        # Get symbol emojis from data
-        symbol_emojis = [e for e in self.emoji_data if e["group"] == "Symbols"]
-
-        # Add category chips
-        chip_row = Gtk.FlowBox()
-        chip_row.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        chip_row.set_max_children_per_line(3)
-        chip_row.set_homogeneous(False)
-        chip_row.set_column_spacing(4)
-        chip_row.set_row_spacing(4)
-
-        categories = sorted(set(e["subgroup"] for e in symbol_emojis))
-        for cat in categories:
-            chip = Gtk.ToggleButton(label=SUBGROUP_NAMES.get(cat, cat.replace("-", " ").title()))
-            chip.add_css_class("emocon-chip")
-            chip.set_active(cat == categories[0] if categories else False)
-            chip_row.append(chip)
-
-        self.symbols_box.append(chip_row)
-
-        # Add "Recent" section header
-        self._add_section_header(self.symbols_box, "Recent")
-
-        # Defect 8: 6-column glyph grid
-        grid = Gtk.FlowBox()
-        grid.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        grid.set_max_children_per_line(6)
-        grid.set_min_children_per_line(6)
-        grid.set_homogeneous(True)
-        grid.set_column_spacing(2)
-        grid.set_row_spacing(2)
-
-        for e in symbol_emojis:
-            btn = Gtk.Button(label=e["chars"])
-            btn.add_css_class("emocon-cell")
-            btn.set_tooltip_text(e["name"])
-            btn._emoji_data = e
-            btn.connect("clicked", self._on_emoji_clicked, e)
-            grid.append(btn)
-
-        self.symbols_box.append(grid)
-
-    def _refresh_text_tab(self):
-        """Refresh the text emoticons tab — Defect 8."""
-        while True:
-            child = self.text_box.get_first_child()
-            if child is None:
-                break
-            self.text_box.remove(child)
-
-        # Text emoticon categories
-        text_categories = [
-            ("Classic", [":-)", ":)", ";-)", ";)", ":(", ":/", ":-(", ":'("]),
-            ("Gestures", ["<3", "</3", "<//3", "^_^", ">_<", "-_-", "O_o", "o_O"]),
-            ("Actions", ["<@@", "@>;:", "-_,-", "(y)", ":*", ":$", "8-)"]),
-        ]
-
-        # Add category chips
-        chip_row = Gtk.FlowBox()
-        chip_row.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        chip_row.set_max_children_per_line(3)
-        chip_row.set_homogeneous(False)
-        chip_row.set_column_spacing(4)
-        chip_row.set_row_spacing(4)
-
-        for cat_name, _ in text_categories:
-            chip = Gtk.ToggleButton(label=cat_name)
-            chip.add_css_class("emocon-chip")
-            chip.set_active(cat_name == "Classic")
-            chip_row.append(chip)
-
-        self.text_box.append(chip_row)
-
-        # Add "Recent" section header
-        self._add_section_header(self.text_box, "Recent")
-
-        # 3-column text grid
-        grid = Gtk.FlowBox()
-        grid.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        grid.set_max_children_per_line(3)
-        grid.set_homogeneous(True)
-        grid.set_column_spacing(4)
-        grid.set_row_spacing(4)
-
-        for _, items in text_categories:
-            for item in items:
-                btn = Gtk.Button(label=item)
-                btn.add_css_class("emocon-textcell")
-                btn.connect("clicked", self._on_text_clicked, item)
-                grid.append(btn)
-
-        self.text_box.append(grid)
-
-    # --------------------------------------------------------------- behaviour
-
-    def _on_emoji_clicked(self, _widget, emoji_data):
-        """Handle emoji click."""
-        hexcode = emoji_data["hexcode"]
-        chars = emoji_data["chars"]
-
-        # Check if this emoji has tone variants
-        tone_variants = [e for e in self.emoji_data if e["hexcode"].startswith(hexcode + " ")]
-        if tone_variants and self._tone_selection is not None:
-            # Use tone variant
-            tone_hexcode = tone_variants[self._tone_selection]["hexcode"]
-            tone_chars = tone_variants[self._tone_selection]["chars"]
-            self.copy_and_hide(tone_hexcode, tone_chars)
-        else:
-            # Track the base emoji for potential tone picker
-            if tone_variants:
-                self._tone_base_hex = hexcode
-            self.copy_and_hide(hexcode, chars)
-
-    def _on_flowbox_child_activated(self, flowbox, child):
-        """Handle flowbox child activation."""
-        widget = child.get_child()
-        if widget and hasattr(widget, "get_label"):
-            pass
-
-    def _on_text_clicked(self, _widget, text):
-        """Handle text (kaomoji) click."""
-        self.copy_and_hide("text", text)
-
-    def _on_gif_reload(self, _widget):
-        """Handle GIF reload button."""
-        pass
-
-    def _on_key_pressed(self, _controller, keyval, _keycode, state):
-        if keyval == Gdk.KEY_Escape:
-            self.hide()
-            return True
-        if keyval in (Gdk.KEY_q, Gdk.KEY_Q) and state & Gdk.ModifierType.CONTROL_MASK:
-            self.get_application().quit()
-            return True
-
-        # Arrow key navigation within the current grid
-        if keyval in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
-            self._navigate_grid(keyval)
-            return True
-
-        # Enter to select currently focused emoji
-        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-            focused = self.get_focus()
-            if focused and hasattr(focused, "_emoji_data"):
-                e = focused._emoji_data
-                self.copy_and_hide(e["hexcode"], e["chars"])
-                return True
-
-        return False
-
-    def _navigate_grid(self, keyval):
-        """Move focus between emoji cells using the arrow keys."""
-        buttons = self._get_emoji_buttons()
-        if not buttons:
+    def _on_emoji_button_clicked(self, btn):
+        entry = getattr(btn, "_emoji_data", None)
+        if entry is None:
             return
+        self._activate_emoji(entry)
 
-        current = self.get_focus()
-        try:
-            index = buttons.index(current)
-        except ValueError:
-            index = -1
-
-        columns = 6
-        if keyval == Gdk.KEY_Left:
-            new_index = index - 1 if index > 0 else len(buttons) - 1
-        elif keyval == Gdk.KEY_Right:
-            new_index = (index + 1) % len(buttons)
-        elif keyval == Gdk.KEY_Up:
-            new_index = index - columns if index - columns >= 0 else index
-        elif keyval == Gdk.KEY_Down:
-            new_index = index + columns if index + columns < len(buttons) else index
-
-        if 0 <= new_index < len(buttons):
-            buttons[new_index].grab_focus()
-
-    def _get_emoji_buttons(self):
-        """Collect emoji cell buttons from the currently visible view, in order."""
-        buttons = []
-        view = self.content_stack.get_visible_child_name()
-        if view == "emoji":
-            self._collect_emoji_buttons(self.emoji_box, buttons)
-        return buttons
-
-    def _collect_emoji_buttons(self, widget, buttons):
-        """Recursively collect widgets carrying _emoji_data."""
-        if widget is None:
-            return
-        if hasattr(widget, "_emoji_data"):
-            buttons.append(widget)
-        child = widget.get_first_child()
-        while child is not None:
-            self._collect_emoji_buttons(child, buttons)
-            child = child.get_next_sibling()
-
-    def _on_focus_notify(self, _window, _param):
-        """Hide the panel when it loses focus (click-outside-to-close)."""
-        if not self.has_focus():
-            self.hide()
-
-    def focus_search(self):
-        self.search_entry.grab_focus()
-
-    def copy_and_hide(self, hexcode, chars):
+    def _activate_emoji(self, entry):
+        chars = entry["chars"]
+        hexcode = entry["hexcode"]
         self.get_clipboard().set(chars)
         emocon_config.record_usage(hexcode)
-        if emocon_config.load_config().get("auto_paste"):
-            self._request_paste()
-        if not os.environ.get("EMOCON_SELFTEST"):
-            self.hide()
+        self._record_emoji_recent(hexcode)
+        if self.clipboard_history_enabled:
+            self._add_clipboard_item(chars, render=False)
+        self._maybe_auto_paste()
+        if self.page == "home" or (self.page == "emoji" and self.emoji_category == "Recent"):
+            GLib.idle_add(self._idle_refresh_emoji)
+
+    def _idle_refresh_emoji(self):
+        if self.page in ("home", "emoji"):
+            self._refresh_content()
+        return False
+
+    def _record_emoji_recent(self, hexcode):
+        if hexcode not in self.by_hex:
+            return
+        recent = [hexcode] + [h for h in self.emoji_recent if h != hexcode]
+        self.emoji_recent = recent[:24]
+        emocon_config.update_config(emoji_recent=self.emoji_recent)
+
+    def _maybe_auto_paste(self):
+        cfg_auto = bool(emocon_config.load_config().get("auto_paste", False))
+        if not (self._auto_paste or cfg_auto):
+            return
+        self._request_paste()
 
     def _request_paste(self):
-        """Ask the compositor to paste into the focused window."""
         try:
             import subprocess
             subprocess.Popen(
@@ -1395,12 +995,649 @@ class PickerWindow(Adw.ApplicationWindow):
         except OSError:
             pass
 
+    # -------------------------------------------------------- page rendering
+
+    def _render_gif(self):
+        self._clear_box(self.gif_box)
+        icon = Gtk.Label(label="⚠️")
+        icon.add_css_class("emocon-empty-icon-warning")
+        icon.set_margin_top(0)
+        self.gif_box.append(icon)
+        title = Gtk.Label(label="You're offline.")
+        title.add_css_class("emocon-empty-title")
+        title.set_margin_top(24)
+        self.gif_box.append(title)
+        body = Gtk.Label(label="Check your network and try again.")
+        body.add_css_class("emocon-empty-body")
+        body.set_wrap(True)
+        body.set_max_width_chars(30)
+        body.set_margin_top(4)
+        self.gif_box.append(body)
+        btn = Gtk.Button(label="Reload page")
+        btn.add_css_class("emocon-winbtn")
+        btn.set_halign(Gtk.Align.CENTER)
+        btn.set_margin_top(16)
+        btn.connect("clicked", self._on_gif_reload)
+        self.gif_box.append(btn)
+
+    def _on_gif_reload(self, _widget):
+        # Offline state refresh (network unavailable)
+        self._render_gif()
+
+    def _render_search(self, parent, full):
+        results = search_emojis(self.query, self.all_emoji, self.panels.get("search_cases"))
+        self.filtered = results
+        self._emoji_buttons = []
+        if not results:
+            self._chevron_visible = False
+            self.tone_bar = self._build_tone_bar(False)
+            return
+        show_chev = (not full) and len(results) > 12
+        self._chevron_visible = bool(show_chev)
+        parent.append(self._make_section_row(
+            "Emoji", chevron=show_chev, callback=(lambda: self.show_page("emoji")) if show_chev else None
+        ))
+        entries = results[:12] if not full else results
+        tone_show = any(self._is_tone_capable(e) for e in entries)
+        bar = self._build_tone_bar(tone_show)
+        self.tone_bar = bar
+        if tone_show:
+            parent.append(bar)
+        self._build_emoji_grid(entries, parent, apply_tone=True, selected=False)
+
+    def _render_home(self):
+        self._clear_box(self.emoji_box)
+        self._emoji_buttons = []
+        self._home_kaomoji_buttons = []
+        self.filtered = []
+        if self.query.strip():
+            self._render_search(self.emoji_box, full=False)
+            return
+        self._chevron_visible = False
+        self.tone_bar = self._build_tone_bar(False)
+
+        self.emoji_box.append(self._make_section_row(
+            "Emoji", chevron=True, callback=lambda: self.show_page("emoji")
+        ))
+        entries = [self.by_hex[h] for h in self.emoji_recent if h in self.by_hex][:12]
+        self._build_emoji_grid(entries, self.emoji_box, apply_tone=False, selected=True)
+
+        spacer = Gtk.Box()
+        spacer.set_size_request(-1, 10)
+        self.emoji_box.append(spacer)
+        self.emoji_box.append(self._make_section_row(
+            "Kaomoji", chevron=True, callback=lambda: self.show_page("kaomoji")
+        ))
+        self._build_home_kaomoji_grid(self.emoji_box, self.kaomoji_recent[:12])
+
+    def _build_home_kaomoji_grid(self, parent, items):
+        grid = Gtk.Grid()
+        grid.set_column_spacing(5)
+        grid.set_row_spacing(5)
+        grid.add_css_class("emocon-grid")
+        grid.set_margin_start(16)
+        grid.set_margin_end(16)
+        grid.set_margin_top(6)
+        cols = 3
+        for i, text in enumerate(items):
+            btn = self._cell_button(text, "emocon-kaocell", 106, 30,
+                                    lambda t=text: self._on_text_cell("kaomoji", t))
+            grid.attach(btn, i % cols, i // cols, 1, 1)
+            self._home_kaomoji_buttons.append(btn)
+        parent.append(grid)
+        return self._home_kaomoji_buttons
+
+    def _render_emoji_page(self):
+        self._clear_box(self.emoji_box)
+        self._emoji_buttons = []
+        self.filtered = []
+        if self.query.strip():
+            self._render_search(self.emoji_box, full=True)
+            return
+        self._chevron_visible = False
+        self.tone_bar = self._build_tone_bar(False)
+        category = self.emoji_category
+        self.emoji_box.append(self._make_section_row(category, chevron=False))
+        if category == "Recent":
+            entries = [self.by_hex[h] for h in self.emoji_recent if h in self.by_hex]
+            apply_tone = False
+        else:
+            entries = self.emoji_categories.get(category, [])
+            apply_tone = True
+        if category == "People":
+            bar = self._build_tone_bar(True)
+            self.tone_bar = bar
+            self.emoji_box.append(bar)
+        self._build_emoji_grid(entries, self.emoji_box, apply_tone=apply_tone, selected=True)
+
+    # ------------------------------------------------------- text pages
+
+    def _make_text_grid(self, kind, items, cols, cell_w, cell_h, col_space, row_space, margin_start, margin_end, selected_first=False):
+        grid = Gtk.Grid()
+        grid.set_column_homogeneous(True)
+        grid.set_column_spacing(col_space)
+        grid.set_row_spacing(row_space)
+        grid.set_margin_start(margin_start)
+        grid.set_margin_end(margin_end)
+        grid.set_margin_top(12)
+        buttons = []
+        for i, text in enumerate(items):
+            btn = self._cell_button(
+                text, "emocon-kaocell" if kind == "kaomoji" else "emocon-symcell",
+                cell_w, cell_h, lambda k=kind, t=text: self._on_text_cell(k, t)
+            )
+            if selected_first and i == 0:
+                btn.add_css_class("cell-selected")
+            grid.attach(btn, i % cols, i // cols, 1, 1)
+            buttons.append(btn)
+        return grid, buttons
+
+    def _render_kaomoji(self):
+        self._clear_box(self.kaomoji_box)
+        self._kaomoji_buttons = []
+        self._kaomoji_sections = {}
+        self._kaomoji_offsets = {}
+        self._kaomoji_recent_grid = None
+        order = self.panels.get("kaomoji_category_order", ["Recent"])
+        data = self.panels.get("kaomoji", {})
+        y = 0
+        for sec_index, name in enumerate(order):
+            if name == "Recent":
+                items = list(self.kaomoji_recent)
+            else:
+                items = list(data.get(name, []))
+            sec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            if sec_index > 0:
+                sec.set_margin_top(17)
+            sec.append(self._make_section_row(name, chevron=False))
+            grid, buttons = self._make_text_grid(
+                "kaomoji", items, 3, 106, 30, 5, 5, 16, 16,
+                selected_first=(name == "Recent")
+            )
+            if name == "Recent":
+                self._kaomoji_recent_grid = grid
+            self._kaomoji_buttons.extend(buttons)
+            sec.append(grid)
+            self.kaomoji_box.append(sec)
+            self._kaomoji_sections[name] = sec
+            self._kaomoji_offsets[name] = y
+            rows = max(1, (len(items) + 2) // 3)
+            y += 27 + rows * 35
+        self._kaomoji_built = True
+        self._kaomoji_dirty = False
+        self._grid_focus_idx = 0
+
+    def _render_symbols(self):
+        self._clear_box(self.symbols_box)
+        self._symbols_buttons = []
+        self._symbols_sections = {}
+        self._symbols_offsets = {}
+        self._symbols_recent_grid = None
+        order = self.panels.get("symbols_category_order", ["Recent"])
+        data = self.panels.get("symbols", {})
+        recent_default = list(self.panels.get("symbols_recent_default", []))
+        y = 0
+        for sec_index, name in enumerate(order):
+            if name == "Recent":
+                items = list(self.symbols_recent)
+            else:
+                items = list(data.get(name, []))
+            sec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            if sec_index > 0:
+                sec.set_margin_top(20)
+            sec.append(self._make_section_row(name, chevron=False))
+            grid, buttons = self._make_text_grid(
+                "symbols", items, 6, 50, 49, 5, 6, 16, 17,
+                selected_first=(name == "Recent")
+            )
+            if name == "Recent":
+                self._symbols_recent_grid = grid
+            self._symbols_buttons.extend(buttons)
+            sec.append(grid)
+            self.symbols_box.append(sec)
+            self._symbols_sections[name] = sec
+            self._symbols_offsets[name] = y
+            rows = max(1, (len(items) + 5) // 6)
+            y += 27 + rows * 55
+        self._symbols_built = True
+        self._symbols_dirty = False
+        self._grid_focus_idx = 0
+
+    def _on_text_cell(self, kind, text):
+        self.get_clipboard().set(text)
+        if self.clipboard_history_enabled:
+            self._add_clipboard_item(text, render=False)
+        if kind == "kaomoji":
+            recent = [text] + [t for t in self.kaomoji_recent if t != text]
+            self.kaomoji_recent = recent[:24]
+            emocon_config.update_config(kaomoji_recent=self.kaomoji_recent)
+            self._kaomoji_dirty = True
+            self._rebuild_recent_only("kaomoji")
+        else:
+            recent = [text] + [t for t in self.symbols_recent if t != text]
+            self.symbols_recent = recent[:24]
+            emocon_config.update_config(symbols_recent=self.symbols_recent)
+            self._symbols_dirty = True
+            self._rebuild_recent_only("symbols")
+        self._maybe_auto_paste()
+
+    def _rebuild_recent_only(self, kind):
+        grid = self._kaomoji_recent_grid if kind == "kaomoji" else self._symbols_recent_grid
+        if grid is None:
+            return
+        items = self.kaomoji_recent if kind == "kaomoji" else self.symbols_recent
+        while True:
+            ch = grid.get_first_child()
+            if ch is None:
+                break
+            grid.remove(ch)
+        cols = 3 if kind == "kaomoji" else 6
+        for i, text in enumerate(items):
+            btn = self._cell_button(
+                text, "emocon-kaocell" if kind == "kaomoji" else "emocon-symcell",
+                106 if kind == "kaomoji" else 50, 30 if kind == "kaomoji" else 49,
+                lambda k=kind, t=text: self._on_text_cell(k, t)
+            )
+            grid.attach(btn, i % cols, i // cols, 1, 1)
+
+    def _scroll_to_section(self, scroll, container, sections, offsets, name):
+        if name == "Recent":
+            scroll.get_vadjustment().set_value(0)
+            return
+        sec = sections.get(name)
+        if sec is None:
+            return
+        fallback = offsets.get(name, 0)
+
+        def _do():
+            val = fallback
+            try:
+                gi.require_version("Graphene", "1.0")
+                from gi.repository import Graphene
+                pt = sec.compute_point(container, Graphene.Point().init(0, 0))
+                if pt is not None:
+                    val = pt.y
+            except Exception:
+                pass
+            adj = scroll.get_vadjustment()
+            adj.set_value(max(0.0, float(val)))
+            return False
+
+        GLib.idle_add(_do)
+
+    def select_kaomoji_chip(self, name):
+        if name not in self.panels.get("kaomoji_category_order", []):
+            return
+        was_here = self.page == "kaomoji"
+        self.page = "kaomoji"
+        self.kaomoji_chip = name
+        if not was_here or not self._kaomoji_built:
+            self._refresh_content()
+        self._set_chip_active(name)
+        self._scroll_to_section(self.kaomoji_scroll, self.kaomoji_box,
+                                self._kaomoji_sections, self._kaomoji_offsets, name)
+
+    def select_symbols_chip(self, name):
+        if name not in self.panels.get("symbols_category_order", []):
+            return
+        was_here = self.page == "symbols"
+        self.page = "symbols"
+        self.symbols_chip = name
+        if not was_here or not self._symbols_built:
+            self._refresh_content()
+        self._set_chip_active(name)
+        self._scroll_to_section(self.symbols_scroll, self.symbols_box,
+                                self._symbols_sections, self._symbols_offsets, name)
+
+    # ------------------------------------------------------- clipboard page
+
+    def _render_clipboard(self):
+        self._clear_box(self.clipboard_box)
+        dark = self.has_css_class("dark")
+        if not self.clipboard_history_enabled:
+            self.clipboard_box.append(self._make_section_row("Clipboard", chevron=False))
+            wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            wrap.set_halign(Gtk.Align.CENTER)
+            wrap.set_margin_top(36)
+            icon = Gtk.DrawingArea()
+            icon.set_content_width(38)
+            icon.set_content_height(54)
+            icon.set_halign(Gtk.Align.CENTER)
+            icon.set_draw_func(_draw_clipboard_icon, dark)
+            wrap.append(icon)
+            title = Gtk.Label(label="Let's get started")
+            title.add_css_class("emocon-empty-title")
+            title.set_margin_top(25)
+            wrap.append(title)
+            body = Gtk.Label(label="Turn on clipboard history to copy and view multiple items.")
+            body.add_css_class("emocon-empty-body")
+            body.set_wrap(True)
+            body.set_max_width_chars(30)
+            body.set_justify(Gtk.Justification.CENTER)
+            body.set_margin_top(4)
+            wrap.append(body)
+            btn = Gtk.Button(label="Turn on")
+            btn.add_css_class("emocon-winbtn")
+            btn.set_halign(Gtk.Align.CENTER)
+            btn.set_margin_top(34)
+            btn.connect("clicked", self._on_clipboard_enable)
+            wrap.append(btn)
+            self.clipboard_box.append(wrap)
+            return
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        header.set_margin_top(10)
+        header.set_margin_bottom(2)
+        header.set_margin_start(17)
+        header.set_margin_end(17)
+        title = Gtk.Label(label="Clipboard")
+        title.add_css_class("emocon-section")
+        title.set_hexpand(True)
+        title.set_xalign(0)
+        header.append(title)
+        clear_btn = Gtk.Button(label="Clear all")
+        clear_btn.add_css_class("emocon-winbtn")
+        clear_btn.add_css_class("emocon-winbtn-sm")
+        clear_btn.set_can_focus(False)
+        clear_btn.connect("clicked", self._on_clipboard_clear_all)
+        header.append(clear_btn)
+        self.clipboard_box.append(header)
+        cards = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        cards.set_margin_start(16)
+        cards.set_margin_end(16)
+        cards.set_margin_top(12)
+        for text in self.clipboard_items:
+            card = Gtk.Button()
+            card.add_css_class("emocon-clipcard")
+            card.set_can_focus(False)
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            box.set_margin_start(6)
+            box.set_margin_end(4)
+            box.set_margin_top(4)
+            box.set_margin_bottom(4)
+            lbl = Gtk.Label(label=text)
+            lbl.set_hexpand(True)
+            lbl.set_xalign(0)
+            lbl.set_ellipsize(3)
+            lbl.set_max_width_chars(24)
+            box.append(lbl)
+            menu = Gtk.Button()
+            menu.add_css_class("emocon-clipbtn")
+            menu.set_child(_make_tool_icon("menu"))
+            menu.set_can_focus(False)
+            box.append(menu)
+            pin = Gtk.Image.new_from_icon_name("view-pin-symbolic")
+            pin.set_pixel_size(14)
+            box.append(pin)
+            card.set_child(box)
+            card.connect("clicked", lambda *_, t=text: self._on_clipboard_card_clicked(t))
+            cards.append(card)
+        self.clipboard_box.append(cards)
+
+    def _on_clipboard_enable(self, _btn):
+        self.clipboard_history_enabled = True
+        emocon_config.update_config(clipboard_history_enabled=True)
+        self._start_clipboard_poll()
+        self._render_clipboard()
+        self._read_clipboard_once()
+
+    def _start_clipboard_poll(self):
+        if self._clipboard_poll_id is None:
+            self._clipboard_poll_id = GLib.timeout_add(600, self._clipboard_poll_tick)
+
+    def _clipboard_poll_tick(self):
+        if not self.clipboard_history_enabled:
+            self._clipboard_poll_id = None
+            return False
+        self._read_clipboard_once()
+        return True
+
+    def _read_clipboard_once(self):
+        clip = self.get_clipboard()
+
+        def done(c, res):
+            try:
+                text = c.read_text_finish(res)
+            except Exception:
+                return
+            if text and text != self._last_clipboard_text:
+                self._last_clipboard_text = text
+                self._add_clipboard_item(text, render=True)
+
+        try:
+            clip.read_text_async(None, done)
+        except Exception:
+            pass
+
+    def _add_clipboard_item(self, text, render=True):
+        if not text:
+            return
+        items = [text] + [t for t in self.clipboard_items if t != text]
+        self.clipboard_items = items[:25]
+        emocon_config.update_config(clipboard_items=self.clipboard_items)
+        if render and self.page == "clipboard":
+            self._render_clipboard()
+
+    def _on_clipboard_clear_all(self, _btn):
+        self.clipboard_items = []
+        emocon_config.update_config(clipboard_items=[])
+        if self.page == "clipboard":
+            self._render_clipboard()
+
+    def _on_clipboard_card_clicked(self, text):
+        self.get_clipboard().set(text)
+        self._maybe_auto_paste()
+
+    # ------------------------------------------------------- page switching
+
+    def show_page(self, name):
+        if name not in PAGE_ORDER:
+            return
+        old = self.page
+        self.page = name
+        self.current_tab = PAGE_TAB_INDEX.get(name, 0)
+        if name in ("emoji", "gif", "kaomoji", "symbols") and old == "home":
+            # keep query if active; scroll reset
+            pass
+        if name in ("home", "emoji") and old != name:
+            self.emoji_scroll.get_vadjustment().set_value(0)
+        self._refresh_content()
+
+    def show_emoji_category(self, name):
+        if name not in self.panels.get("emoji_category_order", []):
+            return
+        self.page = "emoji"
+        self.current_tab = PAGE_TAB_INDEX["emoji"]
+        self.emoji_category = name
+        self.emoji_scroll.get_vadjustment().set_value(0)
+        self._refresh_content()
+
+    def _refresh_content(self):
+        # search field visibility / placeholder
+        if self.page == "home":
+            self.search_entry.set_placeholder_text("Search")
+            self.search_entry.set_visible(True)
+        elif self.page == "emoji":
+            self.search_entry.set_placeholder_text("Search emojis")
+            self.search_entry.set_visible(True)
+        elif self.page == "gif":
+            self.search_entry.set_placeholder_text("Search Tenor GIFs")
+            self.search_entry.set_visible(True)
+        else:
+            self.search_entry.set_visible(False)
+
+        # header strip vs page toolbar
+        child = self.header_slot.get_first_child()
+        if child is not None:
+            self.header_slot.remove(child)
+        if self.page in ("home", "clipboard"):
+            self.header_slot.append(self.tab_strip)
+            self.tab_strip.set_visible(True)
+            self._update_tab_indicators()
+        else:
+            self.header_slot.append(self._build_page_toolbar())
+
+        # pages without search should not leave a visible tone bar
+        if self.page not in ("home", "emoji"):
+            self.tone_bar = self._build_tone_bar(False)
+
+        if self.page == "home":
+            self.content_stack.set_visible_child_name("emoji")
+            self._render_home()
+        elif self.page == "emoji":
+            self.content_stack.set_visible_child_name("emoji")
+            self._render_emoji_page()
+        elif self.page == "gif":
+            self.content_stack.set_visible_child_name("gif")
+        elif self.page == "kaomoji":
+            self.content_stack.set_visible_child_name("kaomoji")
+            if not self._kaomoji_built:
+                self._render_kaomoji()
+        elif self.page == "symbols":
+            self.content_stack.set_visible_child_name("symbols")
+            if not self._symbols_built:
+                self._render_symbols()
+        elif self.page == "clipboard":
+            self.content_stack.set_visible_child_name("clipboard")
+            self._render_clipboard()
+
+    # ------------------------------------------------------- accessors
+
+    def _get_emoji_buttons(self):
+        return list(self._emoji_buttons)
+
+    def _get_kaomoji_buttons(self):
+        if self.page == "home":
+            return list(self._home_kaomoji_buttons)
+        if self.page == "kaomoji":
+            return list(self._kaomoji_buttons)
+        return []
+
+    def _get_symbols_buttons(self):
+        if self.page == "symbols":
+            return list(self._symbols_buttons)
+        return []
+
+    # ------------------------------------------------------- keyboard / focus
+
+    def _current_grid_buttons(self):
+        if self.page in ("home", "emoji"):
+            return self._emoji_buttons
+        if self.page == "kaomoji":
+            return self._kaomoji_buttons
+        if self.page == "symbols":
+            return self._symbols_buttons
+        return []
+
+    def _grid_columns(self):
+        if self.page in ("home", "emoji"):
+            return 6
+        if self.page == "kaomoji":
+            return 3
+        if self.page == "symbols":
+            return 6
+        return 1
+
+    def _select_grid_index(self, buttons, idx):
+        if not buttons:
+            return
+        idx = max(0, min(len(buttons) - 1, idx))
+        for b in buttons:
+            b.remove_css_class("cell-selected")
+        buttons[idx].add_css_class("cell-selected")
+        self._grid_focus_idx = idx
+        try:
+            buttons[idx].grab_focus()
+        except Exception:
+            pass
+
+    def _navigate_grid(self, keyval):
+        buttons = self._current_grid_buttons()
+        if not buttons:
+            return
+        cols = self._grid_columns()
+        has_ring = any(b.has_css_class("cell-selected") for b in buttons)
+        if not has_ring:
+            self._select_grid_index(buttons, 0)
+            return
+        idx = self._grid_focus_idx
+        for i, b in enumerate(buttons):
+            if b.has_css_class("cell-selected"):
+                idx = i
+                break
+        if keyval == Gdk.KEY_Left:
+            idx = idx - 1 if idx > 0 else idx
+        elif keyval == Gdk.KEY_Right:
+            idx = (idx + 1) % len(buttons)
+        elif keyval == Gdk.KEY_Up:
+            idx = idx - cols if idx - cols >= 0 else idx
+        elif keyval == Gdk.KEY_Down:
+            idx = idx + cols if idx + cols < len(buttons) else idx
+        self._select_grid_index(buttons, idx)
+
+    def _activate_focused(self):
+        buttons = self._current_grid_buttons()
+        if not buttons:
+            return False
+        target = None
+        for b in buttons:
+            if b.has_css_class("cell-selected"):
+                target = b
+                break
+        if target is None:
+            target = buttons[0]
+        target.emit("clicked")
+        return True
+
+    def _on_key_pressed(self, _controller, keyval, _keycode, state):
+        if keyval == Gdk.KEY_Escape:
+            self.hide()
+            return True
+        if keyval in (Gdk.KEY_q, Gdk.KEY_Q) and state & Gdk.ModifierType.CONTROL_MASK:
+            app = self.get_application()
+            if app is not None:
+                app.quit()
+            return True
+        if self.search_entry.get_visible() and self.search_entry.has_focus():
+            if keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
+                return False
+            if keyval in (Gdk.KEY_Up, Gdk.KEY_Down):
+                if self.page in ("home", "emoji"):
+                    self._navigate_grid(keyval)
+                    return True
+            if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                if self.page in ("home", "emoji") and self.query.strip():
+                    return self._activate_focused()
+                return False
+        if keyval in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
+            self._navigate_grid(keyval)
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            return self._activate_focused()
+        return False
+
+    def _on_focus_notify(self, _window, _param):
+        if self.has_focus():
+            self._had_focus = True
+        elif self._had_focus:
+            self.hide()
+
+    def focus_search(self):
+        self.search_entry.grab_focus()
+
+    # ------------------------------------------------------- compatibility
+
+    def copy_and_hide(self, hexcode, chars):
+        self.get_clipboard().set(chars)
+        emocon_config.record_usage(hexcode)
+        self._maybe_auto_paste()
+        if not os.environ.get("EMOCON_SELFTEST"):
+            self.hide()
+
     def selftest_state(self):
-        """Return machine-readable state for selftest mode."""
-        result_count = len(self.filtered) if self.filtered else 0
-        if not self.query and self.current_tab == TAB_EMOJI:
-            result_count = 12 + 3  # 12 emoji + 3 kaomoji preview
-        # Include clipboard content if set
+        if self.query.strip() and self.page in ("home", "emoji"):
+            result_count = len(self.filtered)
+        else:
+            result_count = len(self._emoji_buttons)
         clipboard_text = ""
         try:
             clipboard = self.get_clipboard()
@@ -1408,8 +1645,13 @@ class PickerWindow(Adw.ApplicationWindow):
         except Exception:
             pass
         return {
-            "tone_bar_visible": self.tone_bar.get_visible(),
+            "page": self.page,
+            "active_tab": PAGE_TAB_INDEX.get(self.page, 0),
+            "category": self.emoji_category,
+            "query": self.query,
             "result_count": result_count,
-            "active_tab": self.current_tab,
+            "tone_bar_visible": bool(self.tone_bar.get_visible()),
+            "tone_index": self.tone_index,
             "clipboard": clipboard_text,
+            "chevron_visible": bool(self._chevron_visible),
         }

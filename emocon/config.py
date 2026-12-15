@@ -1,7 +1,7 @@
-"""User config and history persistence for Emote.
+"""User config and history persistence for Emocon.
 
 Config: ~/.config/emocon/config.json
-History: ~/.config/emocon/history.json (most-recent-first, capped at 30)
+History: ~/.config/emocon/history.json (most-recent-first emoji usage, capped 30)
 """
 import json
 import os
@@ -12,8 +12,13 @@ CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 HISTORY_PATH = os.path.join(CONFIG_DIR, "history.json")
 
 DEFAULT_CONFIG = {
-    "emoji_size": "medium",
     "auto_paste": False,
+    "tone_index": 0,
+    "clipboard_history_enabled": False,
+    "clipboard_items": [],
+    "emoji_recent": [],
+    "kaomoji_recent": [],
+    "symbols_recent": [],
 }
 
 MAX_HISTORY = 30
@@ -23,41 +28,63 @@ def _ensure_dir():
     os.makedirs(CONFIG_DIR, exist_ok=True)
 
 
+def _defaults():
+    out = {}
+    for k, v in DEFAULT_CONFIG.items():
+        out[k] = list(v) if isinstance(v, list) else v
+    return out
+
+
 def load_config():
     """Load user config, returning defaults if missing or invalid."""
+    base = _defaults()
     if not os.path.exists(CONFIG_PATH):
-        return dict(DEFAULT_CONFIG)
+        return base
     try:
         with open(CONFIG_PATH, encoding="utf-8") as f:
             data = json.load(f)
-        # Merge with defaults to handle partial files
-        merged = dict(DEFAULT_CONFIG)
-        merged.update(data)
-        return merged
+        if not isinstance(data, dict):
+            return base
+        base.update(data)
+        # Keep list settings as lists
+        for key in ("clipboard_items", "emoji_recent", "kaomoji_recent", "symbols_recent"):
+            if not isinstance(base.get(key), list):
+                base[key] = []
+        try:
+            ti = int(base.get("tone_index", 0))
+        except (TypeError, ValueError):
+            ti = 0
+        base["tone_index"] = max(0, min(5, ti))
+        return base
     except (json.JSONDecodeError, OSError):
-        return dict(DEFAULT_CONFIG)
+        return base
 
 
 def save_config(config):
-    """Persist user config."""
+    """Persist user config deterministically."""
     _ensure_dir()
+    clean = _defaults()
+    clean.update(config)
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=2)
+        json.dump(clean, f, indent=2, sort_keys=True, ensure_ascii=False)
         f.write("\n")
 
 
-def load_history():
-    """Load recent emoji usage history.
+def update_config(**changes):
+    """Merge changes into the current config and save."""
+    cfg = load_config()
+    cfg.update(changes)
+    save_config(cfg)
+    return cfg
 
-    Returns list of dicts: {"hexcode": str, "timestamp": int}
-    Most recent first.
-    """
+
+def load_history():
+    """Load recent emoji usage history (most recent first)."""
     if not os.path.exists(HISTORY_PATH):
         return []
     try:
         with open(HISTORY_PATH, encoding="utf-8") as f:
             data = json.load(f)
-        # Validate shape
         if not isinstance(data, list):
             return []
         return data
@@ -66,47 +93,24 @@ def load_history():
 
 
 def record_usage(hexcode: str):
-    """Record that an emoji with this hexcode was used.
-
-    Moves the entry to the front (or creates it), and evicts the oldest
-    entries to keep history capped at MAX_HISTORY.
-    """
+    """Record that an emoji with this hexcode was used."""
     history = load_history()
-
-    # Remove any existing entry for this hexcode
     history = [h for h in history if h.get("hexcode") != hexcode]
-
-    # Prepend new entry
-    history.insert(0, {
-        "hexcode": hexcode,
-        "timestamp": int(time.time()),
-    })
-
-    # Cap at MAX_HISTORY
+    history.insert(0, {"hexcode": hexcode, "timestamp": int(time.time())})
     history = history[:MAX_HISTORY]
-
     _ensure_dir()
     try:
         with open(HISTORY_PATH, "w", encoding="utf-8") as f:
-            json.dump(history, f, indent=2)
+            json.dump(history, f, indent=2, sort_keys=True, ensure_ascii=False)
             f.write("\n")
     except OSError:
-        pass  # Read-only filesystem or permission denied
+        pass
 
 
 def get_recent_emojis(emoji_data, limit=20):
-    """Resolve history hexcodes against emoji data, most recent first.
-
-    Args:
-        emoji_data: List of emoji dicts (each has 'hexcode', 'chars', etc.)
-        limit: Maximum number of emojis to return.
-
-    Returns:
-        List of emoji dicts (same shape as emoji_data entries), most recent first.
-    """
+    """Resolve history hexcodes against emoji data, most recent first."""
     history = load_history()
     by_hex = {e["hexcode"]: e for e in emoji_data}
-
     result = []
     for h in history:
         hexcode = h.get("hexcode")
@@ -114,5 +118,4 @@ def get_recent_emojis(emoji_data, limit=20):
             result.append(by_hex[hexcode])
             if len(result) >= limit:
                 break
-
     return result

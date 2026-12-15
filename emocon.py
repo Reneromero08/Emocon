@@ -83,8 +83,6 @@ def _on_activate(app, emoji_data, query_value, auto_paste):
     if auto_paste:
         win._auto_paste = True
 
-    GLib.timeout_add_seconds(30, lambda: (win.hide() or app.quit(), False)[1])
-
 
 def _selftest(emoji_data, query_value):
     """Hidden selftest mode — print machine-readable JSON state and exit."""
