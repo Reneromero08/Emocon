@@ -46,9 +46,13 @@ The visible panel is **360×400 px**, undecorated, non-resizable.
 - The panel is persistent and always-on-top (`GDK_BACKEND=x11` / Xwayland,
   `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY`). It does not close on emoji clicks or
   focus loss; only Esc (or the close button) hides it.
-- Clicking/Enter copies to the GTK clipboard, keeps the panel open, reactivates the last
-  focused X11/Xwayland app window and sends Ctrl+V via `xdotool` (wtype fallback); users
-  can insert multiple emojis in one session; recents update and persist.
+- Panel window has WM_HINTS input=False, so clicks on emojis do not steal keyboard
+  focus from the user's native Wayland or X11 writing app. Activation copies to the
+  GTK clipboard and sends Ctrl+V via a persistent uinput virtual keyboard to the
+  focused app; the panel stays visible and multiple emojis can be inserted. Clicking
+  the search field temporarily enables/activates panel focus (typing search works);
+  selecting a result hides the panel just long enough to return focus, pastes, then
+  shows it again non-focusable. Recents update and persist.
 - Arrow keys move the selection ring; Enter activates focused/first cell; Esc hides and
   exits; closing X hides. No 30-second auto-quit timer and no focus-loss auto-hide.
 - Kaomoji/Symbols chips scroll horizontally with arrow buttons and jump/underline the

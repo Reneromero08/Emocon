@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import time
 if os.environ.get("DISPLAY"):
     os.environ.setdefault("GDK_BACKEND", "x11")
 
@@ -393,6 +394,10 @@ class PickerWindow(Adw.ApplicationWindow):
         self._xid = 0
         self._last_target_xid = 0
         self._track_id = None
+        self._vkbd = None
+        self._vkbd_tried = False
+        self._search_active = False
+        self._restoring_focus = False
         self._kaomoji_built = False
         self._symbols_built = False
         self._kaomoji_dirty = True
@@ -451,8 +456,40 @@ class PickerWindow(Adw.ApplicationWindow):
         if xid:
             self._xid = xid
             x11util.set_window_states(xid, above=True, sticky=True)
+            x11util.set_accept_input(xid, self._search_active)
+            if not self._vkbd_tried:
+                self._vkbd_tried = True
+                if not (os.environ.get("EMOCON_SELFTEST") or os.environ.get("EMOCON_DISABLE_UINPUT")):
+                    try:
+                        from emocon.uinput_kbd import VirtualKeyboard
+                        self._vkbd = VirtualKeyboard()
+                    except Exception:
+                        self._vkbd = None
             if self._track_id is None:
                 self._track_id = GLib.timeout_add(100, self._track_active_window)
+        return False
+
+    def _on_search_clicked(self, *_args):
+        self._search_active = True
+        if self._xid:
+            x11util.set_accept_input(self._xid, True)
+            x11util.set_window_states(self._xid, above=True, sticky=True)
+            try:
+                import subprocess
+                subprocess.Popen(["xdotool", "windowactivate", str(self._xid)],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        self.present()
+        GLib.timeout_add(80, self._focus_search_entry)
+        return False
+
+    def _focus_search_entry(self):
+        if self._search_active:
+            try:
+                self.search_entry.grab_focus()
+            except Exception:
+                pass
         return False
 
     def _track_active_window(self):
@@ -615,6 +652,9 @@ class PickerWindow(Adw.ApplicationWindow):
         self.search_entry.set_icon_activatable(Gtk.EntryIconPosition.SECONDARY, True)
         self.search_entry.connect("changed", self._on_search_changed)
         self.search_entry.connect("icon-press", self._on_search_icon_press)
+        search_click = Gtk.GestureClick()
+        search_click.connect("pressed", self._on_search_clicked)
+        self.search_entry.add_controller(search_click)
         self.search_entry.set_width_chars(1)
         self.search_entry.set_size_request(-1, 33)
         self.search_entry.set_hexpand(True)
@@ -1067,9 +1107,66 @@ class PickerWindow(Adw.ApplicationWindow):
     def _deliver_to_focused_app(self):
         if os.environ.get("EMOCON_SELFTEST"):
             return
-        target = self._last_target_xid
-        own = self._xid
-        GLib.timeout_add(60, lambda: (self._paste_to_target(target, own), False)[1])
+        if self._restoring_focus:
+            return
+        panel_active = bool(self._search_active)
+        try:
+            if self.is_active():
+                panel_active = True
+        except Exception:
+            pass
+        if self._xid:
+            try:
+                if x11util.get_active_window() == self._xid:
+                    panel_active = True
+            except Exception:
+                pass
+        if not panel_active:
+            GLib.timeout_add(40, self._paste_visible_tick)
+        else:
+            self._restore_and_paste()
+
+    def _paste_visible_tick(self):
+        self._send_ctrl_v()
+        return False
+
+    def _send_ctrl_v(self):
+        if self._vkbd is not None:
+            try:
+                if self._vkbd.send_ctrl_v():
+                    return True
+            except Exception:
+                pass
+        self._request_paste(self._last_target_xid, self._xid)
+        return False
+
+    def _restore_and_paste(self):
+        if self._restoring_focus:
+            return
+        self._restoring_focus = True
+        self._search_active = False
+        self.hide()
+        GLib.timeout_add(120, self._restore_paste_step)
+
+    def _restore_paste_step(self):
+        self._send_ctrl_v()
+        GLib.timeout_add(150, self._restore_show_step)
+        return False
+
+    def _restore_show_step(self):
+        if self._xid:
+            x11util.set_accept_input(self._xid, False)
+            x11util.set_window_states(self._xid, above=True, sticky=True)
+        self.set_visible(True)
+        GLib.timeout_add(100, self._post_show_x11)
+        self._restoring_focus = False
+        return False
+
+    def _post_show_x11(self):
+        if self._xid:
+            x11util.set_accept_input(self._xid, False)
+            x11util.set_window_states(self._xid, above=True, sticky=True)
+        return False
 
     def _paste_to_target(self, target=0, own=0):
         self._request_paste(target, own)

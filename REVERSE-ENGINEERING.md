@@ -120,12 +120,18 @@ the VM has only Segoe UI so glyph widths differ by 1–4 px.
 ## 5. Linux deviation and remaining gaps
 
 - **Direct insertion vs clipboard**: Windows inserts via TSF without touching
-  clipboard. Emocon forces the X11/Xwayland GDK backend so the undecorated panel can be
-  persistent always-on-top (`_NET_WM_STATE_ABOVE`/`STICKY`), tracks the last focused
-  non-Emocon X11 window while open, and on every emoji click reacts/focuses that
-  target window via `xdotool` and injects Ctrl+V without closing the panel. A `wtype`
-  fallback exists for compositors supporting virtual-keyboard (GNOME Mutter does not);
-  clipboard keeps the glyph as manual fallback. Only Esc/close X hides the panel.
+  clipboard. Emocon forces the X11/Xwayland GDK backend for always-on-top
+  (`_NET_WM_STATE_ABOVE`/`STICKY`) and sets `WM_HINTS.input=False` so clicking emojis
+  does not steal keyboard focus from native Wayland or X11 writing apps. Activation
+  copies the glyph to the clipboard and injects Ctrl+V via a persistent
+  `/dev/uinput` virtual keyboard (`emocon/uinput_kbd.py`, /dev/uinput is user-writable
+  on this host), delivering directly to the focused Wayland surface; `xdotool` is a
+  fallback if uinput is unavailable. Clicking the search field temporarily enables
+  panel input focus; selecting a result hides the panel briefly to restore focus to
+  the writing app, pastes, then re-shows the panel non-focusable and always-on-top.
+  Native Wayland apps (including OpenCode/ChatGPT Electron Wayland) receive text while
+  the panel stays visible and multiple clicks work in a row. Only Esc while the panel
+  has focus (or close X) hides it; there is no focus-loss auto-hide.
 - **Window placement**: Windows anchors the panel near the focused text caret.
   Cross-toolkit Linux Wayland caret placement is not available; Emocon uses normal
   window placement.

@@ -37,11 +37,13 @@ Kaomoji/Symbols content).
 - **Light + dark mode** following the system colour scheme, with the Windows
   palette (`#EEEEEE`, `#FAFAFA`, `#0067C0`, `#191919`, `#5B5B5B`; dark `#202020`,
   `#2B2B2B`, `#4CC2FF`, `#FFFFFF`, `#9E9E9E`).
-- **Insertion**: activation copies the glyph, remembers the last focused X11/XWayland
-  app window while the panel stays open, reactivates that window and injects Ctrl+V via
-  `xdotool` (`wtype` fallback). You can click multiple emojis in a row without closing
-  the panel (Linux delivery mechanism in place of Windows TSF; see
-  `REVERSE-ENGINEERING.md`).
+- **Wayland-ready insertion**: the panel is non-focusable (`WM_HINTS.input=False`) so
+  clicking emojis never steals keyboard focus from a native Wayland (or X11) writing
+  app. Activation copies the glyph to the clipboard and injects Ctrl+V through a
+  persistent `/dev/uinput` virtual keyboard, delivering to whichever app is focused.
+  You can click multiple emojis in a row while the panel stays open. Clicking the
+  search field temporarily focuses the panel, restores focus on paste, and supports
+  typing search; `xdotool` remains as an X11 fallback.
 
 ## Usage
 

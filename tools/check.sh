@@ -83,6 +83,7 @@ cat > /tmp/emocon_func_check.py <<'PY'
 import json, os, sys, tempfile, time
 os.environ["HOME"] = tempfile.mkdtemp(prefix="emocon-func-home-")
 os.environ.setdefault("GDK_BACKEND", "x11")
+os.environ["EMOCON_DISABLE_UINPUT"] = "1"
 ROOT = os.getcwd()
 sys.path.insert(0, ROOT)
 import gi
@@ -336,7 +337,7 @@ def test_tone():
         _sp.Popen = fake_popen
         try:
             btn2 = w._get_emoji_buttons()[0]
-            btn2.emit("clicked"); pump(400)
+            btn2.emit("clicked"); pump(650)
         finally:
             _sp.Popen = orig
         assert_eq(read_clip(w), exp, "click copies tone variant")
@@ -363,7 +364,7 @@ def test_recents():
         _sp.Popen = fake_popen
         try:
             b = next(x for x in w._get_emoji_buttons() if x.get_label() == target)
-            b.emit("clicked"); pump(400)
+            b.emit("clicked"); pump(650)
         finally:
             _sp.Popen = orig
         assert_eq(read_clip(w), target, "copied emoji")

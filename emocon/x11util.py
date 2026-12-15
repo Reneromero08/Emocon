@@ -27,6 +27,20 @@ class _XEvent(ctypes.Union):
                 ("pad", ctypes.c_long * 24)]
 
 
+class _XWMHints(ctypes.Structure):
+    _fields_ = [
+        ("flags", ctypes.c_long),
+        ("input", ctypes.c_int),
+        ("initial_state", ctypes.c_int),
+        ("icon_pixmap", ctypes.c_ulong),
+        ("icon_window", ctypes.c_ulong),
+        ("icon_x", ctypes.c_int),
+        ("icon_y", ctypes.c_int),
+        ("icon_mask", ctypes.c_ulong),
+        ("window_group", ctypes.c_ulong),
+    ]
+
+
 def _get_lib():
     global _lib, _display
     if _lib is None:
@@ -53,6 +67,10 @@ def _get_lib():
         lib.XGetInputFocus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong),
                                        ctypes.POINTER(ctypes.c_int)]
         lib.XGetInputFocus.restype = ctypes.c_int
+        lib.XGetWMHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        lib.XGetWMHints.restype = ctypes.POINTER(_XWMHints)
+        lib.XSetWMHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_XWMHints)]
+        lib.XSetWMHints.restype = ctypes.c_int
         lib.XFlush.restype = ctypes.c_int
         lib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.XSync.restype = ctypes.c_int
@@ -133,3 +151,28 @@ def get_active_window():
         return 0
     except Exception:
         return 0
+
+
+def set_accept_input(xid, accept):
+    """Set WM_HINTS.input so clicking the X11 window does/doesn't steal keyboard focus."""
+    try:
+        lib, disp = _get_lib()
+        if not disp or not xid:
+            return False
+        hints = lib.XGetWMHints(disp, int(xid))
+        if hints:
+            h = hints.contents
+            h.flags |= 1  # InputHint
+            h.input = 1 if accept else 0
+            lib.XSetWMHints(disp, int(xid), hints)
+            lib.XFree(hints)
+        else:
+            h = _XWMHints()
+            h.flags = 1 | 2  # InputHint | StateHint
+            h.input = 1 if accept else 0
+            h.initial_state = 1  # NormalState
+            lib.XSetWMHints(disp, int(xid), ctypes.byref(h))
+        lib.XFlush(disp)
+        return True
+    except Exception:
+        return False
