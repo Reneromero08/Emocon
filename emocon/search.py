@@ -1,7 +1,28 @@
-"""Ranked emoji matching over name and tags, plus measured search cases."""
+"""Ranked emoji matching over names, tags and CLDR-derived keywords."""
+import json
+import os
+import re
 from typing import List
 
 SKIN_TONE_TOKENS = {"1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"}
+_KEYWORDS_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "data", "emoji_keywords.json",
+)
+_KEYWORDS_CACHE = None
+_SPLIT_RE = re.compile(r"[\s\-_/]+")
+
+
+def _load_keywords():
+    global _KEYWORDS_CACHE
+    if _KEYWORDS_CACHE is None:
+        try:
+            with open(_KEYWORDS_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+            _KEYWORDS_CACHE = data if isinstance(data, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            _KEYWORDS_CACHE = {}
+    return _KEYWORDS_CACHE
 
 
 def is_tone_variant(entry: dict) -> bool:
@@ -23,8 +44,8 @@ def base_emojis(emojis: List[dict]) -> List[dict]:
 def rank_emojis(query: str, emojis: List[dict], category: str = "") -> List[dict]:
     """Return a ranked subset of emojis matching the query.
 
-    Ranking hierarchy (deterministic): exact, prefix, word-prefix, substring;
-    ties broken by dataset order.
+    Ranking tiers: exact, prefix, all-token word-prefix, all-token substring,
+    then plain substring. Ties are broken by dataset order.
     """
     query = query.strip().lower()
 
@@ -34,9 +55,10 @@ def rank_emojis(query: str, emojis: List[dict], category: str = "") -> List[dict
     if not query:
         return sorted(emojis, key=lambda e: e["order"])
 
+    keywords_map = _load_keywords()
     scored = []
     for e in emojis:
-        rank = _match_rank(query, e)
+        rank = _match_rank(query, e, keywords_map)
         if rank is not None:
             scored.append((rank, e["order"], e))
 
@@ -66,37 +88,43 @@ def search_emojis(query: str, emojis: List[dict], search_cases=None) -> List[dic
     return rank_emojis(q, base_emojis(emojis), "")
 
 
-def _match_rank(query: str, emoji: dict):
-    """Compute the rank tier for this emoji against the query.
+def _words_for(entry, keywords_map):
+    terms = [entry["name"].lower()]
+    terms.extend(str(t).lower() for t in entry.get("tags", []))
+    terms.extend(str(k).lower() for k in keywords_map.get(entry["hexcode"], []))
+    words = set()
+    for term in terms:
+        for w in _SPLIT_RE.split(term):
+            w = w.strip(".,!?:;()[]{}\"'")
+            if w:
+                words.add(w)
+    return terms, words
 
-    Returns 0=exact, 1=prefix, 2=word-prefix, 3=substring, None=no match.
-    """
+
+def _match_rank(query: str, emoji: dict, keywords_map=None):
+    """Compute rank: 0 exact, 1 prefix, 2 all-token word-prefix,
+    3 all-token substring, 4 plain substring, None no match."""
+    if keywords_map is None:
+        keywords_map = _load_keywords()
     name = emoji["name"].lower()
-    tags = emoji.get("tags", [])
+    tags = [str(t).lower() for t in emoji.get("tags", [])]
+    kws = [str(k).lower() for k in keywords_map.get(emoji["hexcode"], [])]
+    terms = [name] + tags + kws
 
-    if name == query:
+    if name == query or query in tags or query in kws:
         return 0
-    if query in tags:
-        return 0
-
-    if name.startswith(query):
+    if any(term.startswith(query) for term in terms):
         return 1
-    for tag in tags:
-        if tag.startswith(query):
-            return 1
 
-    for word in name.split():
-        if word.startswith(query):
-            return 2
-    for tag in tags:
-        for word in tag.split():
-            if word.startswith(query):
-                return 2
-
-    if query in name:
+    tokens = [t for t in query.split() if t]
+    if not tokens:
+        return 0
+    _, words = _words_for(emoji, keywords_map)
+    if all(any(w == tok or w.startswith(tok) for w in words) for tok in tokens):
+        return 2
+    if all(any(tok in w for w in words) for tok in tokens):
         return 3
-    for tag in tags:
-        if query in tag:
-            return 3
-
+    joined = " ".join(terms)
+    if query in joined:
+        return 4
     return None

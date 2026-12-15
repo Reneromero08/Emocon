@@ -290,6 +290,10 @@ def test_search():
                 assert_eq(w.query, "smile", "query preserved")
                 assert_eq(emoji_labels(w), exp, "full results on emoji page")
                 w.show_page("home"); pump(150)
+        w.search_entry.set_text("mind blown"); pump(320)
+        assert_eq(emoji_labels(w), ["🤯"], "multi-word keyword search")
+        assert_eq(st(w)["result_count"], 1, "mind blown count")
+        assert not w.tone_bar.get_visible(), "mind blown no tone bar"
         w.search_entry.set_text(""); pump(320)
         assert_eq(emoji_labels(w), EXTRA["home_default_emoji_chars"], "clear restores home")
     with_win(run)
@@ -323,10 +327,21 @@ def test_tone():
         assert w.tone_bar.get_visible(), "People tone bar visible after tone"
         labs = emoji_labels(w)
         assert_eq(labs[0], exp, "grid recolored to light tone")
-        btn2 = w._get_emoji_buttons()[0]
-        btn2.emit("clicked"); pump(250)
+        import subprocess as _sp
+        calls = []
+        orig = _sp.Popen
+        def fake_popen(args, **kw):
+            calls.append(args)
+            return object()
+        _sp.Popen = fake_popen
+        try:
+            btn2 = w._get_emoji_buttons()[0]
+            btn2.emit("clicked"); pump(400)
+        finally:
+            _sp.Popen = orig
         assert_eq(read_clip(w), exp, "click copies tone variant")
-        assert w.get_visible(), "panel stays open after click"
+        assert not w.get_visible(), "panel hides for insertion"
+        assert calls and "ctrl+v" in str(calls[0]), f"paste command {calls}"
         w.show_emoji_category("Food and plants"); pump(150)
         assert not w.tone_bar.get_visible(), "tone hidden in Food"
         w.show_emoji_category("People"); pump(200)
@@ -339,10 +354,21 @@ def test_recents():
     def run(w):
         w.show_page("home"); pump(150)
         target = "😍"
-        b = next(x for x in w._get_emoji_buttons() if x.get_label() == target)
-        b.emit("clicked"); pump(250)
+        import subprocess as _sp
+        calls = []
+        orig = _sp.Popen
+        def fake_popen(args, **kw):
+            calls.append(args)
+            return object()
+        _sp.Popen = fake_popen
+        try:
+            b = next(x for x in w._get_emoji_buttons() if x.get_label() == target)
+            b.emit("clicked"); pump(400)
+        finally:
+            _sp.Popen = orig
         assert_eq(read_clip(w), target, "copied emoji")
-        assert w.get_visible(), "panel stays open after emoji click"
+        assert not w.get_visible(), "panel hides after activation for paste"
+        assert calls and "ctrl+v" in str(calls[0]), f"paste command {calls}"
         got = emoji_labels(w)
         assert_eq(got[0], target, "recent moved to front")
         exp = [target] + [c for c in EXTRA["home_default_emoji_chars"] if c != target]

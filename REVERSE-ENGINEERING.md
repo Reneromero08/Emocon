@@ -43,7 +43,9 @@ corrected these:
   tone-capable entry (rocket/astronaut/shrug yes; heart/smile/flag/pizza no; home
   preview and non-People categories no). Selecting a tone recolours the whole visible
   grid immediately and persists across category switches and panel reopen.
-- **Search semantics**: base entries only (skin-tone variants collapse under base);
+- **Search semantics**: base entries only (skin-tone variants collapse under base),
+  using names/tags plus CLDR-style keyword annotations so multi-word natural queries
+  work (e.g. “mind blown” → 🤯);
   12-result Home preview with a header chevron to the full Emoji-page results; zero
   results renders blank (no empty-state label). Measured cases:
   rocket→4 (🚀 + 3 astronauts), astronaut→3, shrug→3, pizza→2 (🍕 + 🍄),
@@ -117,9 +119,11 @@ the VM has only Segoe UI so glyph widths differ by 1–4 px.
 ## 5. Linux deviation and remaining gaps
 
 - **Direct insertion vs clipboard**: Windows inserts via TSF without touching
-  clipboard. On Linux Emocon copies to the GTK clipboard and keeps the panel open;
-  optional `wtype` Ctrl+V is attempted when `auto_paste` config or `--auto-paste` flag
-  is set (failure silent). This is a platform limitation, documented.
+  clipboard. On Linux Emocon copies to the GTK clipboard, hides the panel so focus
+  returns to the previously focused app, then injects Ctrl+V via `xdotool` for
+  X11/XWayland windows with a `wtype` fallback for Wayland-native targets (failure
+  silent; clipboard copy remains as manual fallback). This is a platform limitation,
+  documented.
 - **Window placement**: Windows anchors the panel near the focused text caret.
   Cross-toolkit Linux Wayland caret placement is not available; Emocon uses normal
   window placement.

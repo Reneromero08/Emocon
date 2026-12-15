@@ -60,6 +60,7 @@ def main():
         emoji_data = json.load(f)
 
     if want_selftest:
+        os.environ["EMOCON_SELFTEST"] = "1"
         return _selftest(emoji_data, query_value)
 
     app = Adw.Application(application_id=APP_ID)
@@ -70,15 +71,16 @@ def main():
 def _on_activate(app, emoji_data, query_value, auto_paste):
     from emocon.window import PickerWindow
 
-    win = PickerWindow(application=app, emoji_data=emoji_data)
+    win = getattr(app, "picker_window", None)
+    if win is None:
+        win = PickerWindow(application=app, emoji_data=emoji_data)
+        app.picker_window = win
     win.present()
 
     if query_value:
         win.search_entry.set_text(query_value)
         win._on_search_changed(win.search_entry)
-        win.focus_search()
-    else:
-        win.focus_search()
+    win.focus_search()
 
     if auto_paste:
         win._auto_paste = True

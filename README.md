@@ -21,7 +21,8 @@ Kaomoji/Symbols content).
     (extracted live: 1,276 symbol entries).
   - **Clipboard**: persistent clipboard-history toggle; disabled empty state and
     enabled card view with Clear all; current clipboard imported when enabled.
-- **Search** over base emoji entries (skin-tone variants collapsed under base),
+- **Search** over base emoji entries (skin-tone variants collapsed under base) using
+  names/tags plus CLDR-derived keywords (multi-word queries like “mind blown” → 🤯),
   measured Windows priority cases for common queries, preview capped at 12 with a
   chevron to the full Emoji-page results, blank content for zero results.
 - **Skin tones** recolour the visible grid immediately and persist across category
@@ -33,10 +34,9 @@ Kaomoji/Symbols content).
 - **Light + dark mode** following the system colour scheme, with the Windows
   palette (`#EEEEEE`, `#FAFAFA`, `#0067C0`, `#191919`, `#5B5B5B`; dark `#202020`,
   `#2B2B2B`, `#4CC2FF`, `#FFFFFF`, `#9E9E9E`).
-- **Auto-paste** optional via `wtype` when `auto_paste` config is true or
-  `--auto-paste` is passed. On Linux, activation copies to the GTK clipboard and
-  keeps the panel open (Windows inserts via TSF directly; see
-  `REVERSE-ENGINEERING.md`).
+- **Insertion**: activation copies to the clipboard, hides the picker, and pastes into
+  the focused app via `xdotool` (X11/XWayland) with `wtype` fallback (Linux delivery
+  mechanism in place of Windows TSF; see `REVERSE-ENGINEERING.md`).
 
 ## Usage
 
@@ -83,6 +83,7 @@ emocon/
   style.css            Windows palette, geometry and component styles
 data/
   emoji.json           Unicode emoji data (3,953 entries)
+  emoji_keywords.json  CLDR-derived search keywords for base emojis
   emoji-test.txt       Unicode source
   windows_panels.json  Live-extracted defaults, search cases, Kaomoji/Symbols data
   README.md            Data provenance

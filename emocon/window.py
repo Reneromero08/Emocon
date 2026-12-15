@@ -120,11 +120,11 @@ def _rrect(cr, x, y, w, h, r):
 
 def _draw_tab_icon(area, cr, w, h, kind):
     cr.translate(8, 8)
-    cr.scale(1.18, 1.18)
+    cr.scale(1.06, 1.06)
     cr.translate(-8, -8)
     col = area.get_color()
     cr.set_source_rgba(col.red, col.green, col.blue, col.alpha)
-    cr.set_line_width(1.3)
+    cr.set_line_width(1.2)
     cr.set_line_cap(1)
     cr.set_line_join(1)
     if kind == 0:  # card with heart
@@ -196,7 +196,7 @@ def _make_tab_icon(kind):
 def _draw_tool_icon(area, cr, w, h, kind):
     col = area.get_color()
     cr.set_source_rgba(col.red, col.green, col.blue, col.alpha)
-    cr.set_line_width(1.4)
+    cr.set_line_width(1.25)
     cr.set_line_cap(1)
     cr.set_line_join(1)
     if kind == "back":
@@ -655,34 +655,49 @@ class PickerWindow(Adw.ApplicationWindow):
 
         grid_btn = Gtk.Button()
         grid_btn.add_css_class("emocon-titlebtn")
-        _gi = Gtk.Image.new_from_icon_name("view-grid-symbolic")
-        _gi.set_pixel_size(14)
-        grid_btn.set_child(_gi)
-        grid_btn.set_tooltip_text("Emoji and more")
+        grid_btn.set_size_request(16, 16)
         grid_btn.set_can_focus(False)
+        grid_btn.set_tooltip_text("Emoji and more")
+        grid_area = Gtk.DrawingArea()
+        grid_area.set_content_width(12)
+        grid_area.set_content_height(12)
+        grid_area.set_halign(Gtk.Align.CENTER)
+        grid_area.set_valign(Gtk.Align.CENTER)
+
+        def _draw_grid(area, cr, w, h):
+            c = area.get_color()
+            cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
+            for gy in (1.0, 7.0):
+                for gx in (1.0, 7.0):
+                    _rrect(cr, gx, gy, 4.0, 4.0, 0.8)
+                    cr.fill()
+
+        grid_area.set_draw_func(_draw_grid)
+        grid_btn.set_child(grid_area)
         row.append(grid_btn)
 
         dot_btn = Gtk.Button()
         dot_btn.add_css_class("emocon-titlebtn")
+        dot_btn.set_size_request(16, 16)
+        dot_btn.set_can_focus(False)
+        dot_btn.set_tooltip_text("Emoji and more")
         dot = Gtk.DrawingArea()
-        dot.set_content_width(14)
-        dot.set_content_height(14)
+        dot.set_content_width(13)
+        dot.set_content_height(13)
         dot.set_halign(Gtk.Align.CENTER)
         dot.set_valign(Gtk.Align.CENTER)
 
         def _draw_dot(area, cr, w, h):
             c = area.get_color()
             cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
-            cr.set_line_width(1.2)
-            _rrect(cr, 1.5, 1.5, 11, 11, 2.0)
+            cr.set_line_width(1.0)
+            _rrect(cr, 1.0, 1.0, 10.5, 10.5, 2.0)
             cr.stroke()
-            cr.arc(10.2, 10.2, 1.7, 0, 2 * math.pi)
+            cr.arc(9.6, 9.6, 1.4, 0, 2 * math.pi)
             cr.stroke()
 
         dot.set_draw_func(_draw_dot)
         dot_btn.set_child(dot)
-        dot_btn.set_tooltip_text("Emoji and more")
-        dot_btn.set_can_focus(False)
         row.append(dot_btn)
 
         spacer = Gtk.Box()
@@ -690,10 +705,27 @@ class PickerWindow(Adw.ApplicationWindow):
         row.append(spacer)
 
         close_btn = Gtk.Button()
-        close_btn.add_css_class("emocon-titlebtn")
-        close_btn.set_icon_name("window-close-symbolic")
+        close_btn.add_css_class("emocon-closebtn")
+        close_btn.set_size_request(22, 22)
         close_btn.set_can_focus(False)
-        close_btn.connect("clicked", lambda *_: self.hide())
+        close_btn.connect("clicked", lambda *_: (self.hide(), None)[1])
+        close_area = Gtk.DrawingArea()
+        close_area.set_content_width(16)
+        close_area.set_content_height(16)
+        close_area.set_halign(Gtk.Align.CENTER)
+        close_area.set_valign(Gtk.Align.CENTER)
+
+        def _draw_close(area, cr, w, h):
+            c = area.get_color()
+            cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
+            cr.set_line_width(1.1)
+            cr.set_line_cap(1)
+            cr.move_to(3.5, 3.5); cr.line_to(12.5, 12.5)
+            cr.move_to(12.5, 3.5); cr.line_to(3.5, 12.5)
+            cr.stroke()
+
+        close_area.set_draw_func(_draw_close)
+        close_btn.set_child(close_area)
         row.append(close_btn)
         return row
 
@@ -962,9 +994,9 @@ class PickerWindow(Adw.ApplicationWindow):
         self._record_emoji_recent(hexcode)
         if self.clipboard_history_enabled:
             self._add_clipboard_item(chars, render=False)
-        self._maybe_auto_paste()
         if self.page == "home" or (self.page == "emoji" and self.emoji_category == "Recent"):
             GLib.idle_add(self._idle_refresh_emoji)
+        self._deliver_to_focused_app()
 
     def _idle_refresh_emoji(self):
         if self.page in ("home", "emoji"):
@@ -979,16 +1011,35 @@ class PickerWindow(Adw.ApplicationWindow):
         emocon_config.update_config(emoji_recent=self.emoji_recent)
 
     def _maybe_auto_paste(self):
-        cfg_auto = bool(emocon_config.load_config().get("auto_paste", False))
-        if not (self._auto_paste or cfg_auto):
+        # Kept for API compatibility; activation always delivers.
+        pass
+
+    def _deliver_to_focused_app(self):
+        if os.environ.get("EMOCON_SELFTEST"):
             return
+        self.hide()
+        GLib.timeout_add(160, self._paste_tick)
+
+    def _paste_tick(self):
         self._request_paste()
+        return False
 
     def _request_paste(self):
+        script = (
+            'if command -v xdotool >/dev/null 2>&1; then '
+            'w=$(xdotool getactivewindow 2>/dev/null || xdotool getwindowfocus 2>/dev/null || true); '
+            'if [ -n "$w" ]; then '
+            'n=$(xdotool getwindowname "$w" 2>/dev/null || true); '
+            'if [ -n "$n" ] && [ "$n" != "Emocon" ]; then '
+            'xdotool key --clearmodifiers ctrl+v; exit 0; '
+            'fi; fi; fi; '
+            'if command -v wtype >/dev/null 2>&1; then '
+            'wtype -M ctrl -k v -m ctrl; fi'
+        )
         try:
             import subprocess
             subprocess.Popen(
-                ["wtype", "-M", "ctrl", "v", "-m", "ctrl"],
+                ["/bin/sh", "-c", script],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -1219,7 +1270,7 @@ class PickerWindow(Adw.ApplicationWindow):
             emocon_config.update_config(symbols_recent=self.symbols_recent)
             self._symbols_dirty = True
             self._rebuild_recent_only("symbols")
-        self._maybe_auto_paste()
+        self._deliver_to_focused_app()
 
     def _rebuild_recent_only(self, kind):
         grid = self._kaomoji_recent_grid if kind == "kaomoji" else self._symbols_recent_grid
@@ -1425,7 +1476,7 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def _on_clipboard_card_clicked(self, text):
         self.get_clipboard().set(text)
-        self._maybe_auto_paste()
+        self._deliver_to_focused_app()
 
     # ------------------------------------------------------- page switching
 
@@ -1629,9 +1680,7 @@ class PickerWindow(Adw.ApplicationWindow):
     def copy_and_hide(self, hexcode, chars):
         self.get_clipboard().set(chars)
         emocon_config.record_usage(hexcode)
-        self._maybe_auto_paste()
-        if not os.environ.get("EMOCON_SELFTEST"):
-            self.hide()
+        self._deliver_to_focused_app()
 
     def selftest_state(self):
         if self.query.strip() and self.page in ("home", "emoji"):

@@ -43,8 +43,9 @@ The visible panel is **360×400 px**, undecorated, non-resizable.
   exact/prefix/word-prefix/substring over names/tags. Home preview caps at 12 and
   shows a chevron to the full filtered Emoji page; zero results renders blank content.
 - Tone selection recolours all visible tone-capable cells immediately and persists.
-- Clicking/Enter copies to the GTK clipboard and keeps the panel open; recents update;
-  optional `wtype` Ctrl+V paste when configured or `--auto-paste` is passed.
+- Clicking/Enter copies to the GTK clipboard, hides the picker so focus returns to the
+  writing app, then sends Ctrl+V via `xdotool` (X11/XWayland) or `wtype` fallback;
+  recents update and persist.
 - Arrow keys move the selection ring; Enter activates focused/first cell; Esc and
   focus loss hide the panel. No 30-second auto-quit timer.
 - Kaomoji/Symbols chips scroll horizontally with arrow buttons and jump/underline the
