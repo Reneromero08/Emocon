@@ -162,24 +162,29 @@ Entry points to insertion: click (`_on_emoji_clicked`), Enter on focused button
 ## 9. Deviations from the Windows 11 reference (measured)
 
 Reference crop: `ref/win11-emoji/tabs/tab1.png` at +18+51, 363x404.
+After the 1:1 pass (2026-12-14) the measured landmarks match:
 
 | Landmark | Windows | Emocon | Verdict |
 |---|---|---|---|
 | window | 363x404 | 363x404 | match |
+| panel background | #EEEEEE | #EEEEEE | match |
+| search surface / accent | #FAFAFA / #0067C0 | #FAFAFA / #0067C0 | match |
+| title band | 16-25 | 16-27 | match (font metrics) |
+| tab icons band | 51-66 | 51-64 | match (icon drawings 16px) |
+| active-tab underline | y 76-78, w 14 | y 76-78, w 14 | match |
+| search field | x 17-342, y 96-125 + 2px blue 126-127 | same | match |
+| "Emoji" header | 156-162 | 156-166 | match (font metrics) |
+| grid rows | 195-224 / 253-280 | 195-225 / 253-284 | match |
 | grid pitch | 55 | 55 | match |
-| row 1 top | 195 | 196 | match (tolerance 4) |
-| "Emoji" header | 156-162 | 169-177 | ~13 px low |
-| title band | 16-25 | 14-20 | close |
-| tab icons | card-heart, smiley, GIF, `;-)`, symbols, clipboard | smiley, cool-face, image, text, star, clipboard | different icon set |
-| emoji glyph size | ~30 px | ~40 px | larger (the cause of the row offset) |
-| search field | 31 px bar with underline | taller entry, full border | differs |
-| kaomoji cells | bordered boxes | plain text | differs |
-| scrollbar | thin, visible | none (overlay) | differs |
-| selection ring | 2 px dark | pale/grey border | differs |
+| selection ring | 2px #191919 | 2px #191919 | match |
+| scrollbar | x 353-354, thumb #5B5B5B | x 353-354, #5B5B5B | match |
+| "Kaomoji" header | 325-331 | 325-335 | match |
+| kaomoji cells | 3 cols x 103px, y 352+, #FAFAFA | same | match |
+| tab icons | card-heart, smiley, GIF, ;-), symbols, clipboard | drawn equivalents | close (hand-drawn) |
 
-Root causes recorded during the loop: glyph size drives row offset; window width was CSD shadow
-margins (client 356 + 10 = 366) until `set_decorated(False)` plus a CSS margin/box-shadow reset;
-`min-width` of content sets the width floor (`6*55 + 16 + 16 + 1 = 363`).
+Remaining differences are not layout: the Linux font face (Cantarell/DejaVu vs Segoe UI) makes text
+bands 1-3 px taller; the emoji grid starts at dataset order where Windows orders by recency; the tab
+icons are hand-drawn approximations. No palette or geometry difference remains.
 
 ## 10. Weaknesses and improvement plan
 
