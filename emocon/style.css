@@ -6,6 +6,7 @@
 window.emocon-root {
   color: #1a1a1a;
   background-color: transparent;
+  font-family: "Helvetica Neue UI Fix", "Helvetica Neue", Helvetica, sans-serif;
 }
 
 window.emocon-root, window.emocon-root.csd {
@@ -35,8 +36,8 @@ window.emocon-root.dark .emocon-panel {
 
 .emocon-title {
   color: #1a1a1a;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 400;
   min-width: 0;
 }
 
@@ -107,7 +108,7 @@ window.emocon-root.dark .emocon-tab:checked { color: #ffffff; }
   border: 1px solid #e3e3e3;
   border-bottom: 2px solid #0067c0;
   border-radius: 4px;
-  padding: 0 8px;
+  padding: 0 8px 0 16px;
   font-size: 13px;
   min-height: 0;
   box-shadow: none;
@@ -135,14 +136,14 @@ window.emocon-root.dark .emocon-search:focus-within {
 .emocon-search image { color: #6b6b6b; }
 window.emocon-root.dark .emocon-search image { color: #a8a8a8; }
 
-.emocon-search placeholder { color: #6b6b6b; }
+.emocon-search placeholder { color: #4a4a4a; }
 window.emocon-root.dark .emocon-search placeholder { color: #a8a8a8; }
 
 /* ------------------------------------------------------- section headers */
 
 .emocon-section {
   color: #1a1a1a;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   min-width: 0;
 }
@@ -274,13 +275,13 @@ window.emocon-root.dark .emocon-chip:checked { color: #4cc2ff; }
 
 .emocon-textcell {
   min-height: 42px;
-  padding: 0 8px 10px 8px;
+  padding: 0 8px 30px 8px;
   border-radius: 4px;
   background-color: #fafafa;
   border: 1px solid #e6e6e6;
   box-shadow: none;
   color: #1a1a1a;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 window.emocon-root.dark .emocon-textcell {

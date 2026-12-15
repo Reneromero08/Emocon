@@ -314,6 +314,9 @@ def _text_centered(cr, text, size, cy):
 
 
 def _draw_tab_icon(area, cr, w, h, kind):
+    cr.translate(8, 8)
+    cr.scale(1.18, 1.18)
+    cr.translate(-8, -8)
     col = area.get_color()
     cr.set_source_rgba(col.red, col.green, col.blue, col.alpha)
     cr.set_line_width(1.3)
@@ -391,7 +394,7 @@ class PickerWindow(Adw.ApplicationWindow):
         super().__init__(**kwargs)
         self.set_title("Emocon")
         # Target 363x404 — set default size explicitly
-        self.set_default_size(363, 404)
+        self.set_default_size(360, 404)
         self.set_resizable(False)
         self.set_decorated(False)
         self.add_css_class("emocon-root")
@@ -460,13 +463,13 @@ class PickerWindow(Adw.ApplicationWindow):
 
         # Title row
         title_row = self._build_title_row()
-        title_row.set_margin_top(11)
-        title_row.set_margin_bottom(17)  # Add space below title
+        title_row.set_margin_top(8)
+        title_row.set_margin_bottom(20)  # Add space below title
         root.append(title_row)
 
         # Tab strip — Defect 4: 6 tabs with accent underline on active
         self.tab_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
-        self.tab_strip.set_margin_start(16)
+        self.tab_strip.set_margin_start(17)
         self.tab_strip.add_css_class("emocon-tabstrip")
         self.tab_strip.set_margin_bottom(10)  # Add space below tab strip
         self.tab_buttons = []
@@ -507,9 +510,9 @@ class PickerWindow(Adw.ApplicationWindow):
         self.search_entry.set_size_request(-1, 33)
         self.search_entry.set_hexpand(True)
         self.search_entry.set_margin_start(16)
-        self.search_entry.set_margin_end(19)
+        self.search_entry.set_margin_end(16)
         self.search_entry.set_margin_top(5)  # Increase top margin to push content down
-        self.search_entry.set_margin_bottom(17)  # Increase bottom margin to push content down
+        self.search_entry.set_margin_bottom(11)  # Increase bottom margin to push content down
         root.append(self.search_entry)
 
         # Skin-tone row — hidden by default, shown only for search results
@@ -555,7 +558,7 @@ class PickerWindow(Adw.ApplicationWindow):
         self.emoji_bar.set_content_width(2)
         self.emoji_bar.set_halign(Gtk.Align.END)
         self.emoji_bar.set_valign(Gtk.Align.FILL)
-        self.emoji_bar.set_margin_end(8)
+        self.emoji_bar.set_margin_end(4)
         self.emoji_bar.set_margin_top(2)
         self.emoji_bar.set_margin_bottom(2)
         self.emoji_bar.set_draw_func(self._draw_emocon_scrollbar)
@@ -664,7 +667,7 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def _build_title_row(self):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        row.set_margin_start(12)
+        row.set_margin_start(15)
         row.set_margin_end(12)
 
         title = Gtk.Label(label="Emoji and more")
@@ -850,7 +853,7 @@ class PickerWindow(Adw.ApplicationWindow):
 
             # Kaomoji section with chevron + 1 row preview (3 kaomoji)
             spacer = Gtk.Box()
-            spacer.set_size_request(-1, 15)
+            spacer.set_size_request(-1, 10)
             self.emoji_box.append(spacer)
             kaomoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             self._add_section_header(self.emoji_box, "Kaomoji", collapsible=True, content_box=kaomoji_box)
@@ -863,7 +866,7 @@ class PickerWindow(Adw.ApplicationWindow):
             preview_grid.set_column_spacing(8)
             preview_grid.set_row_spacing(1)
             preview_grid.set_margin_start(18)
-            preview_grid.set_margin_end(20)
+            preview_grid.set_margin_end(17)
             preview_grid.set_margin_top(7)
             preview_grid.add_css_class("emocon-grid")
 
@@ -985,8 +988,8 @@ class PickerWindow(Adw.ApplicationWindow):
         grid.add_css_class("emocon-grid")
         # Add horizontal margins per user spec: 16px left, 16px right
         grid.set_margin_start(16)
-        grid.set_margin_end(16)
-        grid.set_margin_top(10)
+        grid.set_margin_end(14)
+        grid.set_margin_top(16)
 
         for i, e in enumerate(emojis):
             chars = e.get("chars", "")
@@ -1050,7 +1053,7 @@ class PickerWindow(Adw.ApplicationWindow):
         row.set_margin_top(4)
         row.set_margin_bottom(2)
         row.set_margin_start(17)
-        row.set_margin_end(20)
+        row.set_margin_end(17)
 
         # Back button when in category view
         if self.current_category is not None and not self.query:

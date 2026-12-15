@@ -4,8 +4,10 @@ Scope: Emocon 1.0.0, GTK4 + libadwaita emoji picker. Source is shipped (Python),
 source-informed RE: every claim below cites a file and line in this repository, or a measurement
 taken from a rendered build (see `ref/compare/` and `tools/check.sh`). Inferences are marked.
 
-Verified state at the time of writing: `make check` passes 12/12, window 363x404, grid pitch 55,
-first emoji row y=196, light/dark render from the system colour scheme.
+Verified state at the time of writing: `make check` passes 12/12, window 360x404, grid pitch 55,
+first emoji row y=195, light/dark render from the system colour scheme.
+Font: the host system font **Helvetica Neue UI Fix** (gsettings `font-name: Helvetica Neue UI Fix 11`)
+is applied via `font-family` on `window.emocon-root` (`emocon/style.css`).
 
 ## 1. Identity and provenance
 
@@ -161,8 +163,9 @@ Entry points to insertion: click (`_on_emoji_clicked`), Enter on focused button
 
 ## 9. Deviations from the Windows 11 reference (measured)
 
-Reference crop: `ref/win11-emoji/tabs/tab1.png` at +18+51, 363x404.
-After the 1:1 pass (2026-12-14) the measured landmarks match:
+Reference: live Windows 11 VM capture `ref/win11-emoji/vm-live-panel-2026-12-15.png` (360x404; the
+earlier `tabs/tab1.png` crop at +18+51 was 363 wide only because it included 3 px of desktop).
+After the 1:1 pass plus the font/width correction (2026-12-15) the measured landmarks match:
 
 | Landmark | Windows | Emocon | Verdict |
 |---|---|---|---|
@@ -216,3 +219,27 @@ Verdict: functional parity reached for the emoji-picker core (tabs, sections, se
 clipboard, themes, history, category view, verification gate). Remaining gaps to the Windows
 reference are cosmetic (icon set, glyph scale, search-field style, kaomoji cell borders, scrollbar)
 plus the defects listed above.
+
+## 11. Verification against the live Windows 11 VM (2026-12-15)
+
+Started `windows11-barebones-stripping` headless, opened Win+. and captured the panel; compared
+with `Emocon` running on the headless display, same extractor:
+
+| Landmark | VM (live) | Emocon |
+|---|---|---|
+| panel size | 360x404 | 360x404 |
+| title text box | x16-99, y15-26 | x16-98, y15-26 |
+| tab icon 1 box | x29-44, y51-65 | x29-44, y51-65 |
+| active underline | y76-78, x30-43 | y76-78, x30-43 |
+| search field | x17-342, y96-125 + 2px blue 126-127 | identical |
+| "Emoji" header | x17-49, y152-165 | x18-50, y152-164 |
+| emoji rows | 195-224 / 253-280, pitch 55 | 195-225 / 253-284, pitch 55 |
+| "Kaomoji" header | x17-66, y322-334 | x18-66, y322-334 |
+| kaomoji text | y363-373 | y363-373 |
+
+Font: the VM has **no Helvetica or "UI Fix" font installed** (queried `C:\Windows\Fonts`, the
+per-user Fonts dir and HKCU font registry via the QEMU guest agent); its panel renders in Segoe UI.
+Emocon uses the host system font Helvetica Neue UI Fix as requested, so glyph shapes differ
+slightly (text width 1-4 px), while geometry, palette and all measured boxes match.
+Pixel diff >45: 10.7% of the panel, dominated by emoji order (VM shows recents first) and font
+rasterisation. Side-by-side: `ref/compare/windows-vs-emocon.png`.

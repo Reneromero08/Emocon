@@ -30,7 +30,7 @@ if xdotool search --name "Emocon" >/dev/null 2>&1; then PASS=$((PASS+1)); echo "
 kill $P 2>/dev/null; wait $P 2>/dev/null || true
 
 
-# 3. Geometry 363x404
+# 3. Geometry 360x404
 timeout 12 python3 -c "
 import gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1')
 from gi.repository import Adw, GLib
@@ -46,7 +46,7 @@ a.connect('activate',on_activate)
 a.run([])" >/dev/null 2>&1 & P=$!; sleep 3
 W=$(xdotool search --name "Emocon" 2>/dev/null|head -1)
 G=$(xdotool getwindowgeometry "$W" 2>/dev/null|grep -oP '\d+x\d+'|head -1||echo "0x0")
-check "Window geometry 363x404" test "$G" = "363x404"
+check "Window geometry 360x404" test "$G" = "360x404"
 kill $P 2>/dev/null; wait $P 2>/dev/null || true
 
 # 4. Dark vs light differ
@@ -161,7 +161,7 @@ check "Light mode title band has ≥50 dark pixels (luminance < 0.35)" test $DAR
 # 11. Measure the captured light and dark windows with the evaluator's tool.
 for theme in light dark; do
     if timeout 8 python3 -I -B /measure.py "/tmp/$theme.png" --brief \
-        --width 363 --height 404 --expect-row1 195 --expect-pitch 55 --theme "$theme"; then
+        --width 360 --height 404 --expect-row1 195 --expect-pitch 55 --theme "$theme"; then
         PASS=$((PASS+1))
     else
         FAIL=$((FAIL+1))
