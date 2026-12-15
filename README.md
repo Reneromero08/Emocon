@@ -1,24 +1,51 @@
 # Emocon
 
-A GTK4/libadwaita emoji picker replicating the Windows 11 emoji panel.
+A GTK4/libadwaita emoji picker replicating the Windows 11 “Emoji and more” panel,
+reverse-engineered from a live Windows 11 build in the local VM (layout, palette,
+pages, search cases, recents, tone behaviour, clipboard states, and extracted
+Kaomoji/Symbols content).
 
 ## Features
 
-- **6 tabs**: Emoji, Kaomoji, GIF, Text emoticons, Symbols, Clipboard
-- **3,972 emoji** from Unicode CLDR data
-- **Category view** with circular category buttons and back navigation
-- **Skin-tone picker** for emoji that support tone variations
-- **Search** with exact/prefix/word-prefix/substring ranking
-- **Clipboard history** tracking recently used emoji
-- **Auto-paste** into the focused window (optional)
-- **Light + dark mode** following system colour scheme via libadwaita tokens
+- **360×400 undecorated panel** matching the measured live Windows panel.
+- **Six top-level icons**: Home, Emoji, GIF, Kaomoji, Symbols, Clipboard.
+  - **Home**: search + recent Emoji preview (12) and recent Kaomoji preview.
+  - **Emoji**: back arrow + 7 category buttons (Recent, Smiley faces and animals,
+    People, Celebrations and objects, Food and plants, Transportation and places,
+    Symbols), full scrollable grids, skin-tone selector in People and tone-capable
+    search results.
+  - **GIF**: back arrow, offline state and Reload page button, Tenor search field.
+  - **Kaomoji**: back arrow + horizontally scrollable category chips, stacked
+    `Recent` + seven category sections (extracted live: 484 kaomoji entries).
+  - **Symbols**: back arrow + category chips, stacked `Recent` + seven categories
+    (extracted live: 1,276 symbol entries).
+  - **Clipboard**: persistent clipboard-history toggle; disabled empty state and
+    enabled card view with Clear all; current clipboard imported when enabled.
+- **Search** over base emoji entries (skin-tone variants collapsed under base),
+  measured Windows priority cases for common queries, preview capped at 12 with a
+  chevron to the full Emoji-page results, blank content for zero results.
+- **Skin tones** recolour the visible grid immediately and persist across category
+  switches and panel reopen.
+- **Recents** seeded from measured live defaults and updated on every use
+  (emoji max 24; kaomoji/symbols recent lists persisted).
+- **Keyboard**: arrows move the selection ring, Enter activates the focused/first
+  cell, Esc hides, focus loss hides. No auto-quit timer.
+- **Light + dark mode** following the system colour scheme, with the Windows
+  palette (`#EEEEEE`, `#FAFAFA`, `#0067C0`, `#191919`, `#5B5B5B`; dark `#202020`,
+  `#2B2B2B`, `#4CC2FF`, `#FFFFFF`, `#9E9E9E`).
+- **Auto-paste** optional via `wtype` when `auto_paste` config is true or
+  `--auto-paste` is passed. On Linux, activation copies to the GTK clipboard and
+  keeps the panel open (Windows inserts via TSF directly; see
+  `REVERSE-ENGINEERING.md`).
 
 ## Usage
 
 ```bash
-python3 emocon.py              # Launch the picker
-python3 emocon.py --query rocket  # Search for "rocket" on launch
-python3 emocon.py --version    # Print version
+python3 emocon.py                 # Launch the picker
+python3 emocon.py --query rocket  # Open with a search prefilled
+python3 emocon.py --version       # Print version
+python3 emocon.py --auto-paste    # Enable paste attempt for this run
+python3 emocon.py --selftest --query rocket  # Machine-readable state JSON
 ```
 
 ## Requirements
@@ -30,19 +57,18 @@ python3 emocon.py --version    # Print version
 ## Config
 
 Configuration lives in `~/.config/emocon/`:
-- `config.json` — user settings (emoji size, auto-paste)
-- `history.json` — recently used emoji (up to 30)
+- `config.json` — `auto_paste`, `tone_index`, `clipboard_history_enabled`,
+  `clipboard_items`, `emoji_recent`, `kaomoji_recent`, `symbols_recent`.
+- `history.json` — legacy recently-used emoji log (up to 30).
 
 ## Development
 
-Run `make check` before claiming done.
+Run `make check` before claiming done. The checks run headless inside the sandbox
+display, capture light/dark windows, run `measure.py` landmark checks, and exercise
+pages, search cases, tone behaviour, recents, clipboard states and CLI selftest.
 
 ```bash
-# Verify identity, defect fixes, clean-room compliance
-bash verify-emocon.sh
-
-# Capture dark + light screenshots on DISPLAY=:98
-bash tools/capture-ui.sh
+make check
 ```
 
 ## Project Structure
@@ -51,18 +77,23 @@ bash tools/capture-ui.sh
 emocon.py              Entry point
 emocon/
   __init__.py
-  window.py            Main picker window
+  window.py            Picker window, pages, grids, search, tone, clipboard
   config.py            Config & history persistence
-  search.py            Emoji search ranking
-  style.css            Visual language (libadwaita tokens)
+  search.py            Base filtering, ranking, measured cases hook
+  style.css            Windows palette, geometry and component styles
 data/
-  emoji.json           Emoji data (3,972 entries)
+  emoji.json           Unicode emoji data (3,953 entries)
   emoji-test.txt       Unicode source
-  README.md            Data documentation
+  windows_panels.json  Live-extracted defaults, search cases, Kaomoji/Symbols data
+  README.md            Data provenance
+ref/
+  vm-functional/       Functional parity task spec + extracted live reference data
+  win11-emoji/         Windows reference captures
+  compare/             Side-by-side comparison captures
 tools/
   build_emoji.py       Build emoji.json from Unicode
-  verify_copy.py       Verify copy/paste behaviour
-  capture-ui.sh        Screenshot capture script
+  check.sh             Evaluator-owned product checks (run by make check)
+  capture-ui.sh        Screenshot capture helper
 ```
 
 ## License

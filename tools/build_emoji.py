@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parse data/emoji-test.txt into emote/data/emoji.json.
+"""Parse data/emoji-test.txt into data/emoji.json.
 
 Input:  Official Unicode emoji test data (emoji-test.txt), one emoji per line.
         Lines starting with "# group:" / "# subgroup:" set the current category.

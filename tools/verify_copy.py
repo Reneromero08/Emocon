@@ -16,8 +16,8 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gio, GLib
 
-from emote import config as emote_config
-from emote.window import PickerWindow
+from emocon import config as emote_config
+from emocon.window import PickerWindow
 
 HEXCODE = "1F680"
 EXPECTED = "\U0001F680"
