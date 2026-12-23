@@ -168,6 +168,7 @@ class PickerWindow(Adw.ApplicationWindow):
         return 0
 
     def _ensure_vkbd(self):
+        self._delivery.ensure_ibus()
         return self._delivery.ensure_vkbd()
 
     def _get_monitor_rects(self):
@@ -779,20 +780,20 @@ class PickerWindow(Adw.ApplicationWindow):
     def _activate_emoji(self, entry):
         chars = entry["chars"]
         hexcode = entry["hexcode"]
-        vkbd = self._ensure_vkbd()
-        if vkbd is None:
+        has_direct = self._delivery.has_direct_input()
+        if not has_direct:
             self._set_clipboard(chars)
         emocon_config.record_usage(hexcode)
         self.emoji_page.record_recent(hexcode)
-        self._deliver_to_focused_app(text=chars if vkbd is not None else None)
+        self._deliver_to_focused_app(text=chars if has_direct else None)
 
     def _activate_text_item(self, kind, text):
-        vkbd = self._ensure_vkbd()
-        if vkbd is None:
+        has_direct = self._delivery.has_direct_input()
+        if not has_direct:
             self._set_clipboard(text)
         item_kind = "kaomoji" if kind == "kaomoji" else "symbol"
         self.emoji_page.record_recent_item(item_kind, text)
-        self._deliver_to_focused_app(text=text if vkbd is not None else None)
+        self._deliver_to_focused_app(text=text if has_direct else None)
 
     def _deliver_to_focused_app(self, text=None):
         if os.environ.get("EMOCON_SELFTEST"):

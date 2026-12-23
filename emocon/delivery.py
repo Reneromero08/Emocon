@@ -17,7 +17,22 @@ class DeliveryController:
     def __init__(self):
         self._vkbd = None
         self._vkbd_tried = False
+        self._ibus = None
+        self._ibus_tried = False
         self._bridge_retry_after = 0.0
+
+    def ensure_ibus(self):
+        if not self._ibus_tried:
+            self._ibus_tried = True
+            if not (os.environ.get("EMOCON_SELFTEST") or os.environ.get("EMOCON_DISABLE_UINPUT")):
+                try:
+                    from emocon.ibus_commit import IBusCommitter
+
+                    committer = IBusCommitter()
+                    self._ibus = committer if committer.available else None
+                except Exception:
+                    self._ibus = None
+        return self._ibus
 
     def ensure_vkbd(self):
         if not self._vkbd_tried:
@@ -31,7 +46,7 @@ class DeliveryController:
         return self._vkbd
 
     def has_direct_input(self):
-        return self.ensure_vkbd() is not None
+        return self.ensure_ibus() is not None or self.ensure_vkbd() is not None
 
     def bridge_insert_text(self, text):
         """Ask GNOME Shell Emocon Bridge (InsertTextV2) to insert text."""
@@ -114,8 +129,15 @@ class DeliveryController:
         return None
 
     def send_text_or_ctrl_v(self, text=None, target_xid=0, own_xid=0):
+        # 1. Zero-logout, zero-clipboard atomic IBus commit (works immediately on Wayland & X11!)
+        if text:
+            ibus = self.ensure_ibus()
+            if ibus is not None and ibus.commit_text(text):
+                return True
+        # 2. Zero-clipboard GNOME Shell bridge atomic commit (native Wayland)
         if text and self.bridge_insert_text(text):
             return True
+        # 3. Zero-clipboard /dev/uinput direct typing fallback
         vkbd = self.ensure_vkbd()
         if text and vkbd is not None:
             threading.Thread(target=vkbd.type_text, args=(text,), daemon=True).start()
