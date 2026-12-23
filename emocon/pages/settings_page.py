@@ -2,7 +2,7 @@
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import GLib, Gtk
 
 from emocon import config as emocon_config
 from emocon.widgets import make_tone_bar, refresh_tone_swatches
@@ -52,19 +52,18 @@ class SettingsPage:
         root.set_margin_bottom(24)
         self.widget.set_child(root)
 
-        # Header row with Back button
-        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        # Header row with Back button and centered Settings title
+        hdr = Gtk.CenterBox()
         back_btn = Gtk.Button(label="← Back")
         back_btn.add_css_class("emocon-action-pill")
         back_btn.set_can_focus(False)
         back_btn.connect("clicked", lambda *_: self._on_back())
-        hdr.append(back_btn)
+        hdr.set_start_widget(back_btn)
 
         title = Gtk.Label(label="Settings")
         title.add_css_class("emocon-settings-title")
-        title.set_xalign(0)
-        title.set_hexpand(True)
-        hdr.append(title)
+        title.set_halign(Gtk.Align.CENTER)
+        hdr.set_center_widget(title)
         root.append(hdr)
 
         # 1. Window placement
@@ -128,7 +127,8 @@ class SettingsPage:
         tone_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         tone_card.add_css_class("emocon-settings-card")
         self.tone_bar = make_tone_bar(0, self._handle_tone_select, show=True)
-        self.tone_bar.set_margin_start(6)
+        self.tone_bar.set_halign(Gtk.Align.CENTER)
+        self.tone_bar.set_margin_start(0)
         self.tone_bar.set_margin_top(4)
         self.tone_bar.set_margin_bottom(4)
         tone_card.append(self.tone_bar)
@@ -137,19 +137,19 @@ class SettingsPage:
         # 4. Data & Reset actions
         root.append(self._make_group_label("Data"))
         act_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        clear_btn = Gtk.Button(label="Clear recents")
-        clear_btn.add_css_class("emocon-danger-pill")
-        clear_btn.set_hexpand(True)
-        clear_btn.set_can_focus(False)
-        clear_btn.connect("clicked", lambda *_: self._handle_clear_recents(clear_btn))
-        act_row.append(clear_btn)
+        self._clear_btn = Gtk.Button(label="Clear recents")
+        self._clear_btn.add_css_class("emocon-danger-pill")
+        self._clear_btn.set_hexpand(True)
+        self._clear_btn.set_can_focus(False)
+        self._clear_btn.connect("clicked", lambda *_: self._handle_clear_recents(self._clear_btn))
+        act_row.append(self._clear_btn)
 
-        reset_pos_btn = Gtk.Button(label="Reset position")
-        reset_pos_btn.add_css_class("emocon-action-pill")
-        reset_pos_btn.set_hexpand(True)
-        reset_pos_btn.set_can_focus(False)
-        reset_pos_btn.connect("clicked", lambda *_: self._handle_reset_pos(reset_pos_btn))
-        act_row.append(reset_pos_btn)
+        self._reset_pos_btn = Gtk.Button(label="Reset position")
+        self._reset_pos_btn.add_css_class("emocon-action-pill")
+        self._reset_pos_btn.set_hexpand(True)
+        self._reset_pos_btn.set_can_focus(False)
+        self._reset_pos_btn.connect("clicked", lambda *_: self._handle_reset_pos(self._reset_pos_btn))
+        act_row.append(self._reset_pos_btn)
         root.append(act_row)
 
         self.sync_from_config()
@@ -199,6 +199,8 @@ class SettingsPage:
             self.sw_close_on_pick.set_active(bool(cfg.get("close_on_pick", False)))
             self.sw_always_on_top.set_active(bool(cfg.get("always_on_top", True)))
             refresh_tone_swatches(self.tone_bar, int(cfg.get("tone_index", 0) or 0))
+            self._clear_btn.set_label("Clear recents")
+            self._reset_pos_btn.set_label("Reset position")
         finally:
             self._syncing = False
 
@@ -229,7 +231,9 @@ class SettingsPage:
     def _handle_clear_recents(self, btn):
         self._on_clear_recents()
         btn.set_label("Cleared ✓")
+        GLib.timeout_add(1500, lambda: (btn.set_label("Clear recents"), False)[1])
 
     def _handle_reset_pos(self, btn):
         self._on_reset_position()
-        btn.set_label("Reset ✓")
+        btn.set_label("Centered ✓")
+        GLib.timeout_add(1500, lambda: (btn.set_label("Reset position"), False)[1])

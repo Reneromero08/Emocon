@@ -229,10 +229,12 @@ def draw_title_dot(area, cr, w, h):
 def draw_title_close(area, cr, w, h):
     c = area.get_color()
     cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
-    cr.set_line_width(1.1)
+    cx, cy = w / 2.0, h / 2.0
+    r = min(w, h) * 0.30
+    cr.set_line_width(1.25)
     cr.set_line_cap(1)
-    cr.move_to(3.5, 3.5); cr.line_to(12.5, 12.5)
-    cr.move_to(12.5, 3.5); cr.line_to(3.5, 12.5)
+    cr.move_to(cx - r, cy - r); cr.line_to(cx + r, cy + r)
+    cr.move_to(cx + r, cy - r); cr.line_to(cx - r, cy + r)
     cr.stroke()
 
 

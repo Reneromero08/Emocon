@@ -1,5 +1,6 @@
 """Emocon picker window — modular GTK4 + libadwaita emoji, kaomoji, and symbol picker."""
 import os
+import warnings
 
 if os.environ.get("DISPLAY"):
     os.environ.setdefault("GDK_BACKEND", "x11")
@@ -135,7 +136,9 @@ class PickerWindow(Adw.ApplicationWindow):
         try:
             surface = self.get_surface()
             if surface is not None and hasattr(surface, "get_xid"):
-                xid = surface.get_xid()
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", DeprecationWarning)
+                    xid = surface.get_xid()
                 if xid:
                     return int(xid)
         except Exception:
@@ -460,8 +463,8 @@ class PickerWindow(Adw.ApplicationWindow):
         self.settings_btn.connect("clicked", lambda *_: self.toggle_settings())
 
         gear_area = Gtk.DrawingArea()
-        gear_area.set_content_width(15)
-        gear_area.set_content_height(15)
+        gear_area.set_content_width(16)
+        gear_area.set_content_height(16)
         gear_area.set_halign(Gtk.Align.CENTER)
         gear_area.set_valign(Gtk.Align.CENTER)
         gear_area.set_draw_func(draw_title_gear)
@@ -477,8 +480,8 @@ class PickerWindow(Adw.ApplicationWindow):
         close_btn.connect("clicked", lambda *_: self._close_panel())
 
         close_area = Gtk.DrawingArea()
-        close_area.set_content_width(14)
-        close_area.set_content_height(14)
+        close_area.set_content_width(16)
+        close_area.set_content_height(16)
         close_area.set_halign(Gtk.Align.CENTER)
         close_area.set_valign(Gtk.Align.CENTER)
         close_area.set_draw_func(draw_title_close)
@@ -565,7 +568,18 @@ class PickerWindow(Adw.ApplicationWindow):
     def reset_saved_position(self):
         self._saved_pos = None
         emocon_config.update_config(window_x=None, window_y=None)
-        self._apply_initial_position()
+        if self._xid:
+            scr = x11util.get_screen_size()
+            if scr is not None:
+                sw, sh = scr
+                center = self._clamp_position(
+                    (sw - self._panel_w) // 2,
+                    int((sh - self._panel_h) * 0.38),
+                )
+                x11util.move_window(self._xid, center[0], center[1])
+                self._initial_placed_pos = center
+                self._last_observed_pos = center
+                self._pos_stable_ticks = 0
 
     def _release_search_focus(self):
         if self._search_active:
