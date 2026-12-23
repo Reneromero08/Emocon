@@ -6,12 +6,71 @@ atomically via IBus.Engine.commit_text(), and restores the previous engine (e.g.
 xkb:us::eng) without ever touching the clipboard or requiring a GNOME logout.
 """
 import atexit
+import glob
 import os
 
 from gi.repository import GLib
 
 ENGINE_NAME = "emocon-commit"
 COMP_NAME = "io.github.reneshizzle.Emocon.IBus"
+
+
+_ENGINE_CLS = None
+_ACTIVE_COMMITTER = None
+
+
+def _ensure_wayland_ibus_address(force=False):
+    """Populate IBUS_ADDRESS from ~/.config/ibus/bus/*-unix-$WAYLAND_DISPLAY if unset."""
+    if not force and os.environ.get("IBUS_ADDRESS"):
+        return
+    wl = os.environ.get("WAYLAND_DISPLAY")
+    if not wl:
+        return
+    bus_dir = os.path.join(os.path.expanduser("~"), ".config", "ibus", "bus")
+    matches = (
+        glob.glob(os.path.join(bus_dir, f"*-unix-{wl}"))
+        + glob.glob(os.path.join(bus_dir, f"*-unix-wayland-{wl}"))
+    )
+    for path in matches:
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("IBUS_ADDRESS="):
+                        addr = line.split("=", 1)[1].strip().strip("'\"")
+                        if addr:
+                            os.environ["IBUS_ADDRESS"] = addr
+                            return
+        except OSError:
+            continue
+
+
+def _get_engine_class(IBus):
+    """Define the GObject IBus.Engine subclass once per process."""
+    global _ENGINE_CLS
+    if _ENGINE_CLS is not None:
+        return _ENGINE_CLS
+
+    class _EmoconIBusEngine(IBus.Engine):
+        __gtype_name__ = "EmoconAtomicIBusEngine"
+
+        def do_enable(self):
+            if _ACTIVE_COMMITTER is not None:
+                _ACTIVE_COMMITTER._on_engine_ready(self)
+
+        def do_focus_in(self):
+            if _ACTIVE_COMMITTER is not None:
+                _ACTIVE_COMMITTER._on_engine_ready(self)
+
+        def do_disable(self):
+            if _ACTIVE_COMMITTER is not None and _ACTIVE_COMMITTER._active_engine is self:
+                _ACTIVE_COMMITTER._active_engine = None
+
+        def do_destroy(self):
+            if _ACTIVE_COMMITTER is not None and _ACTIVE_COMMITTER._active_engine is self:
+                _ACTIVE_COMMITTER._active_engine = None
+
+    _ENGINE_CLS = _EmoconIBusEngine
+    return _ENGINE_CLS
 
 
 class IBusCommitter:
@@ -29,6 +88,7 @@ class IBusCommitter:
         self._init_ibus()
 
     def _init_ibus(self):
+        global _ACTIVE_COMMITTER
         if os.environ.get("EMOCON_SELFTEST") or os.environ.get("EMOCON_DISABLE_UINPUT"):
             return
         try:
@@ -40,32 +100,20 @@ class IBusCommitter:
             return
 
         try:
+            _ensure_wayland_ibus_address(force=False)
             IBus.init()
             bus = IBus.Bus()
             if not bus.is_connected():
+                _ensure_wayland_ibus_address(force=True)
+                bus = IBus.Bus()
+            if not bus.is_connected():
                 return
 
-            committer = self
-
-            class _EmoconIBusEngine(IBus.Engine):
-                __gtype_name__ = "EmoconAtomicIBusEngine"
-
-                def do_enable(self):
-                    committer._on_engine_ready(self)
-
-                def do_focus_in(self):
-                    committer._on_engine_ready(self)
-
-                def do_disable(self):
-                    if committer._active_engine is self:
-                        committer._active_engine = None
-
-                def do_destroy(self):
-                    if committer._active_engine is self:
-                        committer._active_engine = None
+            _ACTIVE_COMMITTER = self
+            engine_cls = _get_engine_class(IBus)
 
             factory = IBus.Factory.new(bus.get_connection())
-            factory.add_engine(ENGINE_NAME, _EmoconIBusEngine)
+            factory.add_engine(ENGINE_NAME, engine_cls)
 
             comp = IBus.Component.new(
                 COMP_NAME, "Emocon", "1.0", "MIT", "Emocon", "", "", "emocon"

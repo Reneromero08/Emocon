@@ -18,21 +18,29 @@ class DeliveryController:
         self._vkbd = None
         self._vkbd_tried = False
         self._ibus = None
-        self._ibus_tried = False
+        self._ibus_retry_after = 0.0
         self._bridge_retry_after = 0.0
 
     def ensure_ibus(self):
-        if not self._ibus_tried:
-            self._ibus_tried = True
-            if not (os.environ.get("EMOCON_SELFTEST") or os.environ.get("EMOCON_DISABLE_UINPUT")):
-                try:
-                    from emocon.ibus_commit import IBusCommitter
+        if self._ibus is not None and self._ibus.available:
+            return self._ibus
+        now = time.monotonic()
+        if now < self._ibus_retry_after:
+            return None
+        if os.environ.get("EMOCON_SELFTEST") or os.environ.get("EMOCON_DISABLE_UINPUT"):
+            return None
+        try:
+            from emocon.ibus_commit import IBusCommitter
 
-                    committer = IBusCommitter()
-                    self._ibus = committer if committer.available else None
-                except Exception:
-                    self._ibus = None
-        return self._ibus
+            committer = IBusCommitter()
+            if committer.available:
+                self._ibus = committer
+                return self._ibus
+        except Exception:
+            pass
+        self._ibus = None
+        self._ibus_retry_after = now + 1.0
+        return None
 
     def ensure_vkbd(self):
         if not self._vkbd_tried:
