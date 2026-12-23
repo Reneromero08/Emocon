@@ -14,11 +14,12 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 
 from emocon import config as emocon_config
 from emocon import x11util
+from emocon.action_sheet import ActionSheet
 from emocon.data import EmojiCatalog, load_emoji_data
 from emocon.delivery import DeliveryController
 from emocon.icons import draw_title_close, draw_title_gear
 from emocon.pages import EmojiPage, KaomojiPage, SettingsPage, SymbolsPage
-from emocon.widgets import make_top_tab_button
+from emocon.widgets import attach_hover, make_top_tab_button
 
 ROOT_DIR = os.path.dirname(os.path.dirname(__file__))
 CSS_PATH = os.path.join(ROOT_DIR, "emocon", "style.css")
@@ -328,14 +329,15 @@ class PickerWindow(Adw.ApplicationWindow):
             ts = 0
         self._activate_search_focus(timestamp=ts)
 
-    def _activate_search_focus(self, timestamp=0):
+    def _activate_search_focus(self, timestamp=0, target_entry=None):
         self._search_active = True
         self._search_activating = True
+        self._focus_target_entry = target_entry or self.search_entry
         xid = self._xid or self._get_x11_xid()
         if xid:
             self._xid = xid
             x11util.set_accept_input(xid, True)
-            x11util.set_window_states(xid, above=True, sticky=True)
+            x11util.set_window_states(xid, above=self._always_on_top, sticky=True)
             x11util.activate_window(xid, timestamp=timestamp)
         try:
             self.present()
@@ -348,7 +350,8 @@ class PickerWindow(Adw.ApplicationWindow):
     def _focus_search_entry(self):
         if self._search_active:
             try:
-                self.search_entry.grab_focus()
+                entry = getattr(self, "_focus_target_entry", None) or self.search_entry
+                entry.grab_focus()
             except Exception:
                 pass
         return False
@@ -357,7 +360,8 @@ class PickerWindow(Adw.ApplicationWindow):
         self._search_activating = False
         if self._search_active:
             try:
-                self.search_entry.grab_focus()
+                entry = getattr(self, "_focus_target_entry", None) or self.search_entry
+                entry.grab_focus()
             except Exception:
                 pass
         return False
@@ -460,14 +464,21 @@ class PickerWindow(Adw.ApplicationWindow):
             catalog=self.catalog,
             on_activate_emoji=self._activate_emoji,
             on_activate_text=self._activate_text_item,
+            on_hover=self._set_hover_text,
+            on_context_emoji=self._open_emoji_actions,
+            on_context_text=self._open_text_actions,
         )
         self.kaomoji_page = KaomojiPage(
             panels=self.panels,
             on_activate_text=self._activate_text_item,
+            on_hover=self._set_hover_text,
+            on_context_text=self._open_text_actions,
         )
         self.symbols_page = SymbolsPage(
             panels=self.panels,
             on_activate_text=self._activate_text_item,
+            on_hover=self._set_hover_text,
+            on_context_text=self._open_text_actions,
         )
         self._pages = {
             "emoji": self.emoji_page,
@@ -488,13 +499,40 @@ class PickerWindow(Adw.ApplicationWindow):
 
         self.content_stack = Gtk.Stack()
         self.content_stack.set_vexpand(True)
-        self.content_stack.set_margin_bottom(8)
         self.content_stack.set_transition_type(Gtk.StackTransitionType.NONE)
         self.content_stack.add_named(self.emoji_page.widget, "emoji")
         self.content_stack.add_named(self.kaomoji_page.widget, "kaomoji")
         self.content_stack.add_named(self.symbols_page.widget, "symbols")
         self.content_stack.add_named(self.settings_page.widget, "settings")
         root.append(self.content_stack)
+
+        # Docked right-click action sheet (Pin, one-off skin tones, custom tags)
+        self.action_sheet = ActionSheet(
+            catalog=self.catalog,
+            is_pinned=self.emoji_page.is_pinned,
+            on_toggle_pin=self.emoji_page.toggle_pin,
+            on_pick_tone_variant=self._activate_emoji,
+            get_custom_tags=self.emoji_page.get_custom_tags,
+            on_save_custom_tags=self.emoji_page.set_custom_tags,
+            on_request_focus=lambda ts, entry: self._activate_search_focus(
+                timestamp=ts, target_entry=entry
+            ),
+            on_dismissed=self._release_search_focus,
+        )
+        root.append(self.action_sheet.revealer)
+
+        # Compact 1-line hover footer
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        footer.add_css_class("emocon-footer")
+        self._footer_default_hint = "Right-click to pin, tag, or pick tone"
+        self.footer_label = Gtk.Label(label=self._footer_default_hint)
+        self.footer_label.add_css_class("emocon-footer-label")
+        self.footer_label.set_xalign(0)
+        self.footer_label.set_hexpand(True)
+        self.footer_label.set_max_width_chars(1)
+        self.footer_label.set_ellipsize(3)
+        footer.append(self.footer_label)
+        root.append(footer)
 
         keys = Gtk.EventControllerKey.new()
         keys.connect("key-pressed", self._on_key_pressed)
@@ -523,6 +561,7 @@ class PickerWindow(Adw.ApplicationWindow):
         self.settings_btn.set_valign(Gtk.Align.CENTER)
         self.settings_btn.set_can_focus(False)
         self.settings_btn.connect("clicked", lambda *_: self.toggle_settings())
+        attach_hover(self.settings_btn, "Settings", self._set_hover_text)
 
         gear_area = Gtk.DrawingArea()
         gear_area.set_content_width(16)
@@ -539,6 +578,7 @@ class PickerWindow(Adw.ApplicationWindow):
         close_btn.set_valign(Gtk.Align.CENTER)
         close_btn.set_can_focus(False)
         close_btn.connect("clicked", lambda *_: self._close_panel())
+        attach_hover(close_btn, "Close", self._set_hover_text)
 
         close_area = Gtk.DrawingArea()
         close_area.set_content_width(16)
@@ -597,10 +637,28 @@ class PickerWindow(Adw.ApplicationWindow):
 
         self.content_stack.set_visible_child_name(self.page)
 
+    def _set_hover_text(self, text):
+        lbl = getattr(self, "footer_label", None)
+        if lbl is None:
+            return
+        if text:
+            lbl.set_text(text)
+            lbl.add_css_class("active")
+        else:
+            lbl.set_text(self._footer_default_hint)
+            lbl.remove_css_class("active")
+
+    def _open_emoji_actions(self, base_entry, shown_entry):
+        self.action_sheet.show_emoji(base_entry, shown_entry)
+
+    def _open_text_actions(self, kind, text):
+        self.action_sheet.show_text_item(kind, text)
+
     def toggle_settings(self, show=None):
         want = (not self._in_settings) if show is None else bool(show)
         self._in_settings = want
         if want:
+            self.action_sheet.hide()
             self._release_search_focus()
         self._refresh_page_chrome()
 
@@ -650,6 +708,7 @@ class PickerWindow(Adw.ApplicationWindow):
         if name not in PAGE_ORDER:
             return
         self._in_settings = False
+        self.action_sheet.hide()
         if name != self.page:
             if self.search_entry.get_text():
                 self.search_entry.set_text("")
@@ -888,6 +947,9 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def _on_key_pressed(self, _controller, keyval, _keycode, state):
         if keyval == Gdk.KEY_Escape:
+            if self.action_sheet.is_open:
+                self.action_sheet.hide()
+                return True
             if self._in_settings:
                 self.toggle_settings(False)
                 return True
@@ -897,6 +959,8 @@ class PickerWindow(Adw.ApplicationWindow):
                 return True
             self._close_panel()
             return True
+        if self.action_sheet.is_open and self.action_sheet.tags_has_focus():
+            return False
         if keyval in (Gdk.KEY_q, Gdk.KEY_Q) and state & Gdk.ModifierType.CONTROL_MASK:
             app = self.get_application()
             if app is not None:

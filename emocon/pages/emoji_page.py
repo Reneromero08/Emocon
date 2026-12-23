@@ -5,9 +5,12 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 from emocon import config as emocon_config
+from emocon.action_sheet import describe_symbol
 from emocon.icons import CATEGORY_TOOL_ICONS
 from emocon.search import search_emojis
 from emocon.widgets import (
+    attach_hover,
+    attach_right_click,
     clear_box,
     draw_thin_scrollbar,
     make_cell_button,
@@ -24,15 +27,41 @@ DEFAULT_STARTER_COUNT = 6
 class EmojiPage:
     """Self-contained Emoji tab: inner category bar + unified Recents & Emoji grid + search."""
 
-    def __init__(self, catalog, on_activate_emoji, on_activate_text=None, on_tone_changed=None):
+    def __init__(
+        self,
+        catalog,
+        on_activate_emoji,
+        on_activate_text=None,
+        on_tone_changed=None,
+        on_hover=None,
+        on_context_emoji=None,
+        on_context_text=None,
+    ):
         self.catalog = catalog
         self._on_activate_emoji = on_activate_emoji
         self._on_activate_text = on_activate_text
         self._on_tone_changed = on_tone_changed
+        self._on_hover = on_hover
+        self._on_context_emoji = on_context_emoji
+        self._on_context_text = on_context_text
 
         cfg = emocon_config.load_config()
         self.tone_index = max(0, min(5, int(cfg.get("tone_index", 0) or 0)))
         self.recents_expanded = bool(cfg.get("recents_expanded", True))
+        self.custom_tags = dict(cfg.get("custom_tags", {}) or {})
+
+        # Load pinned_items (emoji + kaomoji + symbol)
+        self.pinned_items = []
+        for it in cfg.get("pinned_items", []):
+            if not isinstance(it, dict):
+                continue
+            kind, val = it.get("kind"), it.get("value")
+            if not isinstance(val, str) or not val:
+                continue
+            if kind == "emoji" and val in self.catalog.by_hex:
+                self.pinned_items.append({"kind": "emoji", "value": val})
+            elif kind in ("kaomoji", "symbol"):
+                self.pinned_items.append({"kind": kind, "value": val})
 
         # Load unified recent_items (emoji + kaomoji + symbol), migrating from emoji_recent if present
         raw_recent_items = cfg.get("recent_items", [])
@@ -75,6 +104,7 @@ class EmojiPage:
         self.query = ""
         self.filtered = []
         self._buttons = []
+        self._pinned_buttons = []
         self._recent_buttons = []
         self._cat_cache = {}
         self._cat_indicators = {}
@@ -107,6 +137,7 @@ class EmojiPage:
                 width=46,
             )
             btn.set_hexpand(True)
+            attach_hover(btn, name, self._on_hover)
             self._cat_indicators[name] = ind
             tb.append(btn)
         return tb
@@ -144,6 +175,17 @@ class EmojiPage:
             else:
                 ind.add_css_class("inactive")
 
+    def _emoji_hover_text(self, btn):
+        entry = getattr(btn, "_emoji_data", None)
+        base = getattr(btn, "_base_emoji", None) or entry
+        if entry is None:
+            return ""
+        name = entry.get("name", "")
+        tags = self.custom_tags.get(base["hexcode"], []) if base else []
+        if tags:
+            return f"{entry['chars']}  {name}  ·  {', '.join(tags)}"
+        return f"{entry['chars']}  {name}"
+
     def _make_emoji_button(self, entry, base_entry=None, selected=False, width=54, height=52):
         btn = make_cell_button(
             entry["chars"],
@@ -154,6 +196,12 @@ class EmojiPage:
         )
         btn._emoji_data = entry
         btn._base_emoji = base_entry if base_entry is not None else entry
+        attach_hover(btn, lambda b=btn: self._emoji_hover_text(b), self._on_hover)
+        if self._on_context_emoji is not None:
+            attach_right_click(
+                btn,
+                lambda b=btn: self._on_context_emoji(b._base_emoji, b._emoji_data),
+            )
         if selected:
             btn.add_css_class("cell-selected")
         return btn
@@ -206,6 +254,9 @@ class EmojiPage:
                 46,
                 lambda t=val: self._on_activate_text("symbols", t) if self._on_activate_text else None,
             )
+            attach_hover(btn, f"{val}  {describe_symbol(val)}", self._on_hover)
+            if self._on_context_text is not None:
+                attach_right_click(btn, lambda t=val: self._on_context_text("symbol", t))
             if selected:
                 btn.add_css_class("cell-selected")
             return btn
@@ -220,11 +271,67 @@ class EmojiPage:
             "clicked",
             lambda _b, t=val: self._on_activate_text("kaomoji", t) if self._on_activate_text else None,
         )
+        attach_hover(btn, f"{val}  kaomoji", self._on_hover)
+        if self._on_context_text is not None:
+            attach_right_click(btn, lambda t=val: self._on_context_text("kaomoji", t))
         if selected:
             btn.add_css_class("cell-selected")
         return btn
 
-    def _build_recent_section(self):
+    def _build_mixed_items_container(self, items, parent, selected_first=False):
+        btns = []
+        has_mixed = any(it["kind"] != "emoji" for it in items)
+        if not has_mixed:
+            entries = [
+                self.catalog.by_hex[it["value"]]
+                for it in items
+                if it["value"] in self.catalog.by_hex
+            ]
+            self._build_emoji_grid(
+                entries, parent, apply_tone=False, selected=selected_first, target_list=btns
+            )
+        else:
+            flow = Gtk.FlowBox()
+            flow.add_css_class("emocon-recent-flow")
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_homogeneous(False)
+            flow.set_column_spacing(4)
+            flow.set_row_spacing(4)
+            flow.set_min_children_per_line(1)
+            flow.set_max_children_per_line(6)
+            flow.set_margin_start(14)
+            flow.set_margin_end(14)
+            flow.set_margin_top(6)
+            for i, item in enumerate(items):
+                btn = self._make_recent_item_button(item, selected=(selected_first and i == 0))
+                if btn is None:
+                    continue
+                child = Gtk.FlowBoxChild()
+                child.set_can_focus(False)
+                child.set_child(btn)
+                flow.append(child)
+                btns.append(btn)
+            parent.append(flow)
+        return btns
+
+    def _build_pinned_section(self):
+        if not self.pinned_items:
+            return None, []
+        sec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        header, _ = make_section_row("Pinned")
+        sec.append(header)
+        pinned_btns = self._build_mixed_items_container(
+            self.pinned_items, sec, selected_first=True
+        )
+        divider = Gtk.Box()
+        divider.add_css_class("emocon-section-divider")
+        divider.set_margin_start(16)
+        divider.set_margin_end(16)
+        divider.set_margin_top(10)
+        sec.append(divider)
+        return sec, pinned_btns
+
+    def _build_recent_section(self, selected_first=True):
         items, total = self._visible_recent_items()
         if not items:
             return None, []
@@ -242,39 +349,9 @@ class EmojiPage:
         )
         sec.append(header)
 
-        recent_btns = []
-        has_mixed = any(it["kind"] != "emoji" for it in items)
-        if not has_mixed:
-            entries = [
-                self.catalog.by_hex[it["value"]]
-                for it in items
-                if it["value"] in self.catalog.by_hex
-            ]
-            self._build_emoji_grid(
-                entries, sec, apply_tone=False, selected=True, target_list=recent_btns
-            )
-        else:
-            flow = Gtk.FlowBox()
-            flow.add_css_class("emocon-recent-flow")
-            flow.set_selection_mode(Gtk.SelectionMode.NONE)
-            flow.set_homogeneous(False)
-            flow.set_column_spacing(4)
-            flow.set_row_spacing(4)
-            flow.set_min_children_per_line(1)
-            flow.set_max_children_per_line(6)
-            flow.set_margin_start(14)
-            flow.set_margin_end(14)
-            flow.set_margin_top(6)
-            for i, item in enumerate(items):
-                btn = self._make_recent_item_button(item, selected=(i == 0))
-                if btn is None:
-                    continue
-                child = Gtk.FlowBoxChild()
-                child.set_can_focus(False)
-                child.set_child(btn)
-                flow.append(child)
-                recent_btns.append(btn)
-            sec.append(flow)
+        recent_btns = self._build_mixed_items_container(
+            items, sec, selected_first=selected_first
+        )
 
         divider = Gtk.Box()
         divider.add_css_class("emocon-section-divider")
@@ -283,6 +360,36 @@ class EmojiPage:
         divider.set_margin_top(10)
         sec.append(divider)
         return sec, recent_btns
+
+    def is_pinned(self, kind, value):
+        return any(it["kind"] == kind and it["value"] == value for it in self.pinned_items)
+
+    def toggle_pin(self, kind, value):
+        if self.is_pinned(kind, value):
+            self.pinned_items = [
+                it for it in self.pinned_items if not (it["kind"] == kind and it["value"] == value)
+            ]
+        else:
+            if kind == "emoji" and value not in self.catalog.by_hex:
+                return False
+            self.pinned_items = [{"kind": kind, "value": value}] + self.pinned_items
+        emocon_config.update_config(pinned_items=self.pinned_items)
+        if not self.query.strip() and self.active_category == self.default_category:
+            self.render()
+        return self.is_pinned(kind, value)
+
+    def get_custom_tags(self, base_hex):
+        return list(self.custom_tags.get(base_hex, []))
+
+    def set_custom_tags(self, base_hex, tags):
+        clean = [str(t).strip().lower() for t in tags if str(t).strip()]
+        if clean:
+            self.custom_tags[base_hex] = clean
+        else:
+            self.custom_tags.pop(base_hex, None)
+        emocon_config.update_config(custom_tags=self.custom_tags)
+        if self.query.strip():
+            self.render()
 
     def toggle_recents_expanded(self):
         self.recents_expanded = not self.recents_expanded
@@ -376,10 +483,14 @@ class EmojiPage:
 
     def _render_search(self):
         results = search_emojis(
-            self.query, self.catalog.all_emoji, self.catalog.panels.get("search_cases")
+            self.query,
+            self.catalog.all_emoji,
+            self.catalog.panels.get("search_cases"),
+            custom_tags=self.custom_tags,
         )
         self.filtered = results
         self._buttons = []
+        self._pinned_buttons = []
         self._recent_buttons = []
         if not results:
             self.tone_bar = make_tone_bar(self.tone_index, self.set_tone, show=False)
@@ -395,6 +506,7 @@ class EmojiPage:
     def render(self):
         clear_box(self.content_box)
         self._buttons = []
+        self._pinned_buttons = []
         self._recent_buttons = []
         self.filtered = []
 
@@ -403,7 +515,13 @@ class EmojiPage:
             return
 
         if self.active_category == self.default_category:
-            sec, recent_btns = self._build_recent_section()
+            psec, pinned_btns = self._build_pinned_section()
+            if psec is not None:
+                self.content_box.append(psec)
+                self._pinned_buttons = pinned_btns
+                self._buttons.extend(pinned_btns)
+
+            sec, recent_btns = self._build_recent_section(selected_first=(not self._buttons))
             if sec is not None:
                 self.content_box.append(sec)
                 self._recent_buttons = recent_btns
@@ -463,6 +581,9 @@ class EmojiPage:
 
     def get_buttons(self):
         return list(self._buttons)
+
+    def get_pinned_buttons(self):
+        return list(self._pinned_buttons)
 
     def get_recent_buttons(self):
         return list(self._recent_buttons)

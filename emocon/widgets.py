@@ -32,6 +32,29 @@ def flash_button(btn):
     )
 
 
+def attach_hover(widget, text_or_fn, on_hover):
+    """Notify on_hover(text) on pointer enter and on_hover('') on leave."""
+    if on_hover is None:
+        return
+    motion = Gtk.EventControllerMotion.new()
+    motion.connect(
+        "enter",
+        lambda *_a: on_hover(text_or_fn() if callable(text_or_fn) else text_or_fn),
+    )
+    motion.connect("leave", lambda *_a: on_hover(""))
+    widget.add_controller(motion)
+
+
+def attach_right_click(widget, callback):
+    """Attach a secondary-button (right-click) gesture to a widget."""
+    if callback is None:
+        return
+    click = Gtk.GestureClick()
+    click.set_button(3)
+    click.connect("pressed", lambda *_a: callback())
+    widget.add_controller(click)
+
+
 def make_section_row(title, action_label=None, action_callback=None):
     """Create a section heading row with an optional subtle right-side action pill."""
     row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)

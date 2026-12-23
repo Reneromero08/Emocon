@@ -20,6 +20,8 @@ DEFAULT_CONFIG = {
     "always_on_top": True,
     "window_x": None,
     "window_y": None,
+    "pinned_items": [],
+    "custom_tags": {},
     "recent_items": [],
     "emoji_recent": [],
     "kaomoji_recent": [],
@@ -53,9 +55,19 @@ def load_config():
             return base
         base.update(data)
         # Keep list settings as lists
-        for key in ("recent_items", "emoji_recent", "kaomoji_recent", "symbols_recent"):
+        for key in ("pinned_items", "recent_items", "emoji_recent", "kaomoji_recent", "symbols_recent"):
             if not isinstance(base.get(key), list):
                 base[key] = []
+        if not isinstance(base.get("custom_tags"), dict):
+            base["custom_tags"] = {}
+        else:
+            clean_tags = {}
+            for k, v in base["custom_tags"].items():
+                if isinstance(k, str) and isinstance(v, list):
+                    tags = [str(t).strip().lower() for t in v if str(t).strip()]
+                    if tags:
+                        clean_tags[k] = tags
+            base["custom_tags"] = clean_tags
         base["recents_expanded"] = bool(base.get("recents_expanded", True))
         if base.get("placement_mode") not in ("cursor", "remember", "center"):
             base["placement_mode"] = "cursor"

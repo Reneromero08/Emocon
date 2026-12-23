@@ -5,8 +5,11 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 from emocon import config as emocon_config
+from emocon.action_sheet import describe_symbol
 from emocon.search import search_kaomoji, search_symbols
 from emocon.widgets import (
+    attach_hover,
+    attach_right_click,
     clear_box,
     make_cell_button,
     make_chip_toolbar,
@@ -35,6 +38,8 @@ class TextGridPage:
         margin_end,
         section_gap,
         on_activate_text,
+        on_hover=None,
+        on_context_text=None,
     ):
         self.kind = kind
         self.panels = panels
@@ -50,6 +55,8 @@ class TextGridPage:
         self.margin_end = margin_end
         self.section_gap = section_gap
         self._on_activate_text = on_activate_text
+        self._on_hover = on_hover
+        self._on_context_text = on_context_text
 
         cfg = emocon_config.load_config()
         default_recent = list(panels.get(recent_default_key, []))
@@ -84,6 +91,25 @@ class TextGridPage:
         if not self._built:
             self.render()
 
+    def _make_item_button(self, text):
+        btn = make_cell_button(
+            text,
+            self.css_class,
+            self.cell_w,
+            self.cell_h,
+            lambda t=text: self._handle_click(t),
+        )
+        hover_txt = (
+            f"{text}  {describe_symbol(text)}"
+            if self.kind == "symbols"
+            else f"{text}  kaomoji"
+        )
+        attach_hover(btn, hover_txt, self._on_hover)
+        if self._on_context_text is not None:
+            ctx_kind = "kaomoji" if self.kind == "kaomoji" else "symbol"
+            attach_right_click(btn, lambda t=text, k=ctx_kind: self._on_context_text(k, t))
+        return btn
+
     def _make_grid(self, items, selected_first=False):
         grid = Gtk.Grid()
         grid.set_column_homogeneous(True)
@@ -94,13 +120,7 @@ class TextGridPage:
         grid.set_margin_top(8)
         buttons = []
         for i, text in enumerate(items):
-            btn = make_cell_button(
-                text,
-                self.css_class,
-                self.cell_w,
-                self.cell_h,
-                lambda t=text: self._handle_click(t),
-            )
+            btn = self._make_item_button(text)
             if selected_first and i == 0:
                 btn.add_css_class("cell-selected")
             grid.attach(btn, i % self.cols, i // self.cols, 1, 1)
@@ -166,13 +186,7 @@ class TextGridPage:
             return
         clear_box(self._recent_grid)
         for i, text in enumerate(self.recent):
-            btn = make_cell_button(
-                text,
-                self.css_class,
-                self.cell_w,
-                self.cell_h,
-                lambda t=text: self._handle_click(t),
-            )
+            btn = self._make_item_button(text)
             self._recent_grid.attach(btn, i % self.cols, i // self.cols, 1, 1)
 
     def select_chip(self, name):

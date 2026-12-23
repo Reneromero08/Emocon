@@ -130,24 +130,54 @@ def rank_emojis(query: str, emojis: List[dict], category: str = "") -> List[dict
     return _get_index(emojis).rank(query, category=category)
 
 
-def search_emojis(query: str, emojis: List[dict], search_cases=None) -> List[dict]:
-    """Search base emojis; measured Windows cases take precedence when present."""
+def search_emojis(query: str, emojis: List[dict], search_cases=None, custom_tags=None) -> List[dict]:
+    """Search base emojis; user custom tags rank first, then measured cases / indexed ranking."""
     q = query.strip().lower()
     if not q:
         return []
     idx = _get_index(emojis)
+
+    # 1. Check user custom tags / aliases first so personal shortcuts always win
+    custom_hits = []
+    custom_seen = set()
+    if isinstance(custom_tags, dict) and custom_tags:
+        by_hex = {e["hexcode"]: e for e in idx.base}
+        tokens = [t for t in q.split() if t]
+        scored_custom = []
+        for hexcode, tags in custom_tags.items():
+            entry = by_hex.get(hexcode)
+            if entry is None or not tags:
+                continue
+            tag_list = [str(t).strip().lower() for t in tags if str(t).strip()]
+            if q in tag_list:
+                r = 0
+            elif any(t.startswith(q) for t in tag_list):
+                r = 1
+            elif tokens and all(any(tok in t for t in tag_list) for tok in tokens):
+                r = 2
+            else:
+                continue
+            scored_custom.append((r, entry["order"], entry))
+        scored_custom.sort(key=lambda x: (x[0], x[1]))
+        for _, _, entry in scored_custom:
+            if entry["hexcode"] not in custom_seen:
+                custom_seen.add(entry["hexcode"])
+                custom_hits.append(entry)
+
+    # 2. Measured cases or standard ranked results
+    base_results = []
     if isinstance(search_cases, dict) and q in search_cases:
         chars_list = search_cases.get(q) or []
-        if not chars_list:
-            return []
-        resolved = []
         for chars in chars_list:
             entry = idx.by_chars.get(chars)
             if entry is not None:
-                resolved.append(entry)
-        if resolved:
-            return resolved
-    return idx.rank(q, "")
+                base_results.append(entry)
+    else:
+        base_results = idx.rank(q, "")
+
+    if not custom_hits:
+        return base_results
+    return custom_hits + [e for e in base_results if e["hexcode"] not in custom_seen]
 
 
 _SYMBOL_INDEX_CACHE: Dict[int, List[Tuple[str, str, Tuple[str, ...]]]] = {}
