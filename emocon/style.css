@@ -95,6 +95,22 @@ window.emocon-root.dark .emocon-tab { color: #ffffff; }
 
 .emocon-tab:hover { background-color: rgba(0, 0, 0, 0.04); }
 window.emocon-root.dark .emocon-tab:hover { background-color: rgba(255, 255, 255, 0.05); }
+.emocon-tab,
+.emocon-cell,
+.emocon-kaocell,
+.emocon-symcell,
+.emocon-chip,
+.emocon-clipcard,
+.emocon-clipbtn,
+.emocon-winbtn {
+  transition: background-color 80ms ease, border-color 80ms ease;
+}
+.emocon-cell-flash {
+  background-color: rgba(0, 103, 192, 0.22);
+}
+window.emocon-root.dark .emocon-cell-flash {
+  background-color: rgba(76, 194, 255, 0.26);
+}
 
 .emocon-tab:checked { color: #1a1a1a; }
 
@@ -313,8 +329,18 @@ window.emocon-root.dark .emocon-empty-body { color: #a8a8a8; }
 .emocon-scroll scrollbar.overlay-indicator {
   background: transparent;
   border: none;
+  margin: 0;
+  padding: 0;
   min-width: 2px;
   opacity: 1;
+}
+
+.emocon-scroll scrollbar trough {
+  background: transparent;
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 2px;
 }
 
 .emocon-scroll scrollbar slider,
@@ -322,6 +348,8 @@ window.emocon-root.dark .emocon-empty-body { color: #a8a8a8; }
   background: #5b5b5b;
   border: none;
   border-radius: 1px;
+  margin: 0;
+  padding: 0;
   min-width: 2px;
   min-height: 20px;
 }

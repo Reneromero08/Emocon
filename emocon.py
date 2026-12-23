@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """Emocon entry point."""
-import os
-if os.environ.get("DISPLAY"):
-    os.environ["GDK_BACKEND"] = "x11"
-import gi
-
-gi.require_version("Gtk", "4.0")
-gi.require_version("Adw", "1")
-
-from gi.repository import Adw, Gtk, GLib
-import argparse
+import json
 import os
 import sys
-import json
+
+if os.environ.get("DISPLAY"):
+    os.environ["GDK_BACKEND"] = "x11"
 
 APP_ID = "io.github.reneshizzle.Emocon"
 DATA_DIR = os.path.dirname(os.path.abspath(__file__))
 CSS_PATH = os.path.join(DATA_DIR, "emocon", "style.css")
+
+
+def _import_gtk():
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, GLib, Gtk
+    return Adw, GLib, Gtk
 
 def main():
     # Parse our own args BEFORE passing to GApplication, which treats
@@ -66,6 +67,7 @@ def main():
         os.environ["EMOCON_SELFTEST"] = "1"
         return _selftest(emoji_data, query_value)
 
+    Adw, _GLib, _Gtk = _import_gtk()
     app = Adw.Application(application_id=APP_ID)
     app.connect("activate", lambda a: _on_activate(a, emoji_data, query_value, want_auto_paste))
     return app.run(known_args)
@@ -113,8 +115,7 @@ def _on_activate(app, emoji_data, query_value, auto_paste):
 
 def _selftest(emoji_data, query_value):
     """Hidden selftest mode — print machine-readable JSON state and exit."""
-    from gi.repository import Gtk
-    from emocon.window import PickerWindow
+    Adw, _GLib, _Gtk = _import_gtk()
 
     app = Adw.Application(application_id=APP_ID)
     app.connect("activate", lambda a: _selftest_activate(a, emoji_data, query_value))
@@ -122,6 +123,7 @@ def _selftest(emoji_data, query_value):
 
 
 def _selftest_activate(app, emoji_data, query_value):
+    _Adw, GLib, _Gtk = _import_gtk()
     from emocon.window import PickerWindow
 
     win = PickerWindow(application=app, emoji_data=emoji_data)

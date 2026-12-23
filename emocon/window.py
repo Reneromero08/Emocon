@@ -15,6 +15,19 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from emocon import config as emocon_config
 from emocon import x11util
+from emocon.delivery import DeliveryController
+from emocon.icons import (
+    CATEGORY_TOOL_ICONS,
+    TONE_COLORS,
+    TONE_NAMES,
+    draw_clipboard_icon as _draw_clipboard_icon,
+    draw_swatch as _draw_swatch,
+    draw_title_close,
+    draw_title_dot,
+    draw_title_grid,
+    make_tab_icon as _make_tab_icon,
+    make_tool_icon as _make_tool_icon,
+)
 from emocon.search import base_emojis, is_tone_variant, search_emojis
 
 ROOT_DIR = os.path.dirname(os.path.dirname(__file__))
@@ -22,13 +35,8 @@ DATA_PATH = os.path.join(ROOT_DIR, "data", "emoji.json")
 PANELS_PATH = os.path.join(ROOT_DIR, "data", "windows_panels.json")
 CSS_PATH = os.path.join(ROOT_DIR, "emocon", "style.css")
 
-DEBOUNCE_MS = 100
+DEBOUNCE_MS = 45
 SKIN_TONE_TOKENS = ["1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"]
-TONE_COLORS = [
-    (255, 200, 61), (247, 215, 196), (216, 176, 148),
-    (187, 145, 103), (142, 86, 46), (97, 61, 48),
-]
-TONE_NAMES = ["Default", "Light", "Medium-Light", "Medium", "Medium-Dark", "Dark"]
 
 PAGE_ORDER = ["home", "emoji", "gif", "kaomoji", "symbols", "clipboard"]
 PAGE_TAB_INDEX = {p: i for i, p in enumerate(PAGE_ORDER)}
@@ -109,204 +117,6 @@ def load_emoji_data():
         if not is_combining(first_cp):
             filtered.append(entry)
     return filtered
-
-
-# --------------------------------------------------------------- cairo icons
-
-def _rrect(cr, x, y, w, h, r):
-    cr.new_sub_path()
-    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
-    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
-    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
-    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
-    cr.close_path()
-
-
-def _draw_tab_icon(area, cr, w, h, kind):
-    cr.translate(8, 8)
-    cr.scale(1.06, 1.06)
-    cr.translate(-8, -8)
-    col = area.get_color()
-    cr.set_source_rgba(col.red, col.green, col.blue, col.alpha)
-    cr.set_line_width(1.2)
-    cr.set_line_cap(1)
-    cr.set_line_join(1)
-    if kind == 0:  # card with heart
-        _rrect(cr, 1.2, 2.8, 11.4, 11.4, 2.0)
-        cr.stroke()
-        hx, hy, hs = 11.6, 4.6, 3.0
-        cr.new_path()
-        cr.move_to(hx, hy + hs)
-        cr.curve_to(hx - hs * 1.6, hy - hs * 0.1, hx - hs * 0.9, hy - hs * 1.3, hx, hy - hs * 0.45)
-        cr.curve_to(hx + hs * 0.9, hy - hs * 1.3, hx + hs * 1.6, hy - hs * 0.1, hx, hy + hs)
-        cr.close_path()
-        cr.fill()
-    elif kind == 1:  # face
-        cr.arc(8, 8, 6.2, 0, 2 * math.pi)
-        cr.stroke()
-        cr.arc(5.7, 6.6, 0.9, 0, 2 * math.pi)
-        cr.fill()
-        cr.arc(10.3, 6.6, 0.9, 0, 2 * math.pi)
-        cr.fill()
-        cr.arc(8, 8.2, 3.6, 0.15 * math.pi, 0.85 * math.pi)
-        cr.stroke()
-    elif kind == 2:  # GIF
-        _rrect(cr, 1.2, 3.4, 13.6, 9.2, 2.0)
-        cr.stroke()
-        cr.select_font_face("Sans", 0, 1)
-        cr.set_font_size(6.6)
-        ext = cr.text_extents("GIF")
-        cr.move_to(8 - ext.width / 2 - ext.x_bearing, 8 - ext.height / 2 - ext.y_bearing + 0.4)
-        cr.show_text("GIF")
-    elif kind == 3:  # text emoticon ;-)
-        cr.select_font_face("Sans")
-        cr.set_font_size(11.5)
-        ext = cr.text_extents(";-)")
-        cr.move_to(8 - ext.width / 2 - ext.x_bearing, 8 - ext.height / 2 - ext.y_bearing)
-        cr.show_text(";-)")
-    elif kind == 4:  # symbols
-        cr.set_line_width(1.1)
-        cr.arc(3.3, 2.9, 1.3, 0, 2 * math.pi); cr.stroke()
-        cr.arc(7.4, 5.1, 1.3, 0, 2 * math.pi); cr.stroke()
-        cr.move_to(7.6, 1.8); cr.line_to(3.1, 6.2); cr.stroke()
-        cr.arc(12.6, 3.4, 1.4, 0, 2 * math.pi); cr.stroke()
-        cr.move_to(4.4, 12.8); cr.line_to(1.5, 12.8); cr.line_to(2.95, 9.9); cr.close_path(); cr.stroke()
-        cr.set_line_width(1.2)
-        cr.move_to(12.2, 9.8); cr.line_to(12.2, 13.4)
-        cr.move_to(10.4, 11.6); cr.line_to(14.0, 11.6)
-        cr.stroke()
-    elif kind == 5:  # clipboard
-        _rrect(cr, 3.4, 3.0, 9.2, 11.8, 1.4)
-        cr.stroke()
-        _rrect(cr, 5.5, 1.4, 5.0, 3.0, 1.0)
-        cr.fill()
-        cr.set_line_width(1.1)
-        for yy in (7.0, 9.3, 11.6):
-            cr.move_to(5.6, yy)
-            cr.line_to(10.4, yy)
-            cr.stroke()
-
-
-def _make_tab_icon(kind):
-    area = Gtk.DrawingArea()
-    area.set_content_width(16)
-    area.set_content_height(16)
-    area.set_halign(Gtk.Align.CENTER)
-    area.set_valign(Gtk.Align.CENTER)
-    area.set_draw_func(_draw_tab_icon, kind)
-    return area
-
-
-def _draw_tool_icon(area, cr, w, h, kind):
-    col = area.get_color()
-    cr.set_source_rgba(col.red, col.green, col.blue, col.alpha)
-    cr.set_line_width(1.25)
-    cr.set_line_cap(1)
-    cr.set_line_join(1)
-    if kind == "back":
-        cr.move_to(12.5, 8); cr.line_to(3.5, 8); cr.stroke()
-        cr.move_to(7.5, 4); cr.line_to(3.5, 8); cr.line_to(7.5, 12); cr.stroke()
-    elif kind == "clock":
-        cr.arc(8, 8, 6.0, 0, 2 * math.pi); cr.stroke()
-        cr.move_to(8, 4.6); cr.line_to(8, 8.2); cr.line_to(10.6, 9.8); cr.stroke()
-    elif kind == "face":
-        cr.arc(8, 8, 6.0, 0, 2 * math.pi); cr.stroke()
-        cr.arc(5.8, 6.7, 0.85, 0, 2 * math.pi); cr.fill()
-        cr.arc(10.2, 6.7, 0.85, 0, 2 * math.pi); cr.fill()
-        cr.arc(8, 8.2, 3.4, 0.15 * math.pi, 0.85 * math.pi); cr.stroke()
-    elif kind == "people":
-        cr.arc(5.7, 6.2, 2.0, 0, 2 * math.pi); cr.stroke()
-        cr.arc(10.4, 6.2, 2.0, 0, 2 * math.pi); cr.stroke()
-        cr.arc(5.7, 13.0, 3.4, 1.15 * math.pi, 1.85 * math.pi); cr.stroke()
-        cr.arc(10.4, 13.0, 3.4, 1.15 * math.pi, 1.85 * math.pi); cr.stroke()
-    elif kind == "celebration":
-        _rrect(cr, 3.1, 7.4, 9.8, 6.0, 1.0); cr.stroke()
-        cr.move_to(8, 7.4); cr.line_to(8, 13.4); cr.stroke()
-        cr.arc(6.2, 5.2, 1.5, 0, 2 * math.pi); cr.stroke()
-        cr.arc(9.8, 5.2, 1.5, 0, 2 * math.pi); cr.stroke()
-    elif kind == "food":
-        cr.move_to(2.0, 13.2); cr.line_to(13.6, 13.2); cr.line_to(8.0, 3.0); cr.close_path(); cr.stroke()
-        for cx, cy in ((7.2, 9.0), (9.2, 11.0), (9.5, 8.0)):
-            cr.arc(cx, cy, 0.9, 0, 2 * math.pi); cr.fill()
-    elif kind == "transport":
-        _rrect(cr, 2.0, 6.0, 12.0, 5.8, 1.6); cr.stroke()
-        cr.move_to(4.4, 6.0); cr.line_to(6.2, 3.4); cr.line_to(10.0, 3.4); cr.line_to(11.8, 6.0); cr.stroke()
-        cr.arc(4.6, 12.3, 1.25, 0, 2 * math.pi); cr.fill()
-        cr.arc(11.4, 12.3, 1.25, 0, 2 * math.pi); cr.fill()
-    elif kind == "symbol":
-        hx, hy, hs = 8.0, 9.0, 4.6
-        cr.new_path()
-        cr.move_to(hx, hy + hs * 0.85)
-        cr.curve_to(hx - hs * 1.5, hy - hs * 0.15, hx - hs * 0.9, hy - hs * 1.2, hx, hy - hs * 0.4)
-        cr.curve_to(hx + hs * 0.9, hy - hs * 1.2, hx + hs * 1.5, hy - hs * 0.15, hx, hy + hs * 0.85)
-        cr.close_path()
-        cr.stroke()
-    elif kind == "gifarrow":
-        cr.move_to(2.0, 11.8); cr.line_to(5.8, 7.6); cr.line_to(8.6, 9.8); cr.line_to(13.6, 4.2); cr.stroke()
-        cr.move_to(10.2, 4.2); cr.line_to(13.6, 4.2); cr.line_to(13.6, 7.6); cr.stroke()
-    elif kind == "leftchev":
-        cr.move_to(10.0, 4.0); cr.line_to(6.0, 8.0); cr.line_to(10.0, 12.0); cr.stroke()
-    elif kind == "rightchev":
-        cr.move_to(6.0, 4.0); cr.line_to(10.0, 8.0); cr.line_to(6.0, 12.0); cr.stroke()
-    elif kind == "menu":
-        for cx in (4.0, 8.0, 12.0):
-            cr.arc(cx, 8.0, 1.05, 0, 2 * math.pi); cr.fill()
-    elif kind == "pin":
-        cr.move_to(5.0, 10.5); cr.line_to(10.8, 4.7); cr.stroke()
-        cr.move_to(9.5, 3.4); cr.line_to(12.6, 6.5); cr.stroke()
-        cr.move_to(4.5, 9.2); cr.line_to(6.8, 11.5); cr.stroke()
-
-
-def _make_tool_icon(kind):
-    area = Gtk.DrawingArea()
-    area.set_content_width(16)
-    area.set_content_height(16)
-    area.set_halign(Gtk.Align.CENTER)
-    area.set_valign(Gtk.Align.CENTER)
-    area.set_draw_func(_draw_tool_icon, kind)
-    return area
-
-
-CATEGORY_TOOL_ICONS = {
-    "Recent": "clock",
-    "Smiley faces and animals": "face",
-    "People": "people",
-    "Celebrations and objects": "celebration",
-    "Food and plants": "food",
-    "Transportation and places": "transport",
-    "Symbols": "symbol",
-}
-
-
-def _draw_swatch(area, cr, w, h, data):
-    color, selected = data
-    r, g, b = color
-    cr.arc(11, 11, 7.4, 0, 2 * math.pi)
-    cr.set_source_rgb(r / 255.0, g / 255.0, b / 255.0)
-    cr.fill()
-    if selected:
-        cr.arc(11, 11, 9.0, 0, 2 * math.pi)
-        cr.set_source_rgb(0, 103 / 255.0, 192 / 255.0)
-        cr.set_line_width(2.0)
-        cr.stroke()
-
-
-def _draw_clipboard_icon(area, cr, w, h, data):
-    dark = data
-    fg = (0.85, 0.85, 0.85) if dark else (0.25, 0.25, 0.25)
-    cr.set_source_rgb(*fg)
-    cr.set_line_width(1.5)
-    cr.set_line_join(1)
-    _rrect(cr, 3.0, 8.0, 32.0, 42.0, 4.0)
-    cr.stroke()
-    _rrect(cr, 12.0, 3.0, 14.0, 9.0, 2.0)
-    cr.set_source_rgb(0.18, 0.18, 0.18) if dark else cr.set_source_rgb(0.92, 0.92, 0.92)
-    cr.fill_preserve()
-    cr.set_source_rgb(*fg)
-    cr.stroke()
-    cr.arc(14.0, 25.0, 1.7, 0, 2 * math.pi); cr.fill()
-    cr.arc(24.0, 25.0, 1.7, 0, 2 * math.pi); cr.fill()
-    cr.arc(19.0, 27.0, 6.5, 0.15 * math.pi, 0.85 * math.pi); cr.stroke()
 
 
 class PickerWindow(Adw.ApplicationWindow):
@@ -395,10 +205,14 @@ class PickerWindow(Adw.ApplicationWindow):
         self._xid = 0
         self._last_target_xid = 0
         self._track_id = None
-        self._vkbd = None
-        self._vkbd_tried = False
+        self._delivery = DeliveryController()
         self._search_active = False
         self._restoring_focus = False
+        self._toolbar_cache = {}
+        self._current_header = None
+        self._emoji_cat_indicators = {}
+        self._emoji_cat_cache = {}
+        self._tone_swatch_areas = []
         self._kaomoji_built = False
         self._symbols_built = False
         self._kaomoji_dirty = True
@@ -460,15 +274,7 @@ class PickerWindow(Adw.ApplicationWindow):
         return 0
 
     def _ensure_vkbd(self):
-        if not self._vkbd_tried:
-            self._vkbd_tried = True
-            if not (os.environ.get("EMOCON_SELFTEST") or os.environ.get("EMOCON_DISABLE_UINPUT")):
-                try:
-                    from emocon.uinput_kbd import VirtualKeyboard
-                    self._vkbd = VirtualKeyboard()
-                except Exception:
-                    self._vkbd = None
-        return self._vkbd
+        return self._delivery.ensure_vkbd()
 
     def _apply_x11_window(self):
         self._ensure_vkbd()
@@ -770,15 +576,7 @@ class PickerWindow(Adw.ApplicationWindow):
         grid_area.set_halign(Gtk.Align.CENTER)
         grid_area.set_valign(Gtk.Align.CENTER)
 
-        def _draw_grid(area, cr, w, h):
-            c = area.get_color()
-            cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
-            for gy in (1.0, 7.0):
-                for gx in (1.0, 7.0):
-                    _rrect(cr, gx, gy, 4.0, 4.0, 0.8)
-                    cr.fill()
-
-        grid_area.set_draw_func(_draw_grid)
+        grid_area.set_draw_func(draw_title_grid)
         grid_btn.set_child(grid_area)
         row.append(grid_btn)
 
@@ -792,17 +590,7 @@ class PickerWindow(Adw.ApplicationWindow):
         dot.set_content_height(13)
         dot.set_halign(Gtk.Align.CENTER)
         dot.set_valign(Gtk.Align.CENTER)
-
-        def _draw_dot(area, cr, w, h):
-            c = area.get_color()
-            cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
-            cr.set_line_width(1.0)
-            _rrect(cr, 1.0, 1.0, 10.5, 10.5, 2.0)
-            cr.stroke()
-            cr.arc(9.6, 9.6, 1.4, 0, 2 * math.pi)
-            cr.stroke()
-
-        dot.set_draw_func(_draw_dot)
+        dot.set_draw_func(draw_title_dot)
         dot_btn.set_child(dot)
         row.append(dot_btn)
 
@@ -820,17 +608,7 @@ class PickerWindow(Adw.ApplicationWindow):
         close_area.set_content_height(16)
         close_area.set_halign(Gtk.Align.CENTER)
         close_area.set_valign(Gtk.Align.CENTER)
-
-        def _draw_close(area, cr, w, h):
-            c = area.get_color()
-            cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
-            cr.set_line_width(1.1)
-            cr.set_line_cap(1)
-            cr.move_to(3.5, 3.5); cr.line_to(12.5, 12.5)
-            cr.move_to(12.5, 3.5); cr.line_to(3.5, 12.5)
-            cr.stroke()
-
-        close_area.set_draw_func(_draw_close)
+        close_area.set_draw_func(draw_title_close)
         close_btn.set_child(close_area)
         row.append(close_btn)
         return row
@@ -853,7 +631,35 @@ class PickerWindow(Adw.ApplicationWindow):
 
     # ------------------------------------------------------------ toolbars
 
-    def _build_page_toolbar(self):
+    def _get_page_toolbar(self, page):
+        cached = self._toolbar_cache.get(page)
+        if cached is not None:
+            if page == "emoji":
+                self._update_emoji_cat_indicators()
+            elif page in ("kaomoji", "symbols"):
+                info = self._toolbar_cache.get(f"{page}_meta")
+                if info:
+                    self.chip_scroller = info["scroller"]
+                    self._chip_left_btn = info["left"]
+                    self._chip_right_btn = info["right"]
+                    self._chip_indicators = info["indicators"]
+                    active = self.kaomoji_chip if page == "kaomoji" else self.symbols_chip
+                    self._set_chip_active(active)
+                    GLib.idle_add(self._idle_chip_arrows)
+            return cached
+        tb = self._build_page_toolbar(page)
+        self._toolbar_cache[page] = tb
+        return tb
+
+    def _update_emoji_cat_indicators(self):
+        for name, ind in self._emoji_cat_indicators.items():
+            if name == self.emoji_category:
+                ind.remove_css_class("inactive")
+            else:
+                ind.add_css_class("inactive")
+
+    def _build_page_toolbar(self, page=None):
+        page = page or self.page
         tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         tb.add_css_class("emocon-toolstrip")
         tb.set_margin_start(3)
@@ -864,24 +670,27 @@ class PickerWindow(Adw.ApplicationWindow):
         spacer.set_size_request(12, -1)
         tb.append(spacer)
 
-        if self.page == "emoji":
+        if page == "emoji":
+            self._emoji_cat_indicators = {}
             for name in self.panels.get("emoji_category_order", []):
                 kind = CATEGORY_TOOL_ICONS.get(name, "symbol")
-                btn, _ = self._make_nav_button(
+                btn, ind = self._make_nav_button(
                     kind, self.emoji_category == name,
                     lambda n=name: self.show_emoji_category(n), indicator=True
                 )
                 btn.set_tooltip_text(name)
+                self._emoji_cat_indicators[name] = ind
                 tb.append(btn)
-        elif self.page == "gif":
+        elif page == "gif":
             clock, _ = self._make_nav_button("clock", False, None, indicator=True)
             tb.append(clock)
             gifb, _ = self._make_nav_button("gifarrow", True, None, indicator=True)
             gifb.set_tooltip_text("GIF")
             tb.append(gifb)
-        elif self.page in ("kaomoji", "symbols"):
-            self._chip_indicators = {}
-            is_kao = self.page == "kaomoji"
+        elif page in ("kaomoji", "symbols"):
+            indicators = {}
+            self._chip_indicators = indicators
+            is_kao = page == "kaomoji"
             active = self.kaomoji_chip if is_kao else self.symbols_chip
 
             left_btn = Gtk.Button()
@@ -891,16 +700,22 @@ class PickerWindow(Adw.ApplicationWindow):
             left_btn.set_visible(False)
             tb.append(left_btn)
 
-            self.chip_scroller = Gtk.ScrolledWindow()
-            self.chip_scroller.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
-            self.chip_scroller.set_size_request(-1, 29)
-            self.chip_scroller.set_hexpand(True)
-            self.chip_scroller.set_valign(Gtk.Align.CENTER)
+            scroller = Gtk.ScrolledWindow()
+            scroller.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
+            scroller.set_size_request(-1, 29)
+            scroller.set_hexpand(True)
+            scroller.set_valign(Gtk.Align.CENTER)
+            # Mouse-wheel horizontal scroll over chip strip
+            wheel = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+            wheel.connect("scroll", lambda _c, _dx, dy: (self._scroll_chips(dy * 60), True)[1])
+            scroller.add_controller(wheel)
+            self.chip_scroller = scroller
+
             chip_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
             chip_box.set_valign(Gtk.Align.CENTER)
             clock_cb = (lambda: self.select_kaomoji_chip("Recent")) if is_kao else (lambda: self.select_symbols_chip("Recent"))
             clock, clk_ind = self._make_nav_button("clock", active == "Recent", clock_cb, indicator=True)
-            self._chip_indicators["Recent"] = clk_ind
+            indicators["Recent"] = clk_ind
             chip_box.append(clock)
             cat_order = self.panels.get("kaomoji" if is_kao else "symbols_category_order", [])
             data_cats = self.panels.get("kaomoji" if is_kao else "symbols", {})
@@ -908,10 +723,10 @@ class PickerWindow(Adw.ApplicationWindow):
             for name in chips:
                 callback = self.select_kaomoji_chip if is_kao else self.select_symbols_chip
                 chip, ind = self._make_chip_button(name, active == name, callback)
-                self._chip_indicators[name] = ind
+                indicators[name] = ind
                 chip_box.append(chip)
-            self.chip_scroller.set_child(chip_box)
-            tb.append(self.chip_scroller)
+            scroller.set_child(chip_box)
+            tb.append(scroller)
 
             right_btn = Gtk.Button()
             right_btn.add_css_class("emocon-scrollbtn")
@@ -921,10 +736,16 @@ class PickerWindow(Adw.ApplicationWindow):
 
             self._chip_left_btn = left_btn
             self._chip_right_btn = right_btn
+            self._toolbar_cache[f"{page}_meta"] = {
+                "scroller": scroller,
+                "left": left_btn,
+                "right": right_btn,
+                "indicators": indicators,
+            }
             left_btn.connect("clicked", lambda *_: self._scroll_chips(-140))
             right_btn.connect("clicked", lambda *_: self._scroll_chips(140))
             try:
-                adj = self.chip_scroller.get_hadjustment()
+                adj = scroller.get_hadjustment()
                 adj.connect("value-changed", lambda *_: self._update_chip_arrows())
                 adj.connect("changed", lambda *_: self._update_chip_arrows())
             except Exception:
@@ -1012,6 +833,7 @@ class PickerWindow(Adw.ApplicationWindow):
         bar.set_margin_start(23)
         bar.set_margin_top(26)
         bar.set_margin_bottom(6)
+        areas = []
         for idx, color in enumerate(TONE_COLORS):
             btn = Gtk.Button()
             btn.add_css_class("emocon-swatch")
@@ -1025,8 +847,25 @@ class PickerWindow(Adw.ApplicationWindow):
             btn.set_child(area)
             btn.connect("clicked", lambda *_, i=idx: self.set_tone(i))
             bar.append(btn)
+            areas.append((idx, color, area))
+        bar._swatch_areas = areas
         bar.set_visible(show)
         return bar
+
+    def _refresh_tone_swatches(self, bar):
+        for idx, color, area in getattr(bar, "_swatch_areas", []):
+            area.set_draw_func(_draw_swatch, (color, idx == self.tone_index))
+            area.queue_draw()
+
+    def _apply_tone_in_place(self, buttons):
+        for btn in buttons:
+            base = getattr(btn, "_base_emoji", None)
+            if base is None:
+                continue
+            shown = self._display_entry(base, apply_tone=True)
+            if shown is not None and shown["chars"] != btn.get_label():
+                btn.set_label(shown["chars"])
+                btn._emoji_data = shown
 
     def set_tone(self, index):
         try:
@@ -1038,9 +877,23 @@ class PickerWindow(Adw.ApplicationWindow):
         self.tone_index = index
         emocon_config.update_config(tone_index=index)
         if self.page in ("home", "emoji"):
-            self._refresh_content()
+            # Update visible grid & tone swatches in-place without tearing down widgets.
+            self._refresh_tone_swatches(self.tone_bar)
+            if self.query.strip() or (self.page == "emoji" and self.emoji_category != "Recent"):
+                self._apply_tone_in_place(self._emoji_buttons)
+                cached = self._emoji_cat_cache.get(self.emoji_category)
+                if cached is not None:
+                    cached["tone"] = self.tone_index
+            else:
+                self._refresh_content()
 
     # ------------------------------------------------------------ emoji grids
+
+    def _flash_button(self, btn):
+        if btn is None:
+            return
+        btn.add_css_class("emocon-cell-flash")
+        GLib.timeout_add(120, lambda b=btn: (b.remove_css_class("emocon-cell-flash"), False)[1])
 
     def _cell_button(self, text, css_class, width, height, callback):
         btn = Gtk.Button(label=text)
@@ -1056,19 +909,20 @@ class PickerWindow(Adw.ApplicationWindow):
         except Exception:
             pass
         if callback is not None:
-            btn.connect("clicked", lambda *_: callback())
+            btn.connect("clicked", lambda b: (self._flash_button(b), callback()))
         return btn
 
-    def _make_emoji_button(self, entry, selected=False):
+    def _make_emoji_button(self, entry, base_entry=None, selected=False):
         btn = self._cell_button(entry["chars"], "emocon-cell", 55, 55,
                                 lambda: self._on_emoji_button_clicked(btn))
         btn.set_tooltip_text(entry.get("name", ""))
         btn._emoji_data = entry
+        btn._base_emoji = base_entry if base_entry is not None else entry
         if selected:
             btn.add_css_class("cell-selected")
         return btn
 
-    def _build_emoji_grid(self, entries, parent, apply_tone=True, selected=False):
+    def _build_emoji_grid(self, entries, parent, apply_tone=True, selected=False, target_list=None):
         grid = Gtk.Grid()
         grid.set_column_spacing(0)
         grid.set_row_spacing(4)
@@ -1076,11 +930,12 @@ class PickerWindow(Adw.ApplicationWindow):
         grid.set_margin_start(16)
         grid.set_margin_end(14)
         grid.set_margin_top(10)
+        out = target_list if target_list is not None else self._emoji_buttons
         for i, base in enumerate(entries):
             shown = self._display_entry(base, apply_tone=apply_tone)
-            btn = self._make_emoji_button(shown, selected=(selected and i == 0))
+            btn = self._make_emoji_button(shown, base_entry=base, selected=(selected and i == 0))
             grid.attach(btn, i % 6, i // 6, 1, 1)
-            self._emoji_buttons.append(btn)
+            out.append(btn)
         if not selected:
             self._grid_focus_idx = 0
         parent.append(grid)
@@ -1110,8 +965,28 @@ class PickerWindow(Adw.ApplicationWindow):
         self._deliver_to_focused_app(text=chars if vkbd is not None else None)
 
     def _idle_refresh_emoji(self):
-        if self.page in ("home", "emoji"):
-            self._refresh_content()
+        if self.query.strip():
+            return False
+        if self.page == "home":
+            entries = [self.by_hex[h] for h in self.emoji_recent if h in self.by_hex][:12]
+            if len(entries) == len(self._emoji_buttons):
+                for btn, entry in zip(self._emoji_buttons, entries):
+                    btn.set_label(entry["chars"])
+                    btn.set_tooltip_text(entry.get("name", ""))
+                    btn._emoji_data = entry
+                    btn._base_emoji = entry
+                return False
+            self._render_home()
+        elif self.page == "emoji" and self.emoji_category == "Recent":
+            entries = [self.by_hex[h] for h in self.emoji_recent if h in self.by_hex]
+            if len(entries) == len(self._emoji_buttons):
+                for btn, entry in zip(self._emoji_buttons, entries):
+                    btn.set_label(entry["chars"])
+                    btn.set_tooltip_text(entry.get("name", ""))
+                    btn._emoji_data = entry
+                    btn._base_emoji = entry
+                return False
+            self._render_emoji_page()
         return False
 
     def _record_emoji_recent(self, hexcode):
@@ -1140,55 +1015,17 @@ class PickerWindow(Adw.ApplicationWindow):
         return False
 
     def _bridge_insert_text(self, text):
-        """Ask the GNOME Shell Emocon Bridge extension to insert text without focus stealing."""
-        if (
-            not text
-            or os.environ.get("EMOCON_SELFTEST")
-            or os.environ.get("EMOCON_DISABLE_UINPUT")
-            or not os.environ.get("WAYLAND_DISPLAY")
-        ):
-            return False
-        try:
-            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-            res = bus.call_sync(
-                "io.github.reneshizzle.Emocon.Bridge",
-                "/io/github/reneshizzle/Emocon/Bridge",
-                "io.github.reneshizzle.Emocon.Bridge",
-                "InsertTextV2",
-                GLib.Variant("(s)", (text,)),
-                GLib.VariantType("(b)"),
-                Gio.DBusCallFlags.NONE,
-                500,
-                None,
-            )
-            return bool(res and res.unpack()[0])
-        except Exception:
-            return False
+        return self._delivery.bridge_insert_text(text)
 
     def _send_text_or_ctrl_v(self, text=None):
-        if text and self._bridge_insert_text(text):
-            return True
-        vkbd = self._ensure_vkbd()
-        if text and vkbd is not None:
-            import threading
-            threading.Thread(target=vkbd.type_text, args=(text,), daemon=True).start()
-            return True
-        return self._send_ctrl_v()
+        return self._delivery.send_text_or_ctrl_v(
+            text=text, target_xid=self._last_target_xid, own_xid=self._xid
+        )
 
     def _send_ctrl_v(self):
-        vkbd = self._ensure_vkbd()
-        if vkbd is not None:
-            try:
-                if vkbd.send_ctrl_v():
-                    return True
-            except Exception:
-                pass
-        # Never call xdotool key under Wayland: Xwayland XTest triggers GNOME's
-        # Remote Desktop portal permission prompt.
-        if os.environ.get("WAYLAND_DISPLAY"):
-            return False
-        self._request_paste(self._last_target_xid, self._xid)
-        return False
+        return self._delivery.send_ctrl_v(
+            target_xid=self._last_target_xid, own_xid=self._xid
+        )
 
     def _restore_and_paste(self, text=None):
         if self._restoring_focus:
@@ -1229,41 +1066,10 @@ class PickerWindow(Adw.ApplicationWindow):
         return False
 
     def _paste_to_target(self, target=0, own=0):
-        self._request_paste(target, own)
+        self._delivery.request_x11_paste(target, own or self._xid)
 
     def _request_paste(self, target=0, own=0):
-        target = int(target or 0)
-        own = int(own or self._xid or 0)
-        script = (
-            'TARGET=%d; OWN=%d; ' % (target, own) +
-            'if command -v xdotool >/dev/null 2>&1; then '
-            'if [ -n "$TARGET" ] && [ "$TARGET" != "0" ] && [ "$TARGET" != "$OWN" ] && '
-            'xdotool getwindowgeometry --shell "$TARGET" >/dev/null 2>&1; then '
-            'tn=$(xdotool getwindowname "$TARGET" 2>/dev/null || true); '
-            'if [ -n "$tn" ] && [ "$tn" != "Emocon" ]; then '
-            'xdotool windowactivate --sync "$TARGET" 2>/dev/null || true; '
-            'xdotool windowfocus "$TARGET" 2>/dev/null || true; '
-            'sleep 0.05; '
-            'cur=$(xdotool getwindowfocus 2>/dev/null || true); '
-            'if [ "$cur" = "$TARGET" ]; then '
-            'xdotool key --clearmodifiers ctrl+v; exit 0; fi; fi; fi; '
-            'cur=$(xdotool getactivewindow 2>/dev/null || xdotool getwindowfocus 2>/dev/null || true); '
-            'if [ -n "$cur" ] && [ "$cur" != "$OWN" ]; then '
-            'name=$(xdotool getwindowname "$cur" 2>/dev/null || true); '
-            'if [ -n "$name" ] && [ "$name" != "Emocon" ]; then '
-            'xdotool key --clearmodifiers ctrl+v; exit 0; fi; fi; fi; '
-            'if command -v wtype >/dev/null 2>&1; then '
-            'wtype -M ctrl -k v -m ctrl; fi'
-        )
-        try:
-            import subprocess
-            subprocess.Popen(
-                ["/bin/sh", "-c", script],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except OSError:
-            pass
+        self._delivery.request_x11_paste(target, own or self._xid)
 
     # -------------------------------------------------------- page rendering
 
@@ -1365,20 +1171,35 @@ class PickerWindow(Adw.ApplicationWindow):
             self._render_search(self.emoji_box, full=True)
             return
         self._chevron_visible = False
-        self.tone_bar = self._build_tone_bar(False)
         category = self.emoji_category
-        self.emoji_box.append(self._make_section_row(category, chevron=False))
         if category == "Recent":
+            self.tone_bar = self._build_tone_bar(False)
+            self.emoji_box.append(self._make_section_row(category, chevron=False))
             entries = [self.by_hex[h] for h in self.emoji_recent if h in self.by_hex]
-            apply_tone = False
-        else:
+            self._build_emoji_grid(entries, self.emoji_box, apply_tone=False, selected=True)
+            return
+
+        cached = self._emoji_cat_cache.get(category)
+        if cached is None:
+            wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            wrap.append(self._make_section_row(category, chevron=False))
+            tone_bar = self._build_tone_bar(category == "People")
+            if category == "People":
+                wrap.append(tone_bar)
+            buttons = []
             entries = self.emoji_categories.get(category, [])
-            apply_tone = True
-        if category == "People":
-            bar = self._build_tone_bar(True)
-            self.tone_bar = bar
-            self.emoji_box.append(bar)
-        self._build_emoji_grid(entries, self.emoji_box, apply_tone=apply_tone, selected=True)
+            self._build_emoji_grid(entries, wrap, apply_tone=True, selected=True, target_list=buttons)
+            cached = {"box": wrap, "buttons": buttons, "tone_bar": tone_bar, "tone": self.tone_index}
+            self._emoji_cat_cache[category] = cached
+        else:
+            if cached["tone"] != self.tone_index:
+                self._refresh_tone_swatches(cached["tone_bar"])
+                self._apply_tone_in_place(cached["buttons"])
+                cached["tone"] = self.tone_index
+        self.tone_bar = cached["tone_bar"]
+        self._emoji_buttons = list(cached["buttons"])
+        self._grid_focus_idx = 0
+        self.emoji_box.append(cached["box"])
 
     # ------------------------------------------------------- text pages
 
@@ -1789,16 +1610,19 @@ class PickerWindow(Adw.ApplicationWindow):
         else:
             self.search_entry.set_visible(False)
 
-        # header strip vs page toolbar
-        child = self.header_slot.get_first_child()
-        if child is not None:
-            self.header_slot.remove(child)
+        # header strip vs cached page toolbar (only swap when header actually changes)
+        desired_header = self.tab_strip if self.page in ("home", "clipboard") else self._get_page_toolbar(self.page)
+        if desired_header is not self._current_header:
+            child = self.header_slot.get_first_child()
+            if child is not None:
+                self.header_slot.remove(child)
+            self.header_slot.append(desired_header)
+            self._current_header = desired_header
         if self.page in ("home", "clipboard"):
-            self.header_slot.append(self.tab_strip)
             self.tab_strip.set_visible(True)
             self._update_tab_indicators()
-        else:
-            self.header_slot.append(self._build_page_toolbar())
+        elif self.page == "emoji":
+            self._update_emoji_cat_indicators()
 
         # pages without search should not leave a visible tone bar
         if self.page not in ("home", "emoji"):
