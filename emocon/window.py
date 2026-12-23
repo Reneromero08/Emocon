@@ -420,7 +420,6 @@ class PickerWindow(Adw.ApplicationWindow):
                 name == self.page,
                 lambda n=name: self.show_page(n),
             )
-            btn.set_tooltip_text(label_text)
             self.tab_strip.append(btn)
             self.tab_buttons.append(btn)
             self.tab_indicators.append(ind)
@@ -523,7 +522,6 @@ class PickerWindow(Adw.ApplicationWindow):
         self.settings_btn.set_size_request(26, 26)
         self.settings_btn.set_valign(Gtk.Align.CENTER)
         self.settings_btn.set_can_focus(False)
-        self.settings_btn.set_tooltip_text("Settings")
         self.settings_btn.connect("clicked", lambda *_: self.toggle_settings())
 
         gear_area = Gtk.DrawingArea()
@@ -540,7 +538,6 @@ class PickerWindow(Adw.ApplicationWindow):
         close_btn.set_size_request(26, 26)
         close_btn.set_valign(Gtk.Align.CENTER)
         close_btn.set_can_focus(False)
-        close_btn.set_tooltip_text("Close")
         close_btn.connect("clicked", lambda *_: self._close_panel())
 
         close_area = Gtk.DrawingArea()

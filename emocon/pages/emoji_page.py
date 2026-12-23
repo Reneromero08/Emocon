@@ -107,7 +107,6 @@ class EmojiPage:
                 width=46,
             )
             btn.set_hexpand(True)
-            btn.set_tooltip_text(name)
             self._cat_indicators[name] = ind
             tb.append(btn)
         return tb
@@ -153,7 +152,6 @@ class EmojiPage:
             height,
             lambda: self._on_button_clicked(btn),
         )
-        btn.set_tooltip_text(entry.get("name", ""))
         btn._emoji_data = entry
         btn._base_emoji = base_entry if base_entry is not None else entry
         if selected:

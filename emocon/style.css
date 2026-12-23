@@ -347,26 +347,27 @@ window.emocon-root.csd {
 
 /* ----------------------------------------------------------- scrollbars */
 
-.emocon-scroll scrollbar,
-.emocon-scroll scrollbar.overlay-indicator,
-.emocon-scroll scrollbar trough {
+scrolledwindow.emocon-scroll > scrollbar,
+scrolledwindow.emocon-scroll > scrollbar.overlay-indicator,
+scrolledwindow.emocon-scroll > scrollbar > range > trough {
   background: transparent;
   border: none;
   margin: 0;
   padding: 0;
-  min-width: 3px;
-  opacity: 1;
+  min-width: 0;
+  min-height: 0;
+  opacity: 0;
 }
 
-.emocon-scroll scrollbar slider,
-.emocon-scroll scrollbar.overlay-indicator slider {
-  background: rgba(255, 255, 255, 0.28);
+scrolledwindow.emocon-scroll > scrollbar > range > trough > slider,
+scrolledwindow.emocon-scroll > scrollbar.overlay-indicator > range > trough > slider {
+  background: transparent;
   border: none;
-  border-radius: 2px;
+  border-radius: 0;
   margin: 0;
   padding: 0;
-  min-width: 3px;
-  min-height: 24px;
+  min-width: 0;
+  min-height: 0;
 }
 
 /* ------------------------------------------------------------- settings */

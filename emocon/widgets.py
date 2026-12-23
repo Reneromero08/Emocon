@@ -184,7 +184,6 @@ def make_tone_bar(tone_index, on_select, show=True):
         btn = Gtk.Button()
         btn.add_css_class("emocon-swatch")
         btn.set_size_request(24, 24)
-        btn.set_tooltip_text(TONE_NAMES[idx])
         btn.set_can_focus(False)
         area = Gtk.DrawingArea()
         area.set_content_width(22)
@@ -238,7 +237,6 @@ def make_chip_toolbar(chips, active_name, on_select):
     clock, clk_ind = make_nav_button(
         "clock", active_name == "Recent", lambda: on_select("Recent"), indicator=True, width=36
     )
-    clock.set_tooltip_text("Recent")
     indicators["Recent"] = clk_ind
     chip_box.append(clock)
 
