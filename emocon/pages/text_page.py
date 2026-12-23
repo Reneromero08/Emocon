@@ -214,5 +214,11 @@ class TextGridPage:
         self.widget.get_vadjustment().set_value(0)
         self.render()
 
+    def clear_recents(self):
+        self.recent = list(self.panels.get(f"{self.kind}_recent_default", []))
+        emocon_config.update_config(**{self.config_key: []})
+        if self._built:
+            self._rebuild_recent_only()
+
     def get_buttons(self):
         return list(self._buttons)

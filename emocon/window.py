@@ -15,8 +15,8 @@ from emocon import config as emocon_config
 from emocon import x11util
 from emocon.data import EmojiCatalog, load_emoji_data
 from emocon.delivery import DeliveryController
-from emocon.icons import draw_title_close
-from emocon.pages import EmojiPage, KaomojiPage, SymbolsPage
+from emocon.icons import draw_title_close, draw_title_gear
+from emocon.pages import EmojiPage, KaomojiPage, SettingsPage, SymbolsPage
 from emocon.widgets import make_top_tab_button
 
 ROOT_DIR = os.path.dirname(os.path.dirname(__file__))
@@ -61,6 +61,9 @@ class PickerWindow(Adw.ApplicationWindow):
         _load_css()
 
         cfg = emocon_config.load_config()
+        self._placement_mode = cfg.get("placement_mode", "cursor")
+        self._close_on_pick = bool(cfg.get("close_on_pick", False))
+        self._always_on_top = bool(cfg.get("always_on_top", True))
         self._saved_pos = (
             (cfg["window_x"], cfg["window_y"])
             if cfg.get("window_x") is not None and cfg.get("window_y") is not None
@@ -70,6 +73,7 @@ class PickerWindow(Adw.ApplicationWindow):
         self._initial_placed_pos = None
         self._last_observed_pos = None
         self._pos_stable_ticks = 0
+        self._in_settings = False
 
         self.page = "emoji"
         self.current_tab = 0
@@ -129,12 +133,9 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def _get_x11_xid(self):
         try:
-            gi.require_version("GdkX11", "4.0")
-            from gi.repository import GdkX11
-
             surface = self.get_surface()
-            if surface is not None:
-                xid = GdkX11.X11Surface.get_xid(surface)
+            if surface is not None and hasattr(surface, "get_xid"):
+                xid = surface.get_xid()
                 if xid:
                     return int(xid)
         except Exception:
@@ -165,22 +166,38 @@ class PickerWindow(Adw.ApplicationWindow):
     def _ensure_vkbd(self):
         return self._delivery.ensure_vkbd()
 
-    def _clamp_position(self, x, y):
-        scr = x11util.get_screen_size()
-        margin = 12
-        if scr is None:
-            return (max(0, int(x)), max(0, int(y)))
-        sw, sh = scr
-        max_x = max(margin, sw - self._panel_w - margin)
-        max_y = max(margin, sh - self._panel_h - margin)
+    def _clamp_to_rect(self, x, y, rx, ry, rw, rh, margin=12):
+        min_x = rx + margin
+        min_y = ry + margin
+        max_x = max(min_x, rx + rw - self._panel_w - margin)
+        max_y = max(min_y, ry + rh - self._panel_h - margin)
         return (
-            max(margin, min(int(x), max_x)),
-            max(margin, min(int(y), max_y)),
+            max(min_x, min(int(x), max_x)),
+            max(min_y, min(int(y), max_y)),
         )
 
+    def _clamp_position(self, x, y):
+        scr = x11util.get_screen_size()
+        if scr is None:
+            return (max(0, int(x)), max(0, int(y)))
+        return self._clamp_to_rect(x, y, 0, 0, scr[0], scr[1])
+
     def _compute_initial_position(self):
-        if self._saved_pos is not None:
+        mode = self._placement_mode
+        if mode == "remember" and self._saved_pos is not None:
             return self._clamp_position(self._saved_pos[0], self._saved_pos[1])
+        if mode == "cursor":
+            pm = self._delivery.bridge_get_pointer_monitor()
+            if pm is not None and pm[4] > 0 and pm[5] > 0:
+                px, py, mx, my, mw, mh = pm
+                # Windows-style: open just below pointer, flip above if near bottom edge
+                below_y = py + 18
+                if below_y + self._panel_h + 12 <= my + mh:
+                    ty = below_y
+                else:
+                    ty = py - self._panel_h - 18
+                tx = px - self._panel_w // 2
+                return self._clamp_to_rect(tx, ty, mx, my, mw, mh)
         scr = x11util.get_screen_size()
         if scr is not None:
             sw, sh = scr
@@ -226,7 +243,7 @@ class PickerWindow(Adw.ApplicationWindow):
         xid = self._get_x11_xid()
         if xid:
             self._xid = xid
-            x11util.set_window_states(xid, above=True, sticky=True)
+            x11util.set_window_states(xid, above=self._always_on_top, sticky=True)
             x11util.set_accept_input(xid, self._search_active)
             if not self._pos_applied:
                 self._pos_applied = True
@@ -392,6 +409,17 @@ class PickerWindow(Adw.ApplicationWindow):
             "symbols": self.symbols_page,
         }
 
+        self.settings_page = SettingsPage(
+            on_back=lambda: self.toggle_settings(False),
+            on_placement_changed=self._on_placement_changed,
+            on_recents_expanded_changed=self._on_recents_expanded_setting,
+            on_close_on_pick_changed=self._on_close_on_pick_changed,
+            on_always_on_top_changed=self._on_always_on_top_changed,
+            on_tone_changed=self.set_tone,
+            on_clear_recents=self.clear_all_recents,
+            on_reset_position=self.reset_saved_position,
+        )
+
         self.content_stack = Gtk.Stack()
         self.content_stack.set_vexpand(True)
         self.content_stack.set_margin_bottom(8)
@@ -399,6 +427,7 @@ class PickerWindow(Adw.ApplicationWindow):
         self.content_stack.add_named(self.emoji_page.widget, "emoji")
         self.content_stack.add_named(self.kaomoji_page.widget, "kaomoji")
         self.content_stack.add_named(self.symbols_page.widget, "symbols")
+        self.content_stack.add_named(self.settings_page.widget, "settings")
         root.append(self.content_stack)
 
         keys = Gtk.EventControllerKey.new()
@@ -421,6 +450,23 @@ class PickerWindow(Adw.ApplicationWindow):
         title.set_xalign(0)
         title.set_valign(Gtk.Align.CENTER)
         row.append(title)
+
+        self.settings_btn = Gtk.Button()
+        self.settings_btn.add_css_class("emocon-closebtn")
+        self.settings_btn.set_size_request(26, 26)
+        self.settings_btn.set_valign(Gtk.Align.CENTER)
+        self.settings_btn.set_can_focus(False)
+        self.settings_btn.set_tooltip_text("Settings")
+        self.settings_btn.connect("clicked", lambda *_: self.toggle_settings())
+
+        gear_area = Gtk.DrawingArea()
+        gear_area.set_content_width(15)
+        gear_area.set_content_height(15)
+        gear_area.set_halign(Gtk.Align.CENTER)
+        gear_area.set_valign(Gtk.Align.CENTER)
+        gear_area.set_draw_func(draw_title_gear)
+        self.settings_btn.set_child(gear_area)
+        row.append(self.settings_btn)
 
         close_btn = Gtk.Button()
         close_btn.add_css_class("emocon-closebtn")
@@ -453,6 +499,16 @@ class PickerWindow(Adw.ApplicationWindow):
                 ind.add_css_class("inactive")
 
     def _refresh_page_chrome(self):
+        if self._in_settings:
+            self.settings_btn.add_css_class("active")
+            self.inner_bar_slot.set_visible(False)
+            self.search_entry.set_visible(False)
+            self.settings_page.sync_from_config()
+            self.content_stack.set_visible_child_name("settings")
+            return
+
+        self.settings_btn.remove_css_class("active")
+        self.inner_bar_slot.set_visible(True)
         self._update_tab_indicators()
         placeholders = {
             "emoji": "Search emojis",
@@ -477,6 +533,40 @@ class PickerWindow(Adw.ApplicationWindow):
 
         self.content_stack.set_visible_child_name(self.page)
 
+    def toggle_settings(self, show=None):
+        want = (not self._in_settings) if show is None else bool(show)
+        self._in_settings = want
+        if want:
+            self._release_search_focus()
+        self._refresh_page_chrome()
+
+    def _on_placement_changed(self, mode):
+        self._placement_mode = mode
+        emocon_config.update_config(placement_mode=mode)
+
+    def _on_recents_expanded_setting(self, expanded):
+        self.emoji_page.set_recents_expanded(expanded)
+
+    def _on_close_on_pick_changed(self, enabled):
+        self._close_on_pick = bool(enabled)
+        emocon_config.update_config(close_on_pick=self._close_on_pick)
+
+    def _on_always_on_top_changed(self, enabled):
+        self._always_on_top = bool(enabled)
+        emocon_config.update_config(always_on_top=self._always_on_top)
+        if self._xid:
+            x11util.set_window_states(self._xid, above=self._always_on_top, sticky=True)
+
+    def clear_all_recents(self):
+        self.emoji_page.clear_recents()
+        self.kaomoji_page.clear_recents()
+        self.symbols_page.clear_recents()
+
+    def reset_saved_position(self):
+        self._saved_pos = None
+        emocon_config.update_config(window_x=None, window_y=None)
+        self._apply_initial_position()
+
     def _release_search_focus(self):
         if self._search_active:
             self._search_active = False
@@ -489,6 +579,7 @@ class PickerWindow(Adw.ApplicationWindow):
             name = "emoji"
         if name not in PAGE_ORDER:
             return
+        self._in_settings = False
         if name != self.page:
             if self.search_entry.get_text():
                 self.search_entry.set_text("")
@@ -579,15 +670,36 @@ class PickerWindow(Adw.ApplicationWindow):
             return
         if self._restoring_focus:
             return
+
+        # Never hide/reopen if we can return focus cleanly without unmapping!
         if self._search_active and self.is_active():
+            self._release_search_focus()
+            # 1. GNOME Shell bridge handles focus return + paste in-compositor (no hide!)
+            if text and self._delivery.bridge_insert_text(text):
+                if self._close_on_pick:
+                    GLib.timeout_add(120, lambda: (self._close_panel(), False)[1])
+                return
+            # 2. Ask bridge to focus previous window without hiding, then type
+            if self._delivery.bridge_focus_last():
+                GLib.timeout_add(50, self._paste_visible_tick, text)
+                return
+            # 3. X11 target window: activate it directly without hiding Emocon
+            if self._last_target_xid and self._last_target_xid != self._xid:
+                x11util.activate_window(self._last_target_xid)
+                GLib.timeout_add(50, self._paste_visible_tick, text)
+                return
+            # 4. Last resort (native Wayland target + bridge not yet reloaded in session)
             self._restore_and_paste(text)
-        else:
-            if self._search_active:
-                self._release_search_focus()
-            GLib.timeout_add(20, self._paste_visible_tick, text)
+            return
+
+        if self._search_active:
+            self._release_search_focus()
+        GLib.timeout_add(20, self._paste_visible_tick, text)
 
     def _paste_visible_tick(self, text=None):
         self._send_text_or_ctrl_v(text)
+        if self._close_on_pick:
+            GLib.timeout_add(120, lambda: (self._close_panel(), False)[1])
         return False
 
     def _send_text_or_ctrl_v(self, text=None):
@@ -706,8 +818,12 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def _on_key_pressed(self, _controller, keyval, _keycode, state):
         if keyval == Gdk.KEY_Escape:
+            if self._in_settings:
+                self.toggle_settings(False)
+                return True
             if self.search_entry.get_visible() and self.search_entry.get_text():
                 self.search_entry.set_text("")
+                self._release_search_focus()
                 return True
             self._close_panel()
             return True

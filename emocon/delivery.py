@@ -66,6 +66,56 @@ class DeliveryController:
             self._bridge_retry_after = now + 5.0
             return False
 
+    def bridge_focus_last(self):
+        """Ask GNOME Shell bridge to return focus to the previous window without hiding Emocon."""
+        if (
+            os.environ.get("EMOCON_SELFTEST")
+            or not os.environ.get("WAYLAND_DISPLAY")
+        ):
+            return False
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            res = bus.call_sync(
+                BRIDGE_BUS,
+                BRIDGE_PATH,
+                BRIDGE_IFACE,
+                "FocusLastWindow",
+                None,
+                GLib.VariantType("(b)"),
+                Gio.DBusCallFlags.NONE,
+                250,
+                None,
+            )
+            return bool(res and res.unpack()[0])
+        except Exception:
+            return False
+
+    def bridge_get_pointer_monitor(self):
+        """Return (px, py, mx, my, mw, mh) from GNOME Shell bridge, or None."""
+        if (
+            os.environ.get("EMOCON_SELFTEST")
+            or not os.environ.get("WAYLAND_DISPLAY")
+        ):
+            return None
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            res = bus.call_sync(
+                BRIDGE_BUS,
+                BRIDGE_PATH,
+                BRIDGE_IFACE,
+                "GetPointerMonitor",
+                None,
+                GLib.VariantType("(iiiiii)"),
+                Gio.DBusCallFlags.NONE,
+                250,
+                None,
+            )
+            if res:
+                return tuple(int(v) for v in res.unpack())
+        except Exception:
+            pass
+        return None
+
     def send_text_or_ctrl_v(self, text=None, target_xid=0, own_xid=0):
         if text and self.bridge_insert_text(text):
             return True

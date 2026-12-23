@@ -15,6 +15,9 @@ DEFAULT_CONFIG = {
     "auto_paste": False,
     "tone_index": 0,
     "recents_expanded": True,
+    "placement_mode": "cursor",
+    "close_on_pick": False,
+    "always_on_top": True,
     "window_x": None,
     "window_y": None,
     "recent_items": [],
@@ -54,6 +57,10 @@ def load_config():
             if not isinstance(base.get(key), list):
                 base[key] = []
         base["recents_expanded"] = bool(base.get("recents_expanded", True))
+        if base.get("placement_mode") not in ("cursor", "remember", "center"):
+            base["placement_mode"] = "cursor"
+        base["close_on_pick"] = bool(base.get("close_on_pick", False))
+        base["always_on_top"] = bool(base.get("always_on_top", True))
         for coord in ("window_x", "window_y"):
             val = base.get(coord)
             if val is not None:
@@ -114,6 +121,15 @@ def record_usage(hexcode: str):
         with open(HISTORY_PATH, "w", encoding="utf-8") as f:
             json.dump(history, f, indent=2, sort_keys=True, ensure_ascii=False)
             f.write("\n")
+    except OSError:
+        pass
+
+
+def clear_history():
+    """Remove persisted usage history file."""
+    try:
+        if os.path.exists(HISTORY_PATH):
+            os.remove(HISTORY_PATH)
     except OSError:
         pass
 

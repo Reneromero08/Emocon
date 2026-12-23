@@ -368,3 +368,82 @@ window.emocon-root.csd {
   min-width: 3px;
   min-height: 24px;
 }
+
+/* ------------------------------------------------------------- settings */
+
+.emocon-settings-title {
+  color: #f5f5f5;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.emocon-settings-card {
+  background-color: #0d0d0d;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.emocon-choice-row {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+  transition: background-color 80ms ease, border-color 80ms ease;
+}
+
+.emocon-choice-row:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.emocon-choice-row.active {
+  background-color: rgba(76, 194, 255, 0.12);
+  border-color: rgba(76, 194, 255, 0.45);
+}
+
+.emocon-choice-dot {
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  background: transparent;
+}
+
+.emocon-choice-row.active .emocon-choice-dot {
+  border-color: #4cc2ff;
+  background-color: #4cc2ff;
+}
+
+.emocon-setting-name {
+  color: #f0f0f0;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.emocon-setting-desc {
+  color: #8a8a8a;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.emocon-danger-pill {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background-color: rgba(255, 85, 85, 0.12);
+  border: 1px solid rgba(255, 85, 85, 0.30);
+  box-shadow: none;
+  color: #ff8080;
+  font-size: 11px;
+  font-weight: 500;
+  transition: background-color 80ms ease, color 80ms ease;
+}
+
+.emocon-danger-pill:hover {
+  background-color: rgba(255, 85, 85, 0.22);
+  color: #ffb0b0;
+}
+
+.emocon-closebtn.active {
+  background-color: rgba(76, 194, 255, 0.16);
+  color: #4cc2ff;
+}

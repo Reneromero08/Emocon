@@ -292,6 +292,23 @@ class EmojiPage:
         if not self.query.strip() and self.active_category == self.default_category:
             self.render()
 
+    def set_recents_expanded(self, expanded):
+        self.recents_expanded = bool(expanded)
+        emocon_config.update_config(recents_expanded=self.recents_expanded)
+        if not self.query.strip() and self.active_category == self.default_category:
+            self.render()
+
+    def clear_recents(self):
+        self._has_user_recents = False
+        self.recent_items = [
+            {"kind": "emoji", "value": h}
+            for h in self.catalog.emoji_recent_default[:DEFAULT_STARTER_COUNT]
+        ]
+        emocon_config.update_config(recent_items=[], emoji_recent=[])
+        emocon_config.clear_history()
+        if not self.query.strip() and self.active_category == self.default_category:
+            self.render()
+
     def record_recent_item(self, kind, value):
         if kind == "emoji" and value not in self.catalog.by_hex:
             return

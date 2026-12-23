@@ -234,3 +234,23 @@ def draw_title_close(area, cr, w, h):
     cr.move_to(3.5, 3.5); cr.line_to(12.5, 12.5)
     cr.move_to(12.5, 3.5); cr.line_to(3.5, 12.5)
     cr.stroke()
+
+
+def draw_title_gear(area, cr, w, h):
+    c = area.get_color()
+    cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
+    cx, cy = w / 2.0, h / 2.0
+    r_inner = min(w, h) * 0.19
+    r_mid = min(w, h) * 0.34
+    r_tooth = min(w, h) * 0.45
+    cr.set_line_width(1.2)
+    cr.set_line_cap(1)
+    cr.arc(cx, cy, r_inner, 0, 2 * math.pi)
+    cr.stroke()
+    cr.arc(cx, cy, r_mid, 0, 2 * math.pi)
+    cr.stroke()
+    for i in range(8):
+        ang = i * (math.pi / 4.0)
+        cr.move_to(cx + math.cos(ang) * r_mid, cy + math.sin(ang) * r_mid)
+        cr.line_to(cx + math.cos(ang) * r_tooth, cy + math.sin(ang) * r_tooth)
+    cr.stroke()

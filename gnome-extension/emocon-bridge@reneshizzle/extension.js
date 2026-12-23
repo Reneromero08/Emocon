@@ -21,6 +21,17 @@ const DBUS_IFACE = `
       <arg type="s" direction="in" name="text"/>
       <arg type="b" direction="out" name="ok"/>
     </method>
+    <method name="FocusLastWindow">
+      <arg type="b" direction="out" name="ok"/>
+    </method>
+    <method name="GetPointerMonitor">
+      <arg type="i" direction="out" name="px"/>
+      <arg type="i" direction="out" name="py"/>
+      <arg type="i" direction="out" name="mx"/>
+      <arg type="i" direction="out" name="my"/>
+      <arg type="i" direction="out" name="mw"/>
+      <arg type="i" direction="out" name="mh"/>
+    </method>
   </interface>
 </node>
 `;
@@ -96,6 +107,36 @@ export default class EmoconBridgeExtension extends Extension {
 
     Ping() {
         return true;
+    }
+
+    FocusLastWindow() {
+        try {
+            if (this._lastTargetWindow) {
+                this._lastTargetWindow.activate(global.get_current_time());
+                return true;
+            }
+        } catch (_e) {
+            // ignore
+        }
+        return false;
+    }
+
+    GetPointerMonitor() {
+        try {
+            const [px, py] = global.get_pointer();
+            const monIdx = global.display.get_current_monitor();
+            const area = Main.layoutManager.getWorkAreaForMonitor(monIdx);
+            return [
+                Math.round(px),
+                Math.round(py),
+                Math.round(area.x),
+                Math.round(area.y),
+                Math.round(area.width),
+                Math.round(area.height),
+            ];
+        } catch (_e) {
+            return [0, 0, 0, 0, 0, 0];
+        }
     }
 
     _isEmoconWindow(win) {
