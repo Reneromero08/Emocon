@@ -97,15 +97,28 @@ class EmojiCatalog:
         for e in self.all_emoji:
             self.by_chars_all.setdefault(e["chars"], e)
 
+        by_hex_nofe = {}
+        for e in self.base_emojis:
+            nofe = " ".join(t for t in e["hexcode"].split() if t != "FE0F")
+            by_hex_nofe.setdefault(nofe, e)
+
         self.tone_variants = {}
         for e in self.all_emoji:
             toks = e["hexcode"].split()
             tones = [t for t in toks if t in TONE_TOKENS_SET]
-            if len(tones) == 1 and tones[0] in SKIN_TONE_TOKENS:
-                base_hex = " ".join(t for t in toks if t not in TONE_TOKENS_SET)
-                if base_hex in self.by_hex:
-                    idx = SKIN_TONE_TOKENS.index(tones[0]) + 1
-                    self.tone_variants.setdefault(base_hex, {})[idx] = e
+            if not tones or len(set(tones)) != 1:
+                continue
+            tone_tok = tones[0]
+            base_hex = " ".join(t for t in toks if t not in TONE_TOKENS_SET)
+            base_entry = self.by_hex.get(base_hex)
+            if base_entry is None:
+                base_nofe = " ".join(
+                    t for t in toks if t not in TONE_TOKENS_SET and t != "FE0F"
+                )
+                base_entry = by_hex_nofe.get(base_nofe)
+            if base_entry is not None:
+                idx = SKIN_TONE_TOKENS.index(tone_tok) + 1
+                self.tone_variants.setdefault(base_entry["hexcode"], {})[idx] = e
 
         self.emoji_category_order = [
             name for name in self.panels.get("emoji_category_order", []) if name != "Recent"

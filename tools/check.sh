@@ -292,6 +292,12 @@ def test_tone():
         assert not w.tone_bar.get_visible(), "tone hidden in Food"
         w.show_emoji_category("People"); pump(150)
         assert_eq(emoji_labels(w)[0], exp, "tone persists across category switch")
+        # Verify FE0F-normalized (✌️) and 2-person same-tone (🧑‍🤝‍🧑) variants work across all 5 tones
+        for base_ch in ("✌️", "🖐️", "🧑‍🤝‍🧑"):
+            be = w.catalog.by_chars_base.get(base_ch)
+            assert be is not None, f"missing base {base_ch}"
+            vmap = w.catalog.tone_variants.get(be["hexcode"], {})
+            assert len(vmap) == 5, f"{base_ch} missing tones: {vmap}"
     with_win(run)
 
 
