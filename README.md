@@ -11,19 +11,19 @@ Kaomoji/Symbols content).
   panel. It uses the X11/Xwayland backend for always-on-top state, focus tracking and
   paste insertion; it stays open across emoji clicks and focus changes and closes on Esc
   (or the close button).
-- **Six top-level icons**: Home, Emoji, GIF, Kaomoji, Symbols, Clipboard.
+- **Four top-level tabs**: Home, Emoji, Kaomoji, Symbols.
   - **Home**: search + recent Emoji preview (12) and recent Kaomoji preview.
   - **Emoji**: back arrow + 7 category buttons (Recent, Smiley faces and animals,
     People, Celebrations and objects, Food and plants, Transportation and places,
-    Symbols), full scrollable grids, skin-tone selector in People and tone-capable
+    Symbols), cached scrollable grids, skin-tone selector in People and tone-capable
     search results.
-  - **GIF**: back arrow, offline state and Reload page button, Tenor search field.
-  - **Kaomoji**: back arrow + horizontally scrollable category chips, stacked
-    `Recent` + seven category sections (extracted live: 484 kaomoji entries).
+  - **Kaomoji**: back arrow + horizontally scrollable category chips (with mouse-wheel
+    scroll), stacked `Recent` + seven category sections (484 kaomoji entries).
   - **Symbols**: back arrow + category chips, stacked `Recent` + seven categories
-    (extracted live: 1,276 symbol entries).
-  - **Clipboard**: persistent clipboard-history toggle; disabled empty state and
-    enabled card view with Clear all; current clipboard imported when enabled.
+    (1,276 symbol entries).
+- **Future release (deferred)**: GIF search (Tenor/Klipy) and Clipboard History
+  (background capture, pin, delete, Clear all) were intentionally removed from the
+  active UI for now and are planned for a future release.
 - **Search** over base emoji entries (skin-tone variants collapsed under base) using
   names/tags plus CLDR-derived keywords (multi-word queries like “mind blown” → 🤯),
   measured Windows priority cases for common queries, preview capped at 12 with a

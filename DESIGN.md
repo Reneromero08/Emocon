@@ -22,17 +22,20 @@ The visible panel is **360×400 px**, undecorated, non-resizable.
 
 | Part | Detail |
 |---|---|
-| Title row | “Emoji and more”, two no-op small icon buttons, close X at far right |
-| Top strip (Home / Clipboard) | 6 icon buttons: Home (card-heart), Emoji, GIF, Kaomoji, Symbols, Clipboard; active 16×3 accent underline at y76–78 |
-| Page toolbar (Emoji/GIF/Kaomoji/Symbols) | Back arrow, clock/Recent or GIF icon, and page-specific category buttons/chips |
-| Search field | x17–342, y96–125 with 2px accent underline y126–127; visible on Home (“Search”), Emoji (“Search emojis”) and GIF (“Search Tenor GIFs”); hidden on Kaomoji/Symbols/Clipboard |
-| Section header | x17, margin top 10px, label 14px, optional right chevron button (Home sections and search preview) |
-| Emoji grid | 6 columns, 55×55 cells, x centers 43/97/152/207/261/316; row pitch 55px; first cell 2px selection ring |
-| Skin-tone row | 6 swatches (22px) centered x34/75/116/157/198/238 at y~202; blue 2px ring on selected; colors `#FFC83D #F7D7C4 #D8B094 #BB9167 #8E562E #613D30`; shown only in People category or tone-capable search results |
-| Kaomoji page | 3-column cells 106×30, x centers 69/179/290, row pitch 35px; stacked Recent + 7 categories (79/57/64/95/41/59/89 entries) |
-| Symbols page | 6-column cells 50×49, x centers 42/97/152/207/262/318, row pitch 55px; stacked Recent + 7 categories (144/52/317/27/395/32/309 entries) |
-| GIF page | Warning triangle, “You're offline.”, “Check your network and try again.”, outlined Reload page button |
-| Clipboard page | Header “Clipboard”; disabled centered line-art icon + “Let's get started” + body + outlined “Turn on”; enabled Clear all + clipboard item cards |
+| Title row | Draggable `Gtk.WindowHandle` with “Emoji and more” title and close `×` button |
+| Top strip (Home) | 4 icon buttons: Home (card-heart), Emoji, Kaomoji, Symbols; active 18×3 rounded accent pill indicator |
+| Page toolbar (Emoji/Kaomoji/Symbols) | Back arrow + category icon buttons (Emoji) or horizontally scrollable category chips with mouse-wheel support (Kaomoji/Symbols) |
+| Search field | Visible on Home (“Search”) and Emoji (“Search emojis”); hidden on Kaomoji/Symbols |
+| Section header | 13px semibold label with optional borderless hover chevron button |
+| Emoji grid | 6 columns, 55×55 cells with 8px radius, subtle rounded accent selection ring, tactile click flash |
+| Skin-tone row | 6 swatches (24px hit area) in People category or tone-capable search results; updates visible grid in-place |
+| Kaomoji page | 3-column cells 106×30, regular weight, 6px radius; stacked Recent + 7 categories |
+| Symbols page | 6-column cells 50×49, regular weight, 6px radius; stacked Recent + 7 categories |
+
+## Planned for a future release
+
+- **GIF tab:** live GIF search (Tenor/Klipy) and direct paste/insert.
+- **Clipboard History tab:** system-wide background clipboard capture daemon with pin, delete, and Clear all.
 
 ## Behaviour
 

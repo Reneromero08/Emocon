@@ -224,15 +224,6 @@ def test_pages():
         assert len(w._get_emoji_buttons()) > 10, "People cells"
         w.show_emoji_category("Smiley faces and animals"); pump(150)
         assert not w.tone_bar.get_visible(), "non-People tone bar hidden"
-        w.show_page("gif"); pump(150)
-        assert_eq(w.page, "gif", "page gif")
-        assert_eq(w.search_entry.get_placeholder_text(), "Search Tenor GIFs", "gif placeholder")
-        gl = labels(w)
-        assert "You're offline." in gl and "Reload page" in gl, f"gif offline labels {gl[:10]}"
-        b = find_button(w, "Reload page")
-        assert b is not None, "Reload button"
-        b.emit("clicked"); pump(120)
-        assert w.page == "gif", "still gif after reload"
         w.show_page("kaomoji"); pump(250)
         assert_eq(w.page, "kaomoji", "page kaomoji")
         assert not w.search_entry.get_visible(), "kaomoji search hidden"
@@ -251,18 +242,6 @@ def test_pages():
         assert sb and sb[0] == WDATA["symbols"]["Recent"][0], f"symbols first {sb[:2]}"
         gp_first = WDATA["symbols"]["General punctuation"][0]
         assert gp_first in sb, "general punctuation cell rendered"
-        w.show_page("clipboard"); pump(150)
-        assert_eq(w.page, "clipboard", "page clipboard")
-        assert not w.search_entry.get_visible(), "clipboard search hidden"
-        cl = labels(w)
-        assert "Let's get started" in cl and "Turn on" in cl, f"clipboard disabled labels {cl[:12]}"
-        clb = find_button(w, "Turn on")
-        assert clb is not None, "Turn on button"
-        clb.emit("clicked"); pump(300)
-        cl2 = labels(w)
-        assert "Clipboard" in cl2 and "Clear all" in cl2, f"clipboard enabled labels {cl2[:12]}"
-        from emocon import config as cfg
-        assert cfg.load_config().get("clipboard_history_enabled") is True, "clipboard enabled persisted"
         w.show_page("home"); pump(120)
         assert_eq(w.page, "home", "back home")
     with_win(run)
@@ -429,7 +408,7 @@ if __name__ == "__main__":
         sys.exit(1)
 PY
 
-for t in home pages search tone recents clipboard; do
+for t in home pages search tone recents; do
     check "Functional: $t" timeout 25 python3 /tmp/emocon_func_check.py "$t"
 done
 

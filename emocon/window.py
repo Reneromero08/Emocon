@@ -20,11 +20,8 @@ from emocon.icons import (
     CATEGORY_TOOL_ICONS,
     TONE_COLORS,
     TONE_NAMES,
-    draw_clipboard_icon as _draw_clipboard_icon,
     draw_swatch as _draw_swatch,
     draw_title_close,
-    draw_title_dot,
-    draw_title_grid,
     make_tab_icon as _make_tab_icon,
     make_tool_icon as _make_tool_icon,
 )
@@ -38,9 +35,10 @@ CSS_PATH = os.path.join(ROOT_DIR, "emocon", "style.css")
 DEBOUNCE_MS = 45
 SKIN_TONE_TOKENS = ["1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"]
 
-PAGE_ORDER = ["home", "emoji", "gif", "kaomoji", "symbols", "clipboard"]
+PAGE_ORDER = ["home", "emoji", "kaomoji", "symbols"]
 PAGE_TAB_INDEX = {p: i for i, p in enumerate(PAGE_ORDER)}
-TAB_LABELS = ["Home", "Emoji", "GIF", "Kaomoji", "Symbols", "Clipboard"]
+TAB_ICON_KINDS = [0, 1, 3, 4]
+TAB_LABELS = ["Home", "Emoji", "Kaomoji", "Symbols"]
 TONE_TOKENS_SET = set(SKIN_TONE_TOKENS)
 
 
@@ -161,11 +159,6 @@ class PickerWindow(Adw.ApplicationWindow):
         cfg = emocon_config.load_config()
         self._auto_paste = False
         self.tone_index = max(0, min(5, int(cfg.get("tone_index", 0) or 0)))
-        self.clipboard_history_enabled = bool(cfg.get("clipboard_history_enabled", False))
-        self.clipboard_items = list(cfg.get("clipboard_items", []) or [])
-        self.clipboard_pinned = [t for t in (cfg.get("clipboard_pinned", []) or []) if t in self.clipboard_items]
-        self._clipboard_poll_id = None
-        self._last_clipboard_text = None
 
         def _default_hex(chars_list):
             out = []
@@ -229,8 +222,6 @@ class PickerWindow(Adw.ApplicationWindow):
 
         self._build_ui()
         self._refresh_content()
-        if self.clipboard_history_enabled:
-            self._start_clipboard_poll()
 
     # --------------------------------------------------------------- helpers
 
@@ -387,21 +378,22 @@ class PickerWindow(Adw.ApplicationWindow):
             row.append(btn)
         return row
 
-    def _make_nav_button(self, kind, active, callback, indicator=True, width=40):
+    def _make_nav_button(self, kind, active, callback, indicator=True, width=42):
         btn = Gtk.Button()
         btn.add_css_class("emocon-tab")
-        btn.set_size_request(width, -1)
+        btn.set_size_request(width, 34)
+        btn.set_valign(Gtk.Align.CENTER)
         btn.set_can_focus(False)
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         col.set_halign(Gtk.Align.CENTER)
-        col.set_valign(Gtk.Align.START)
+        col.set_valign(Gtk.Align.CENTER)
         icon = _make_tab_icon(kind) if isinstance(kind, int) else _make_tool_icon(kind)
         col.append(icon)
         ind = Gtk.Box()
         ind.add_css_class("emocon-tabindicator")
         if not active:
             ind.add_css_class("inactive")
-        ind.set_size_request(16, 3)
+        ind.set_size_request(18, 3)
         ind.set_halign(Gtk.Align.CENTER)
         if not indicator:
             ind.set_opacity(0.0)
@@ -414,16 +406,18 @@ class PickerWindow(Adw.ApplicationWindow):
     def _make_chip_button(self, name, active, callback):
         btn = Gtk.Button()
         btn.add_css_class("emocon-chipbtn")
+        btn.set_valign(Gtk.Align.CENTER)
         btn.set_can_focus(False)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.set_halign(Gtk.Align.CENTER)
+        box.set_valign(Gtk.Align.CENTER)
         label = Gtk.Label(label=name)
         box.append(label)
         ind = Gtk.Box()
         ind.add_css_class("emocon-chipindicator")
         if not active:
             ind.add_css_class("inactive")
-        ind.set_size_request(16, 3)
+        ind.set_size_request(18, 3)
         ind.set_halign(Gtk.Align.CENTER)
         box.append(ind)
         btn.set_child(box)
@@ -443,22 +437,22 @@ class PickerWindow(Adw.ApplicationWindow):
         title_handle = Gtk.WindowHandle()
         title_handle.set_child(title_row)
         title_handle.set_margin_top(10)
-        title_handle.set_margin_bottom(18)
+        title_handle.set_margin_bottom(8)
         root.append(title_handle)
 
         self.header_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.append(self.header_slot)
 
-        self.tab_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
-        self.tab_strip.set_margin_start(17)
+        self.tab_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.tab_strip.set_margin_start(16)
+        self.tab_strip.set_margin_end(16)
         self.tab_strip.add_css_class("emocon-tabstrip")
-        self.tab_strip.set_margin_bottom(10)
+        self.tab_strip.set_margin_bottom(8)
         self.tab_buttons = []
         self.tab_indicators = []
-        for i in range(6):
-            name = PAGE_ORDER[i]
+        for i, name in enumerate(PAGE_ORDER):
             btn, ind = self._make_nav_button(
-                i, name == "home", lambda idx=i: self.show_page(PAGE_ORDER[idx])
+                TAB_ICON_KINDS[i], name == "home", lambda n=name: self.show_page(n), width=52
             )
             btn.set_tooltip_text(TAB_LABELS[i])
             self.tab_strip.append(btn)
@@ -477,12 +471,12 @@ class PickerWindow(Adw.ApplicationWindow):
         search_click.connect("pressed", self._on_search_clicked)
         self.search_entry.add_controller(search_click)
         self.search_entry.set_width_chars(1)
-        self.search_entry.set_size_request(-1, 33)
+        self.search_entry.set_size_request(-1, 34)
         self.search_entry.set_hexpand(True)
         self.search_entry.set_margin_start(16)
         self.search_entry.set_margin_end(16)
-        self.search_entry.set_margin_top(5)
-        self.search_entry.set_margin_bottom(11)
+        self.search_entry.set_margin_top(6)
+        self.search_entry.set_margin_bottom(6)
         root.append(self.search_entry)
 
         self.content_stack = Gtk.Stack()
@@ -512,20 +506,13 @@ class PickerWindow(Adw.ApplicationWindow):
         self.emoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.emoji_scroll.set_child(self.emoji_box)
 
-        # GIF page
-        self.gif_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.gif_box.set_halign(Gtk.Align.CENTER)
-        self.gif_box.set_valign(Gtk.Align.START)
-        self.gif_box.set_margin_top(51)
-        self.content_stack.add_named(self.gif_box, "gif")
-        self._render_gif()
-
         # Kaomoji page
         self.kaomoji_scroll = Gtk.ScrolledWindow()
         self.kaomoji_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.kaomoji_scroll.add_css_class("emocon-scroll")
         self.kaomoji_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.kaomoji_box.set_margin_top(8)
+        self.kaomoji_box.set_margin_top(4)
+        self.kaomoji_box.set_margin_bottom(12)
         self.kaomoji_scroll.set_child(self.kaomoji_box)
         self.content_stack.add_named(self.kaomoji_scroll, "kaomoji")
 
@@ -534,18 +521,10 @@ class PickerWindow(Adw.ApplicationWindow):
         self.symbols_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.symbols_scroll.add_css_class("emocon-scroll")
         self.symbols_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.symbols_box.set_margin_top(8)
+        self.symbols_box.set_margin_top(4)
+        self.symbols_box.set_margin_bottom(12)
         self.symbols_scroll.set_child(self.symbols_box)
         self.content_stack.add_named(self.symbols_scroll, "symbols")
-
-        # Clipboard page
-        self.clipboard_scroll = Gtk.ScrolledWindow()
-        self.clipboard_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.clipboard_scroll.add_css_class("emocon-scroll")
-        self.clipboard_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.clipboard_box.set_margin_top(8)
-        self.clipboard_scroll.set_child(self.clipboard_box)
-        self.content_stack.add_named(self.clipboard_scroll, "clipboard")
 
         keys = Gtk.EventControllerKey.new()
         keys.connect("key-pressed", self._on_key_pressed)
@@ -556,52 +535,23 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def _build_title_row(self):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        row.set_margin_start(15)
+        row.set_margin_start(16)
         row.set_margin_end(12)
+        row.set_valign(Gtk.Align.CENTER)
 
         title = Gtk.Label(label="Emoji and more")
         title.add_css_class("emocon-title")
-        title.set_hexpand(False)
+        title.set_hexpand(True)
         title.set_xalign(0)
+        title.set_valign(Gtk.Align.CENTER)
         row.append(title)
-
-        grid_btn = Gtk.Button()
-        grid_btn.add_css_class("emocon-titlebtn")
-        grid_btn.set_size_request(16, 16)
-        grid_btn.set_can_focus(False)
-        grid_btn.set_tooltip_text("Emoji and more")
-        grid_area = Gtk.DrawingArea()
-        grid_area.set_content_width(12)
-        grid_area.set_content_height(12)
-        grid_area.set_halign(Gtk.Align.CENTER)
-        grid_area.set_valign(Gtk.Align.CENTER)
-
-        grid_area.set_draw_func(draw_title_grid)
-        grid_btn.set_child(grid_area)
-        row.append(grid_btn)
-
-        dot_btn = Gtk.Button()
-        dot_btn.add_css_class("emocon-titlebtn")
-        dot_btn.set_size_request(16, 16)
-        dot_btn.set_can_focus(False)
-        dot_btn.set_tooltip_text("Emoji and more")
-        dot = Gtk.DrawingArea()
-        dot.set_content_width(13)
-        dot.set_content_height(13)
-        dot.set_halign(Gtk.Align.CENTER)
-        dot.set_valign(Gtk.Align.CENTER)
-        dot.set_draw_func(draw_title_dot)
-        dot_btn.set_child(dot)
-        row.append(dot_btn)
-
-        spacer = Gtk.Box()
-        spacer.set_hexpand(True)
-        row.append(spacer)
 
         close_btn = Gtk.Button()
         close_btn.add_css_class("emocon-closebtn")
-        close_btn.set_size_request(22, 22)
+        close_btn.set_size_request(26, 26)
+        close_btn.set_valign(Gtk.Align.CENTER)
         close_btn.set_can_focus(False)
+        close_btn.set_tooltip_text("Close")
         close_btn.connect("clicked", lambda *_: self._close_panel())
         close_area = Gtk.DrawingArea()
         close_area.set_content_width(16)
@@ -662,31 +612,27 @@ class PickerWindow(Adw.ApplicationWindow):
         page = page or self.page
         tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         tb.add_css_class("emocon-toolstrip")
-        tb.set_margin_start(3)
-        tb.set_margin_bottom(10)
-        back, _ = self._make_nav_button("back", False, lambda: self.show_page("home"), indicator=False)
+        tb.set_margin_start(10)
+        tb.set_margin_end(10)
+        tb.set_margin_bottom(8)
+        back, _ = self._make_nav_button("back", False, lambda: self.show_page("home"), indicator=False, width=36)
+        back.set_tooltip_text("Back")
         tb.append(back)
-        spacer = Gtk.Box()
-        spacer.set_size_request(12, -1)
-        tb.append(spacer)
 
         if page == "emoji":
+            spacer = Gtk.Box()
+            spacer.set_size_request(8, -1)
+            tb.append(spacer)
             self._emoji_cat_indicators = {}
             for name in self.panels.get("emoji_category_order", []):
                 kind = CATEGORY_TOOL_ICONS.get(name, "symbol")
                 btn, ind = self._make_nav_button(
                     kind, self.emoji_category == name,
-                    lambda n=name: self.show_emoji_category(n), indicator=True
+                    lambda n=name: self.show_emoji_category(n), indicator=True, width=40
                 )
                 btn.set_tooltip_text(name)
                 self._emoji_cat_indicators[name] = ind
                 tb.append(btn)
-        elif page == "gif":
-            clock, _ = self._make_nav_button("clock", False, None, indicator=True)
-            tb.append(clock)
-            gifb, _ = self._make_nav_button("gifarrow", True, None, indicator=True)
-            gifb.set_tooltip_text("GIF")
-            tb.append(gifb)
         elif page in ("kaomoji", "symbols"):
             indicators = {}
             self._chip_indicators = indicators
@@ -696,25 +642,26 @@ class PickerWindow(Adw.ApplicationWindow):
             left_btn = Gtk.Button()
             left_btn.add_css_class("emocon-scrollbtn")
             left_btn.set_child(_make_tool_icon("leftchev"))
+            left_btn.set_valign(Gtk.Align.CENTER)
             left_btn.set_can_focus(False)
             left_btn.set_visible(False)
             tb.append(left_btn)
 
             scroller = Gtk.ScrolledWindow()
             scroller.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
-            scroller.set_size_request(-1, 29)
+            scroller.set_size_request(-1, 34)
             scroller.set_hexpand(True)
             scroller.set_valign(Gtk.Align.CENTER)
-            # Mouse-wheel horizontal scroll over chip strip
             wheel = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
             wheel.connect("scroll", lambda _c, _dx, dy: (self._scroll_chips(dy * 60), True)[1])
             scroller.add_controller(wheel)
             self.chip_scroller = scroller
 
-            chip_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+            chip_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
             chip_box.set_valign(Gtk.Align.CENTER)
             clock_cb = (lambda: self.select_kaomoji_chip("Recent")) if is_kao else (lambda: self.select_symbols_chip("Recent"))
-            clock, clk_ind = self._make_nav_button("clock", active == "Recent", clock_cb, indicator=True)
+            clock, clk_ind = self._make_nav_button("clock", active == "Recent", clock_cb, indicator=True, width=36)
+            clock.set_tooltip_text("Recent")
             indicators["Recent"] = clk_ind
             chip_box.append(clock)
             cat_order = self.panels.get("kaomoji" if is_kao else "symbols_category_order", [])
@@ -731,6 +678,7 @@ class PickerWindow(Adw.ApplicationWindow):
             right_btn = Gtk.Button()
             right_btn.add_css_class("emocon-scrollbtn")
             right_btn.set_child(_make_tool_icon("rightchev"))
+            right_btn.set_valign(Gtk.Align.CENTER)
             right_btn.set_can_focus(False)
             tb.append(right_btn)
 
@@ -828,21 +776,23 @@ class PickerWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------ tone bar
 
     def _build_tone_bar(self, show):
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=19)
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
         bar.set_halign(Gtk.Align.START)
-        bar.set_margin_start(23)
-        bar.set_margin_top(26)
+        bar.set_margin_start(18)
+        bar.set_margin_top(10)
         bar.set_margin_bottom(6)
         areas = []
         for idx, color in enumerate(TONE_COLORS):
             btn = Gtk.Button()
             btn.add_css_class("emocon-swatch")
-            btn.set_size_request(22, 22)
+            btn.set_size_request(24, 24)
             btn.set_tooltip_text(TONE_NAMES[idx])
             btn.set_can_focus(False)
             area = Gtk.DrawingArea()
             area.set_content_width(22)
             area.set_content_height(22)
+            area.set_halign(Gtk.Align.CENTER)
+            area.set_valign(Gtk.Align.CENTER)
             area.set_draw_func(_draw_swatch, (color, idx == self.tone_index))
             btn.set_child(area)
             btn.connect("clicked", lambda *_, i=idx: self.set_tone(i))
@@ -958,8 +908,6 @@ class PickerWindow(Adw.ApplicationWindow):
             self._set_clipboard(chars)
         emocon_config.record_usage(hexcode)
         self._record_emoji_recent(hexcode)
-        if self.clipboard_history_enabled and vkbd is None:
-            self._add_clipboard_item(chars, render=False)
         if self.page == "home" or (self.page == "emoji" and self.emoji_category == "Recent"):
             GLib.idle_add(self._idle_refresh_emoji)
         self._deliver_to_focused_app(text=chars if vkbd is not None else None)
@@ -1072,33 +1020,6 @@ class PickerWindow(Adw.ApplicationWindow):
         self._delivery.request_x11_paste(target, own or self._xid)
 
     # -------------------------------------------------------- page rendering
-
-    def _render_gif(self):
-        self._clear_box(self.gif_box)
-        icon = Gtk.Label(label="⚠️")
-        icon.add_css_class("emocon-empty-icon-warning")
-        icon.set_margin_top(0)
-        self.gif_box.append(icon)
-        title = Gtk.Label(label="You're offline.")
-        title.add_css_class("emocon-empty-title")
-        title.set_margin_top(24)
-        self.gif_box.append(title)
-        body = Gtk.Label(label="Check your network and try again.")
-        body.add_css_class("emocon-empty-body")
-        body.set_wrap(True)
-        body.set_max_width_chars(30)
-        body.set_margin_top(4)
-        self.gif_box.append(body)
-        btn = Gtk.Button(label="Reload page")
-        btn.add_css_class("emocon-winbtn")
-        btn.set_halign(Gtk.Align.CENTER)
-        btn.set_margin_top(16)
-        btn.connect("clicked", self._on_gif_reload)
-        self.gif_box.append(btn)
-
-    def _on_gif_reload(self, _widget):
-        # Offline state refresh (network unavailable)
-        self._render_gif()
 
     def _render_search(self, parent, full):
         results = search_emojis(self.query, self.all_emoji, self.panels.get("search_cases"))
@@ -1298,8 +1219,6 @@ class PickerWindow(Adw.ApplicationWindow):
         vkbd = self._ensure_vkbd()
         if vkbd is None:
             self._set_clipboard(text)
-        if self.clipboard_history_enabled and vkbd is None:
-            self._add_clipboard_item(text, render=False)
         if kind == "kaomoji":
             recent = [text] + [t for t in self.kaomoji_recent if t != text]
             self.kaomoji_recent = recent[:24]
@@ -1382,196 +1301,6 @@ class PickerWindow(Adw.ApplicationWindow):
         self._scroll_to_section(self.symbols_scroll, self.symbols_box,
                                 self._symbols_sections, self._symbols_offsets, name)
 
-    # ------------------------------------------------------- clipboard page
-
-    def _render_clipboard(self):
-        self._clear_box(self.clipboard_box)
-        dark = self.has_css_class("dark")
-        if not self.clipboard_history_enabled:
-            self.clipboard_box.append(self._make_section_row("Clipboard", chevron=False))
-            wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-            wrap.set_halign(Gtk.Align.CENTER)
-            wrap.set_margin_top(36)
-            icon = Gtk.DrawingArea()
-            icon.set_content_width(38)
-            icon.set_content_height(54)
-            icon.set_halign(Gtk.Align.CENTER)
-            icon.set_draw_func(_draw_clipboard_icon, dark)
-            wrap.append(icon)
-            title = Gtk.Label(label="Let's get started")
-            title.add_css_class("emocon-empty-title")
-            title.set_margin_top(25)
-            wrap.append(title)
-            body = Gtk.Label(label="Turn on clipboard history to copy and view multiple items.")
-            body.add_css_class("emocon-empty-body")
-            body.set_wrap(True)
-            body.set_max_width_chars(30)
-            body.set_justify(Gtk.Justification.CENTER)
-            body.set_margin_top(4)
-            wrap.append(body)
-            btn = Gtk.Button(label="Turn on")
-            btn.add_css_class("emocon-winbtn")
-            btn.set_halign(Gtk.Align.CENTER)
-            btn.set_margin_top(34)
-            btn.connect("clicked", self._on_clipboard_enable)
-            wrap.append(btn)
-            self.clipboard_box.append(wrap)
-            return
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        header.set_margin_top(10)
-        header.set_margin_bottom(2)
-        header.set_margin_start(17)
-        header.set_margin_end(17)
-        title = Gtk.Label(label="Clipboard")
-        title.add_css_class("emocon-section")
-        title.set_hexpand(True)
-        title.set_xalign(0)
-        header.append(title)
-        clear_btn = Gtk.Button(label="Clear all")
-        clear_btn.add_css_class("emocon-winbtn")
-        clear_btn.add_css_class("emocon-winbtn-sm")
-        clear_btn.set_can_focus(False)
-        clear_btn.connect("clicked", self._on_clipboard_clear_all)
-        header.append(clear_btn)
-        self.clipboard_box.append(header)
-        cards = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        cards.set_margin_start(16)
-        cards.set_margin_end(16)
-        cards.set_margin_top(12)
-        ordered_items = [t for t in self.clipboard_items if t in self.clipboard_pinned] + [
-            t for t in self.clipboard_items if t not in self.clipboard_pinned
-        ]
-        for text in ordered_items:
-            is_pinned = text in self.clipboard_pinned
-            card_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-            card_row.add_css_class("emocon-clipcard")
-            card_btn = Gtk.Button()
-            card_btn.add_css_class("emocon-clipbtn")
-            card_btn.set_hexpand(True)
-            card_btn.set_can_focus(False)
-            lbl = Gtk.Label(label=text)
-            lbl.set_hexpand(True)
-            lbl.set_xalign(0)
-            lbl.set_ellipsize(3)
-            lbl.set_max_width_chars(24)
-            lbl.set_margin_start(6)
-            card_btn.set_child(lbl)
-            card_btn.connect("clicked", lambda *_, t=text: self._on_clipboard_card_clicked(t))
-            card_row.append(card_btn)
-
-            menu = Gtk.MenuButton()
-            menu.add_css_class("emocon-clipbtn")
-            menu.set_child(_make_tool_icon("menu"))
-            menu.set_can_focus(False)
-            pop = Gtk.Popover()
-            pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            pop_box.set_margin_start(4)
-            pop_box.set_margin_end(4)
-            pop_box.set_margin_top(4)
-            pop_box.set_margin_bottom(4)
-            pin_action = Gtk.Button(label="Unpin" if is_pinned else "Pin")
-            pin_action.add_css_class("emocon-winbtn")
-            pin_action.add_css_class("emocon-winbtn-sm")
-            pin_action.connect("clicked", lambda *_, t=text, p=pop: (p.popdown(), self._toggle_clipboard_pin(t)))
-            pop_box.append(pin_action)
-            del_action = Gtk.Button(label="Delete")
-            del_action.add_css_class("emocon-winbtn")
-            del_action.add_css_class("emocon-winbtn-sm")
-            del_action.connect("clicked", lambda *_, t=text, p=pop: (p.popdown(), self._delete_clipboard_item(t)))
-            pop_box.append(del_action)
-            pop.set_child(pop_box)
-            menu.set_popover(pop)
-            card_row.append(menu)
-
-            pin_btn = Gtk.Button()
-            pin_btn.add_css_class("emocon-clipbtn")
-            if is_pinned:
-                pin_btn.add_css_class("pinned")
-            pin_btn.set_can_focus(False)
-            pin_btn.set_tooltip_text("Unpin" if is_pinned else "Pin")
-            pin_icon = Gtk.Image.new_from_icon_name("view-pin-symbolic")
-            pin_icon.set_pixel_size(14)
-            pin_btn.set_child(pin_icon)
-            pin_btn.connect("clicked", lambda *_, t=text: self._toggle_clipboard_pin(t))
-            card_row.append(pin_btn)
-            cards.append(card_row)
-        self.clipboard_box.append(cards)
-
-    def _on_clipboard_enable(self, _btn):
-        self.clipboard_history_enabled = True
-        emocon_config.update_config(clipboard_history_enabled=True)
-        self._start_clipboard_poll()
-        self._render_clipboard()
-        self._read_clipboard_once()
-
-    def _start_clipboard_poll(self):
-        if self._clipboard_poll_id is None:
-            self._clipboard_poll_id = GLib.timeout_add(600, self._clipboard_poll_tick)
-
-    def _clipboard_poll_tick(self):
-        if not self.clipboard_history_enabled:
-            self._clipboard_poll_id = None
-            return False
-        self._read_clipboard_once()
-        return True
-
-    def _read_clipboard_once(self):
-        clip = self.get_clipboard()
-
-        def done(c, res):
-            try:
-                text = c.read_text_finish(res)
-            except Exception:
-                return
-            if text and text != self._last_clipboard_text:
-                self._last_clipboard_text = text
-                self._add_clipboard_item(text, render=True)
-
-        try:
-            clip.read_text_async(None, done)
-        except Exception:
-            pass
-
-    def _add_clipboard_item(self, text, render=True):
-        if not text:
-            return
-        items = [text] + [t for t in self.clipboard_items if t != text]
-        self.clipboard_items = items[:25]
-        emocon_config.update_config(clipboard_items=self.clipboard_items)
-        if render and self.page == "clipboard":
-            self._render_clipboard()
-
-    def _toggle_clipboard_pin(self, text):
-        if text in self.clipboard_pinned:
-            self.clipboard_pinned = [t for t in self.clipboard_pinned if t != text]
-        else:
-            self.clipboard_pinned = [text] + [t for t in self.clipboard_pinned if t != text]
-        emocon_config.update_config(clipboard_pinned=self.clipboard_pinned)
-        if self.page == "clipboard":
-            self._render_clipboard()
-
-    def _delete_clipboard_item(self, text):
-        self.clipboard_items = [t for t in self.clipboard_items if t != text]
-        self.clipboard_pinned = [t for t in self.clipboard_pinned if t != text]
-        emocon_config.update_config(
-            clipboard_items=self.clipboard_items,
-            clipboard_pinned=self.clipboard_pinned,
-        )
-        if self.page == "clipboard":
-            self._render_clipboard()
-
-    def _on_clipboard_clear_all(self, _btn):
-        kept = [t for t in self.clipboard_items if t in self.clipboard_pinned]
-        self.clipboard_items = kept
-        emocon_config.update_config(clipboard_items=self.clipboard_items)
-        if self.page == "clipboard":
-            self._render_clipboard()
-
-    def _on_clipboard_card_clicked(self, text):
-        vkbd = self._ensure_vkbd()
-        self._set_clipboard(text)
-        self._deliver_to_focused_app(text=text if vkbd is not None else None)
-
     # ------------------------------------------------------- page switching
 
     def show_page(self, name):
@@ -1580,9 +1309,6 @@ class PickerWindow(Adw.ApplicationWindow):
         old = self.page
         self.page = name
         self.current_tab = PAGE_TAB_INDEX.get(name, 0)
-        if name in ("emoji", "gif", "kaomoji", "symbols") and old == "home":
-            # keep query if active; scroll reset
-            pass
         if name in ("home", "emoji") and old != name:
             self.emoji_scroll.get_vadjustment().set_value(0)
         self._refresh_content()
@@ -1604,21 +1330,18 @@ class PickerWindow(Adw.ApplicationWindow):
         elif self.page == "emoji":
             self.search_entry.set_placeholder_text("Search emojis")
             self.search_entry.set_visible(True)
-        elif self.page == "gif":
-            self.search_entry.set_placeholder_text("Search Tenor GIFs")
-            self.search_entry.set_visible(True)
         else:
             self.search_entry.set_visible(False)
 
         # header strip vs cached page toolbar (only swap when header actually changes)
-        desired_header = self.tab_strip if self.page in ("home", "clipboard") else self._get_page_toolbar(self.page)
+        desired_header = self.tab_strip if self.page == "home" else self._get_page_toolbar(self.page)
         if desired_header is not self._current_header:
             child = self.header_slot.get_first_child()
             if child is not None:
                 self.header_slot.remove(child)
             self.header_slot.append(desired_header)
             self._current_header = desired_header
-        if self.page in ("home", "clipboard"):
+        if self.page == "home":
             self.tab_strip.set_visible(True)
             self._update_tab_indicators()
         elif self.page == "emoji":
@@ -1634,8 +1357,6 @@ class PickerWindow(Adw.ApplicationWindow):
         elif self.page == "emoji":
             self.content_stack.set_visible_child_name("emoji")
             self._render_emoji_page()
-        elif self.page == "gif":
-            self.content_stack.set_visible_child_name("gif")
         elif self.page == "kaomoji":
             self.content_stack.set_visible_child_name("kaomoji")
             if not self._kaomoji_built:
@@ -1644,9 +1365,6 @@ class PickerWindow(Adw.ApplicationWindow):
             self.content_stack.set_visible_child_name("symbols")
             if not self._symbols_built:
                 self._render_symbols()
-        elif self.page == "clipboard":
-            self.content_stack.set_visible_child_name("clipboard")
-            self._render_clipboard()
 
     # ------------------------------------------------------- accessors
 
