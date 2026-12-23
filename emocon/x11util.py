@@ -72,6 +72,10 @@ def _get_lib():
             ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
         ]
         lib.XChangeProperty.restype = ctypes.c_int
+        lib.XDeleteProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
+        lib.XDeleteProperty.restype = ctypes.c_int
+        lib.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        lib.XSetInputFocus.restype = ctypes.c_int
         lib.XGetWMHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         lib.XGetWMHints.restype = ctypes.POINTER(_XWMHints)
         lib.XSetWMHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_XWMHints)]
@@ -214,13 +218,54 @@ def set_accept_input(xid, accept):
                 ctypes.byref(c_atoms), len(atoms),
             )
 
+        ut_atom = _atom(lib, disp, "_NET_WM_USER_TIME")
         if not accept:
             # EWMH: _NET_WM_USER_TIME = 0 tells Mutter not to focus on map.
-            ut_atom = _atom(lib, disp, "_NET_WM_USER_TIME")
             zero = ctypes.c_ulong(0)
             lib.XChangeProperty(
                 disp, int(xid), ut_atom, 6, 32, 0, ctypes.byref(zero), 1  # XA_CARDINAL=6
             )
+        else:
+            # Remove _NET_WM_USER_TIME=0 so Mutter allows activation when search is clicked.
+            lib.XDeleteProperty(disp, int(xid), ut_atom)
+        lib.XSync(disp, 0)
+        return True
+    except Exception:
+        return False
+
+
+def activate_window(xid, timestamp=0):
+    """Request the window manager to activate/focus xid (for search typing)."""
+    try:
+        lib, disp = _get_lib()
+        if not disp or not xid:
+            return False
+        root = lib.XDefaultRootWindow(disp)
+        ut_atom = _atom(lib, disp, "_NET_WM_USER_TIME")
+        if timestamp:
+            ts_val = ctypes.c_ulong(int(timestamp))
+            lib.XChangeProperty(
+                disp, int(xid), ut_atom, 6, 32, 0, ctypes.byref(ts_val), 1
+            )
+        else:
+            lib.XDeleteProperty(disp, int(xid), ut_atom)
+
+        ev = _XEvent()
+        ev.xclient.type = 33  # ClientMessage
+        ev.xclient.serial = 0
+        ev.xclient.send_event = 1
+        ev.xclient.display = disp
+        ev.xclient.window = int(xid)
+        ev.xclient.message_type = _atom(lib, disp, "_NET_ACTIVE_WINDOW")
+        ev.xclient.format = 32
+        ev.xclient.data.l[0] = 2  # source indication: pager/direct user action
+        ev.xclient.data.l[1] = int(timestamp) if timestamp else 0
+        ev.xclient.data.l[2] = 0
+        ev.xclient.data.l[3] = 0
+        ev.xclient.data.l[4] = 0
+        mask = (1 << 20) | (1 << 19)  # SubstructureRedirect | SubstructureNotify
+        lib.XSendEvent(disp, root, 0, mask, ctypes.byref(ev))
+        lib.XSetInputFocus(disp, int(xid), 1, int(timestamp) if timestamp else 0)  # RevertToParent=1
         lib.XSync(disp, 0)
         return True
     except Exception:

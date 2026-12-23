@@ -14,15 +14,14 @@ HISTORY_PATH = os.path.join(CONFIG_DIR, "history.json")
 DEFAULT_CONFIG = {
     "auto_paste": False,
     "tone_index": 0,
-    "clipboard_history_enabled": False,
-    "clipboard_items": [],
-    "clipboard_pinned": [],
+    "recents_expanded": True,
     "emoji_recent": [],
     "kaomoji_recent": [],
     "symbols_recent": [],
 }
 
-MAX_HISTORY = 30
+MAX_HISTORY = 48
+MAX_RECENTS = 48
 
 
 def _ensure_dir():
@@ -48,9 +47,10 @@ def load_config():
             return base
         base.update(data)
         # Keep list settings as lists
-        for key in ("clipboard_items", "clipboard_pinned", "emoji_recent", "kaomoji_recent", "symbols_recent"):
+        for key in ("emoji_recent", "kaomoji_recent", "symbols_recent"):
             if not isinstance(base.get(key), list):
                 base[key] = []
+        base["recents_expanded"] = bool(base.get("recents_expanded", True))
         try:
             ti = int(base.get("tone_index", 0))
         except (TypeError, ValueError):

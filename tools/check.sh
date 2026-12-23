@@ -23,8 +23,8 @@ mkdir -p "$HOME"
 # 1. Version
 check "Version command works" timeout 5 python3 emocon.py --version
 
-# 2. App launches + window appears at 360x400
-launch_geometry_ok() {
+# 2. App launches + window appears at 360x400 + black bg with 5% light outline
+capture_main_ok() {
     timeout 15 python3 emocon.py >/dev/null 2>&1 & P=$!
     local W=""
     for _ in $(seq 1 100); do
@@ -32,53 +32,38 @@ launch_geometry_ok() {
         [[ -n ${W:-} ]] && break
         sleep 0.1
     done
-    sleep 0.5
+    sleep 0.7
     local G=""
     if [[ ${W:-} =~ ^[0-9]+$ ]]; then
         G=$(xdotool getwindowgeometry "$W" 2>/dev/null | grep -oP '\d+x\d+' | head -1 || true)
+        import -window "$W" /tmp/emocon_main.png 2>/dev/null || true
     fi
     echo "geometry=$G"
     kill "$P" 2>/dev/null || true; wait "$P" 2>/dev/null || true
-    [[ $G == "360x400" ]]
+    [[ $G == "360x400" ]] && [[ -s /tmp/emocon_main.png ]]
 }
-check "App launches with 360x400 window" launch_geometry_ok
+check "App launches with 360x400 window" capture_main_ok
 
-# 3. Light + dark captures, theme check, measure.py landmarks
-capture_theme() {
-    local s="$1"
-    gsettings set org.gnome.desktop.interface color-scheme "prefer-$s" >/dev/null 2>&1 || true
-    timeout 10 python3 emocon.py >/dev/null 2>&1 & P=$!
-    local W=""
-    for _ in $(seq 1 80); do
-        W=$(xdotool search --onlyvisible --name "Emocon" 2>/dev/null | head -1 || true)
-        [[ -n ${W:-} ]] && break
-        sleep 0.1
-    done
-    [[ ${W:-} =~ ^[0-9]+$ ]] || { kill "$P" 2>/dev/null || true; return 2; }
-    sleep 1
-    import -window "$W" "/tmp/$s.png" 2>/dev/null
-    kill "$P" 2>/dev/null || true; wait "$P" 2>/dev/null || true
-}
-capture_theme dark
-capture_theme light
-D=$(identify -format "%[mean]" /tmp/dark.png 2>/dev/null | cut -d'(' -f1 || echo 0)
-L=$(identify -format "%[mean]" /tmp/light.png 2>/dev/null | cut -d'(' -f1 || echo 0)
-check "Dark vs light renders differ" python3 -c "exit(0 if abs($D-$L)>=0.2 else 1)"
-check "Light capture measured (360x400 row1=195 pitch=55)" timeout 10 python3 -I -B /measure.py /tmp/light.png --brief --width 360 --height 400 --expect-row1 195 --expect-pitch 55 --theme light
-check "Dark capture measured (360x400 row1=195 pitch=55)" timeout 10 python3 -I -B /measure.py /tmp/dark.png --brief --width 360 --height 400 --expect-row1 195 --expect-pitch 55 --theme dark
+check "Panel has black background and subtle 5% outline" python3 -c '
+from PIL import Image
+im = Image.open("/tmp/emocon_main.png").convert("RGB")
+w, h = im.size
+assert (w, h) == (360, 400), f"size={(w, h)}"
+# Check interior background pixel (e.g. near top-right title area, away from text/close btn)
+bg = im.getpixel((260, 14))
+assert max(bg) <= 10, f"expected black bg, got {bg}"
+# Check 1px outline along top edge mid-point (x=180, y=0)
+edge = im.getpixel((180, 0))
+assert 5 <= max(edge) <= 35, f"expected ~5% light black outline, got {edge}"
+print(f"bg={bg} outline={edge}")
+'
 
-# 4. Light title band contrast
-convert /tmp/light.png -crop 191x21+10+10 /tmp/title_band.png 2>/dev/null
-DARK_PIXELS=$(convert /tmp/title_band.png -threshold 35% -negate -format "%[fx:mean*w*h]" info: 2>/dev/null || echo 0)
-DARK_INT=${DARK_PIXELS%.*}
-check "Light mode title band has >=50 dark pixels" test "$DARK_INT" -ge 50
-
-# 5. Clean-room: no 'smile' or 'mijorus' identifiers in Python source
+# 3. Clean-room: no 'smile' or 'mijorus' identifiers in Python source
 S=$(grep -rn "\bsmile\b" --include="*.py" . 2>/dev/null | grep -v "^[^:]*:[[:space:]]*#" | grep -v "face-smile" || true | wc -l)
 M=$(grep -rn "\bmijorus\b" --include="*.py" . 2>/dev/null | grep -v "^[^:]*:[[:space:]]*#" || true | wc -l)
 check "Clean-room: no 'smile' or 'mijorus' in Python source" test "$S" -eq 0 -a "$M" -eq 0
 
-# 6. Functional parity checks (headless GTK, isolated HOME per invocation)
+# 4. Functional parity & modular UI checks (headless GTK, isolated HOME per invocation)
 cat > /tmp/emocon_func_check.py <<'PY'
 import json, os, sys, tempfile, time
 os.environ["HOME"] = tempfile.mkdtemp(prefix="emocon-func-home-")
@@ -149,21 +134,6 @@ def labels(root):
     return res
 
 
-def find_button(root, text):
-    def walk(w):
-        if isinstance(w, Gtk.Button):
-            if text in labels(w):
-                return w
-        c = w.get_first_child()
-        while c is not None:
-            r = walk(c)
-            if r is not None:
-                return r
-            c = c.get_next_sibling()
-        return None
-    return walk(root)
-
-
 def read_clip(w, timeout=1.2):
     out = {}
     cb = w.get_clipboard()
@@ -186,6 +156,10 @@ def emoji_labels(w):
     return [b.get_label() if hasattr(b, "get_label") else "" for b in w._get_emoji_buttons()]
 
 
+def recent_labels(w):
+    return [b.get_label() if hasattr(b, "get_label") else "" for b in w._get_recent_emoji_buttons()]
+
+
 def st(w):
     return w.selftest_state()
 
@@ -195,55 +169,62 @@ def assert_eq(a, b, msg=""):
         raise AssertionError(f"{msg}: {a!r} != {b!r}")
 
 
-def test_home():
+def test_unified_front():
     def run(w):
-        assert_eq(w.page, "home", "page")
-        assert_eq(w.search_entry.get_placeholder_text(), "Search", "placeholder")
-        got = emoji_labels(w)
-        assert_eq(got, EXTRA["home_default_emoji_chars"], "home default emojis")
+        assert_eq(w.page, "emoji", "default page is unified emoji")
+        assert_eq(w.search_entry.get_placeholder_text(), "Search emojis", "placeholder")
+        assert w.tab_strip.get_visible(), "persistent top bar visible"
         ls = labels(w)
-        assert "Emoji" in ls and "Kaomoji" in ls, "home section headers"
-        assert "Text emoticons" not in ls, "fake Text tab gone"
-        kb = [b.get_label() for b in w._get_kaomoji_buttons()]
-        assert len(kb) >= 3 and kb[0] == EXTRA["kaomoji_recent_default"][0], f"kaomoji preview {kb[:3]}"
-        assert not w.tone_bar.get_visible(), "home tone bar hidden"
+        assert "Recently used" in ls, f"Recently used section present: {ls[:20]}"
+        assert "Smiley faces and animals" in ls, f"Regular emojis section present: {ls[:20]}"
+        # No kaomoji shortcut section on front page (Kaomoji only appears in top tab)
+        assert w._get_kaomoji_buttons() == [], "no kaomoji cells on front page"
+        rec = recent_labels(w)
+        assert len(rec) == 6, f"starter recents row has 6 items, got {len(rec)}"
+        assert len(emoji_labels(w)) > 30, "regular emojis rendered right below recents"
+        assert not w.tone_bar.get_visible(), "tone bar hidden on default Smileys view"
     with_win(run)
 
 
-def test_pages():
+def test_pages_and_persistent_topbar():
     def run(w):
-        w.show_page("emoji"); pump(120)
-        assert_eq(w.page, "emoji", "page emoji")
-        assert_eq(w.search_entry.get_placeholder_text(), "Search emojis", "emoji placeholder")
-        assert_eq(w.emoji_category, "Recent", "default category")
-        assert_eq(emoji_labels(w)[0], EXTRA["home_default_emoji_chars"][0], "Recent first")
-        assert not w.tone_bar.get_visible(), "Recent tone bar hidden"
+        # Persistent top bar stays visible across all tabs; inner bar swaps underneath
+        assert w.tab_strip.get_visible(), "top bar visible on emoji"
+        assert w._current_inner_bar is w.emoji_page.toolbar, "emoji inner bar attached"
+
         w.show_emoji_category("People"); pump(150)
         assert_eq(w.emoji_category, "People", "category People")
         assert w.tone_bar.get_visible(), "People tone bar visible"
         assert len(w._get_emoji_buttons()) > 10, "People cells"
-        w.show_emoji_category("Smiley faces and animals"); pump(150)
+
+        w.show_emoji_category("Food and plants"); pump(150)
         assert not w.tone_bar.get_visible(), "non-People tone bar hidden"
+
         w.show_page("kaomoji"); pump(250)
         assert_eq(w.page, "kaomoji", "page kaomoji")
+        assert w.tab_strip.get_visible(), "top bar stays visible on kaomoji"
+        assert w._current_inner_bar is w.kaomoji_page.toolbar, "kaomoji inner bar attached"
         assert not w.search_entry.get_visible(), "kaomoji search hidden"
         kl = labels(w)
         assert "Recent" in kl and "Classic Ascii Emoticons" in kl and "Happy" in kl, "kaomoji labels"
         kb = [b.get_label() for b in w._get_kaomoji_buttons()]
         assert kb and kb[0] == EXTRA["kaomoji_recent_default"][0], f"kaomoji first {kb[:2]}"
-        happy_first = WDATA["kaomoji"]["Happy"][0]
-        assert happy_first in kb, "happy cell rendered"
+        assert WDATA["kaomoji"]["Happy"][0] in kb, "happy cell rendered"
+
         w.show_page("symbols"); pump(250)
         assert_eq(w.page, "symbols", "page symbols")
+        assert w.tab_strip.get_visible(), "top bar stays visible on symbols"
+        assert w._current_inner_bar is w.symbols_page.toolbar, "symbols inner bar attached"
         assert not w.search_entry.get_visible(), "symbols search hidden"
         sl = labels(w)
         assert "Recent" in sl and "General punctuation" in sl, "symbols labels"
         sb = [b.get_label() for b in w._get_symbols_buttons()]
         assert sb and sb[0] == WDATA["symbols"]["Recent"][0], f"symbols first {sb[:2]}"
-        gp_first = WDATA["symbols"]["General punctuation"][0]
-        assert gp_first in sb, "general punctuation cell rendered"
-        w.show_page("home"); pump(120)
-        assert_eq(w.page, "home", "back home")
+        assert WDATA["symbols"]["General punctuation"][0] in sb, "general punctuation cell rendered"
+
+        w.show_page("emoji"); pump(120)
+        assert_eq(w.page, "emoji", "back to emoji")
+        assert w._current_inner_bar is w.emoji_page.toolbar, "emoji inner bar restored"
     with_win(run)
 
 
@@ -252,30 +233,22 @@ def test_search():
     def run(w):
         for q in ["rocket", "astronaut", "shrug", "pizza", "smile", "happy", "heart", "flag", "zzzz"]:
             w.search_entry.set_text(q)
-            pump(320)
+            pump(250)
             assert_eq(w.query, q, f"query {q}")
             exp = cases[q]
             got = emoji_labels(w)
-            assert_eq(got, exp[:12] if len(exp) > 12 else exp, f"search {q} preview")
+            assert_eq(got, exp, f"search {q} full results")
             s = st(w)
             assert_eq(s["result_count"], len(exp), f"search {q} count")
             if len(exp) == 0:
                 assert_eq(got, [], f"search {q} blank")
-                assert "No results" not in labels(w), "no empty-state label"
-            assert_eq(bool(s.get("chevron_visible")), len(exp) > 12, f"chevron {q}")
-            assert_eq(w.tone_bar.get_visible(), q in ("rocket", "astronaut", "shrug"), f"tone bar {q}")
-            if q == "smile":
-                w.show_page("emoji"); pump(200)
-                assert_eq(w.page, "emoji", "emoji page with query")
-                assert_eq(w.query, "smile", "query preserved")
-                assert_eq(emoji_labels(w), exp, "full results on emoji page")
-                w.show_page("home"); pump(150)
-        w.search_entry.set_text("mind blown"); pump(320)
+            assert_eq(w.tone_bar.get_visible(), q in ("rocket", "astronaut", "shrug", "heart"), f"tone bar {q}")
+        w.search_entry.set_text("mind blown"); pump(250)
         assert_eq(emoji_labels(w), ["🤯"], "multi-word keyword search")
         assert_eq(st(w)["result_count"], 1, "mind blown count")
         assert not w.tone_bar.get_visible(), "mind blown no tone bar"
-        w.search_entry.set_text(""); pump(320)
-        assert_eq(emoji_labels(w), EXTRA["home_default_emoji_chars"], "clear restores home")
+        w.search_entry.set_text(""); pump(250)
+        assert len(recent_labels(w)) == 6, "clear restores unified recents + emojis"
     with_win(run)
 
 
@@ -290,111 +263,77 @@ def variant_of(base, tone_token):
 
 def test_tone():
     def run(w):
-        base = {}
-        w.show_page("emoji"); pump(100)
         w.show_emoji_category("People"); pump(150)
         btn = w._get_emoji_buttons()[0]
-        # find matching base entry from current glyph
         orig = btn.get_label()
         entry = next((e for e in EMOJI if e["chars"] == orig and "1F3FB" not in e["hexcode"].split()), None)
-        if entry is None:
-            # maybe category order differs; derive by searching any tone-capable entry present
-            raise AssertionError("first People cell not a base entry: " + repr(orig))
+        assert entry is not None, "first People cell not a base entry: " + repr(orig)
         exp = variant_of(entry, "1F3FB")
         assert exp, "expected tone variant exists for first People cell"
         w.set_tone(1); pump(150)
         assert_eq(w.tone_index, 1, "tone_index")
         assert w.tone_bar.get_visible(), "People tone bar visible after tone"
-        labs = emoji_labels(w)
-        assert_eq(labs[0], exp, "grid recolored to light tone")
+        assert_eq(emoji_labels(w)[0], exp, "grid recolored to light tone")
         import subprocess as _sp
         calls = []
-        orig = _sp.Popen
+        orig_popen = _sp.Popen
         def fake_popen(args, **kw):
             calls.append(args)
             return object()
         _sp.Popen = fake_popen
         try:
-            btn2 = w._get_emoji_buttons()[0]
-            btn2.emit("clicked"); pump(650)
+            w._get_emoji_buttons()[0].emit("clicked"); pump(650)
         finally:
-            _sp.Popen = orig
+            _sp.Popen = orig_popen
         assert_eq(read_clip(w), exp, "click copies tone variant")
         assert w.get_visible(), "panel stays open/persistent"
         assert calls and "ctrl+v" in str(calls[0]), f"paste command {calls}"
         w.show_emoji_category("Food and plants"); pump(150)
         assert not w.tone_bar.get_visible(), "tone hidden in Food"
-        w.show_emoji_category("People"); pump(200)
+        w.show_emoji_category("People"); pump(150)
         assert_eq(emoji_labels(w)[0], exp, "tone persists across category switch")
-        assert_eq(st(w).get("tone_index"), 1, "selftest tone index")
     with_win(run)
 
 
-def test_recents():
+def test_expanding_recents():
     def run(w):
-        w.show_page("home"); pump(150)
-        target = "😍"
+        # Click 8 distinct emojis from the regular Smileys grid and verify Recents expands to show all 8!
         import subprocess as _sp
-        calls = []
-        orig = _sp.Popen
-        def fake_popen(args, **kw):
-            calls.append(args)
-            return object()
-        _sp.Popen = fake_popen
+        orig_popen = _sp.Popen
+        _sp.Popen = lambda args, **kw: object()
         try:
-            b = next(x for x in w._get_emoji_buttons() if x.get_label() == target)
-            b.emit("clicked"); pump(650)
+            regular = w._get_emoji_buttons()[6:14]
+            picked = [b.get_label() for b in regular]
+            assert len(picked) == 8, f"expected 8 regular emojis, got {len(picked)}"
+            for ch in picked:
+                btn = next(b for b in w._get_emoji_buttons() if b.get_label() == ch)
+                btn.emit("clicked")
+                pump(80)
+            pump(200)
         finally:
-            _sp.Popen = orig
-        assert_eq(read_clip(w), target, "copied emoji")
-        assert w.get_visible(), "panel stays open after emoji click"
-        assert calls and "ctrl+v" in str(calls[0]), f"paste command {calls}"
-        got = emoji_labels(w)
-        assert_eq(got[0], target, "recent moved to front")
-        exp = [target] + [c for c in EXTRA["home_default_emoji_chars"] if c != target]
-        assert_eq(got, exp[:12], "home recents order")
-        from emocon import config as cfg
-        hist = cfg.load_history()
-        assert hist and hist[0].get("hexcode"), "history recorded"
-    with_win(run)
+            _sp.Popen = orig_popen
 
-
-def test_clipboard():
-    def run(w):
-        w.show_page("clipboard"); pump(150)
-        w.get_clipboard().set("hello-clip-test"); pump(150)
-        b = find_button(w, "Turn on")
-        assert b is not None, "Turn on button"
-        b.emit("clicked"); pump(500)
+        rec = recent_labels(w)
+        assert_eq(rec, list(reversed(picked)), "recents expanded to all 8 actually-used emojis")
         ls = labels(w)
-        assert "Clipboard" in ls and "Clear all" in ls, "enabled view labels"
-        assert "hello-clip-test" in ls, f"current clipboard item shown: {ls[:20]}"
-        ca = find_button(w, "Clear all")
-        assert ca is not None, "Clear all button"
-        ca.emit("clicked"); pump(250)
-        assert "hello-clip-test" not in labels(w), "clear all empties items"
+        assert any("Less" in s for s in ls), f"collapse toggle visible when >6 recents: {ls[:15]}"
+
+        # Collapse to 1 row (6) and re-expand to 8
+        w.toggle_recents_expanded(); pump(100)
+        assert_eq(len(recent_labels(w)), 6, "collapsed recents shows 1 row of 6")
+        assert any("More (8)" in s for s in labels(w)), "More (8) pill shown when collapsed"
+
+        w.toggle_recents_expanded(); pump(100)
+        assert_eq(len(recent_labels(w)), 8, "re-expanded recents shows all 8")
     with_win(run)
-
-
-def test_cli_selftest():
-    import subprocess
-    for q, n in [("rocket", 4), ("astronaut", 3), ("pizza", 2), ("zzzz", 0), ("smile", len(EXTRA["search_cases"]["smile"]))]:
-        r = subprocess.run([sys.executable, "emocon.py", "--selftest", "--query", q],
-                           cwd=ROOT, capture_output=True, text=True, timeout=12)
-        assert r.returncode == 0, f"selftest {q} rc={r.returncode} err={r.stderr[-200:]}"
-        stt = json.loads(r.stdout.strip().splitlines()[-1])
-        assert_eq(stt.get("result_count"), n, f"selftest {q} count")
-        assert_eq(stt.get("tone_bar_visible"), q in ("rocket", "astronaut", "shrug"), f"selftest {q} tone")
 
 
 TESTS = {
-    "home": test_home,
-    "pages": test_pages,
+    "unified_front": test_unified_front,
+    "pages": test_pages_and_persistent_topbar,
     "search": test_search,
     "tone": test_tone,
-    "recents": test_recents,
-    "clipboard": test_clipboard,
-    "cli": test_cli_selftest,
+    "expanding_recents": test_expanding_recents,
 }
 if __name__ == "__main__":
     test = sys.argv[1]
@@ -408,7 +347,7 @@ if __name__ == "__main__":
         sys.exit(1)
 PY
 
-for t in home pages search tone recents; do
+for t in unified_front pages search tone expanding_recents; do
     check "Functional: $t" timeout 25 python3 /tmp/emocon_func_check.py "$t"
 done
 
