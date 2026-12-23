@@ -67,6 +67,11 @@ def _get_lib():
         lib.XGetInputFocus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong),
                                        ctypes.POINTER(ctypes.c_int)]
         lib.XGetInputFocus.restype = ctypes.c_int
+        lib.XChangeProperty.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+            ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+        ]
+        lib.XChangeProperty.restype = ctypes.c_int
         lib.XGetWMHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         lib.XGetWMHints.restype = ctypes.POINTER(_XWMHints)
         lib.XSetWMHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_XWMHints)]
@@ -154,7 +159,12 @@ def get_active_window():
 
 
 def set_accept_input(xid, accept):
-    """Set WM_HINTS.input so clicking the X11 window does/doesn't steal keyboard focus."""
+    """Set ICCCM No-Input / Globally-Active state so clicking Emocon never steals focus.
+
+    GTK4 X11 adds WM_TAKE_FOCUS to WM_PROTOCOLS; if WM_TAKE_FOCUS remains present
+    while WM_HINTS.input=0, Mutter treats the window as Globally Active and still
+    focuses it on click. Removing WM_TAKE_FOCUS makes it truly No-Input.
+    """
     try:
         lib, disp = _get_lib()
         if not disp or not xid:
@@ -172,7 +182,46 @@ def set_accept_input(xid, accept):
             h.input = 1 if accept else 0
             h.initial_state = 1  # NormalState
             lib.XSetWMHints(disp, int(xid), ctypes.byref(h))
-        lib.XFlush(disp)
+
+        # Update WM_PROTOCOLS to strip/restore WM_TAKE_FOCUS.
+        proto_atom = _atom(lib, disp, "WM_PROTOCOLS")
+        take_focus = _atom(lib, disp, "WM_TAKE_FOCUS")
+        xa_atom = 4  # XA_ATOM
+        actual_type = ctypes.c_ulong(0)
+        actual_format = ctypes.c_int(0)
+        nitems = ctypes.c_ulong(0)
+        bytes_after = ctypes.c_ulong(0)
+        prop = ctypes.c_void_p()
+        rc = lib.XGetWindowProperty(
+            disp, int(xid), proto_atom, 0, 32, 0, xa_atom,
+            ctypes.byref(actual_type), ctypes.byref(actual_format),
+            ctypes.byref(nitems), ctypes.byref(bytes_after), ctypes.byref(prop),
+        )
+        atoms = []
+        if rc == 0 and prop.value and nitems.value > 0:
+            arr = ctypes.cast(prop, ctypes.POINTER(ctypes.c_ulong))
+            atoms = [int(arr[i]) for i in range(nitems.value)]
+        if prop.value:
+            lib.XFree(prop)
+        if not accept:
+            atoms = [a for a in atoms if a != take_focus]
+        elif take_focus not in atoms:
+            atoms.append(take_focus)
+        if atoms:
+            c_atoms = (ctypes.c_ulong * len(atoms))(*atoms)
+            lib.XChangeProperty(
+                disp, int(xid), proto_atom, xa_atom, 32, 0,
+                ctypes.byref(c_atoms), len(atoms),
+            )
+
+        if not accept:
+            # EWMH: _NET_WM_USER_TIME = 0 tells Mutter not to focus on map.
+            ut_atom = _atom(lib, disp, "_NET_WM_USER_TIME")
+            zero = ctypes.c_ulong(0)
+            lib.XChangeProperty(
+                disp, int(xid), ut_atom, 6, 32, 0, ctypes.byref(zero), 1  # XA_CARDINAL=6
+            )
+        lib.XSync(disp, 0)
         return True
     except Exception:
         return False

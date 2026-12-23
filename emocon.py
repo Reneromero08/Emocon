@@ -2,7 +2,7 @@
 """Emocon entry point."""
 import os
 if os.environ.get("DISPLAY"):
-    os.environ.setdefault("GDK_BACKEND", "x11")
+    os.environ["GDK_BACKEND"] = "x11"
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -82,12 +82,30 @@ def _on_activate(app, emoji_data, query_value, auto_paste):
         if active:
             win._last_target_xid = active
         app.picker_window = win
-    win.present()
-
-    if query_value:
+    else:
+        from emocon import x11util
+        active = x11util.get_active_window()
+        if active and active != win._xid:
+            win._last_target_xid = active
+    win._search_active = bool(query_value)
+    from emocon import x11util
+    if win._search_active:
+        if win._xid:
+            x11util.set_accept_input(win._xid, True)
+            x11util.set_window_states(win._xid, above=True, sticky=True)
+        win.present()
         win.search_entry.set_text(query_value)
         win._on_search_changed(win.search_entry)
-    win.focus_search()
+        win.focus_search()
+    else:
+        win.realize()
+        xid = win._get_x11_xid()
+        if xid:
+            win._xid = xid
+            x11util.set_accept_input(xid, False)
+        win.set_visible(True)
+        if win._xid:
+            x11util.set_window_states(win._xid, above=True, sticky=True)
 
     if auto_paste:
         win._auto_paste = True

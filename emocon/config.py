@@ -16,6 +16,7 @@ DEFAULT_CONFIG = {
     "tone_index": 0,
     "clipboard_history_enabled": False,
     "clipboard_items": [],
+    "clipboard_pinned": [],
     "emoji_recent": [],
     "kaomoji_recent": [],
     "symbols_recent": [],
@@ -47,7 +48,7 @@ def load_config():
             return base
         base.update(data)
         # Keep list settings as lists
-        for key in ("clipboard_items", "emoji_recent", "kaomoji_recent", "symbols_recent"):
+        for key in ("clipboard_items", "clipboard_pinned", "emoji_recent", "kaomoji_recent", "symbols_recent"):
             if not isinstance(base.get(key), list):
                 base[key] = []
         try:

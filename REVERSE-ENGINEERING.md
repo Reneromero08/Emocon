@@ -117,31 +117,54 @@ the VM has only Segoe UI so glyph widths differ by 1–4 px.
 - `emocon/config.py`: deterministic sorted config persistence for recents, tone,
   clipboard state, auto-paste; legacy `history.json` recording preserved.
 
-## 5. Linux deviation and remaining gaps
+## 5. Linux deviation, Wayland fixes, and remaining gaps
 
-- **Direct insertion vs clipboard**: Windows inserts via TSF without touching
-  clipboard. Emocon forces the X11/Xwayland GDK backend for always-on-top
-  (`_NET_WM_STATE_ABOVE`/`STICKY`) and sets `WM_HINTS.input=False` so clicking emojis
-  does not steal keyboard focus from native Wayland or X11 writing apps. Activation
-  copies the glyph to the clipboard and injects Ctrl+V via a persistent
-  `/dev/uinput` virtual keyboard (`emocon/uinput_kbd.py`, /dev/uinput is user-writable
-  on this host), delivering directly to the focused Wayland surface; `xdotool` is a
-  fallback if uinput is unavailable. Clicking the search field temporarily enables
-  panel input focus; selecting a result hides the panel briefly to restore focus to
-  the writing app, pastes, then re-shows the panel non-focusable and always-on-top.
-  Native Wayland apps (including OpenCode/ChatGPT Electron Wayland) receive text while
-  the panel stays visible and multiple clicks work in a row. Only Esc while the panel
-  has focus (or close X) hides it; there is no focus-loss auto-hide.
+- **Direct insertion vs clipboard (Wayland + Xwayland)**: Windows inserts via TSF
+  without touching the clipboard. Emocon runs on the X11/Xwayland GDK backend for
+  always-on-top (`_NET_WM_STATE_ABOVE`/`STICKY`) and non-focus-stealing
+  (`WM_HINTS.input=False`):
+  - On launch, the panel opens non-focus-stealing (`_search_active=False`,
+    `WM_HINTS.input=False`, `_NET_WM_USER_TIME=0`) so clicking emojis, kaomoji,
+    symbols, or clipboard items writes directly into the focused app **without ever
+    hiding or reopening the panel and without touching the clipboard**.
+  - Direct typing (`emocon/uinput_kbd.py`): `VirtualKeyboard.type_text(text)` sends
+    US-layout evdev keycodes for ASCII characters and IBus/GTK Unicode entry
+    (`Ctrl+Shift+U <hex> Space`) for non-ASCII codepoints (including multi-codepoint
+    ZWJ emojis, kaomoji, and symbols) over a 24-byte native `struct input_event`
+    `/dev/uinput` device (`range(1, 128)` keybits so `udev` tags
+    `ID_INPUT_KEYBOARD=1`, separate `EV_SYN`/`SYN_REPORT` frames per key transition,
+    and a 200 ms post-creation udev settle guard). Because it does not use the
+    clipboard, it works while the panel stays unfocused and leaves the user's
+    clipboard untouched (matching Windows 11 TSF semantics).
+  - Clicking the Search field temporarily enables focus (`_search_active=True`,
+    `WM_HINTS.input=True`) so you can type a query; selecting a search result briefly
+    returns focus to the writing app once, types the text directly, and re-shows
+    non-focusable. `xdotool` fallback is strictly disabled when `WAYLAND_DISPLAY` is
+    set so Xwayland XTest never triggers GNOME's Remote Desktop portal prompt.
+  - By comparison, Smile 2.12.2 on GNOME Wayland relies on its GNOME Shell extension
+    (`smile-extension@mijorus.it`) listening for D-Bus `CopiedEmoji` signals and
+    injecting Ctrl+V via Clutter's virtual keyboard while calling `window.make_above()`.
+    Emocon's `/dev/uinput` + `wl-copy` path works without installing a GNOME extension
+    (as long as `/dev/uinput` is user-writable, which it is on this host).
+- **Window dragging & close lifecycle**: The undecorated 360×400 title row is wrapped
+  in `Gtk.WindowHandle` so the panel can be dragged freely. First `Esc` clears non-empty
+  search text; second `Esc` (or clicking the `×` button) closes the panel cleanly.
+- **Clipboard history**: Cards support pinning (sorted to top, preserved across
+  `Clear all`, persisted in `clipboard_pinned`) and per-item deletion via the `...`
+  popover. Polling currently runs while Emocon is open; system-wide background capture
+  while closed would require a lightweight daemon.
 - **Window placement**: Windows anchors the panel near the focused text caret.
-  Cross-toolkit Linux Wayland caret placement is not available; Emocon uses normal
-  window placement.
-- Emoji category ordering follows Unicode dataset order; Windows has some custom
-  ordering within People/Food categories (first rows can differ in exact ordering
-  while all base entries and grouping are present). Search cases cover measured
-  queries, fallback ranking approximates Microsoft keyword search.
-- Kaomoji/Symbols extracted lists contain a few live duplicate strings (e.g. Happy
-  57 items, 56 unique) mirrored from the live panel.
-- Font metrics and hand-drawn icons differ slightly from Segoe UI / native icons.
+  Cross-toolkit Linux Wayland caret placement is not available without a compositor
+  extension; Emocon uses normal window placement (and is draggable).
+- **GIF tab**: Renders the Windows 11 offline state by default (verified in the
+  networkless `make check` sandbox); live GIF search/insertion can be wired to a
+  Tenor/Klipy API key when desired.
+- **Emoji ordering & search**: Category ordering follows Unicode dataset order;
+  measured Windows search cases cover common queries and CLDR keywords cover general
+  and multi-word queries.
+- **Kaomoji/Symbols duplicates**: Extracted lists mirror a few live duplicates from the
+  Windows panel (e.g. Happy 57 items, 56 unique).
+- **Fonts & icons**: Uses host font `Helvetica Neue UI Fix` and Cairo-drawn icons.
 
 ## 6. Verification
 

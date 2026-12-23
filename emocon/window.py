@@ -11,7 +11,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from emocon import config as emocon_config
 from emocon import x11util
@@ -353,6 +353,7 @@ class PickerWindow(Adw.ApplicationWindow):
         self.tone_index = max(0, min(5, int(cfg.get("tone_index", 0) or 0)))
         self.clipboard_history_enabled = bool(cfg.get("clipboard_history_enabled", False))
         self.clipboard_items = list(cfg.get("clipboard_items", []) or [])
+        self.clipboard_pinned = [t for t in (cfg.get("clipboard_pinned", []) or []) if t in self.clipboard_items]
         self._clipboard_poll_id = None
         self._last_clipboard_text = None
 
@@ -425,7 +426,14 @@ class PickerWindow(Adw.ApplicationWindow):
         else:
             self.remove_css_class("dark")
 
+    def _on_window_realize(self, *_args):
+        xid = self._get_x11_xid()
+        if xid:
+            self._xid = xid
+            x11util.set_accept_input(xid, self._search_active)
+
     def _on_window_map(self, *_args):
+        self._apply_x11_window()
         GLib.idle_add(self._apply_x11_window)
 
     def _get_x11_xid(self):
@@ -451,20 +459,24 @@ class PickerWindow(Adw.ApplicationWindow):
             pass
         return 0
 
+    def _ensure_vkbd(self):
+        if not self._vkbd_tried:
+            self._vkbd_tried = True
+            if not (os.environ.get("EMOCON_SELFTEST") or os.environ.get("EMOCON_DISABLE_UINPUT")):
+                try:
+                    from emocon.uinput_kbd import VirtualKeyboard
+                    self._vkbd = VirtualKeyboard()
+                except Exception:
+                    self._vkbd = None
+        return self._vkbd
+
     def _apply_x11_window(self):
+        self._ensure_vkbd()
         xid = self._get_x11_xid()
         if xid:
             self._xid = xid
             x11util.set_window_states(xid, above=True, sticky=True)
             x11util.set_accept_input(xid, self._search_active)
-            if not self._vkbd_tried:
-                self._vkbd_tried = True
-                if not (os.environ.get("EMOCON_SELFTEST") or os.environ.get("EMOCON_DISABLE_UINPUT")):
-                    try:
-                        from emocon.uinput_kbd import VirtualKeyboard
-                        self._vkbd = VirtualKeyboard()
-                    except Exception:
-                        self._vkbd = None
             if self._track_id is None:
                 self._track_id = GLib.timeout_add(100, self._track_active_window)
         return False
@@ -474,12 +486,13 @@ class PickerWindow(Adw.ApplicationWindow):
         if self._xid:
             x11util.set_accept_input(self._xid, True)
             x11util.set_window_states(self._xid, above=True, sticky=True)
-            try:
-                import subprocess
-                subprocess.Popen(["xdotool", "windowactivate", str(self._xid)],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except Exception:
-                pass
+            if not os.environ.get("WAYLAND_DISPLAY"):
+                try:
+                    import subprocess
+                    subprocess.Popen(["xdotool", "windowactivate", str(self._xid)],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception:
+                    pass
         self.present()
         GLib.timeout_add(80, self._focus_search_entry)
         return False
@@ -621,9 +634,11 @@ class PickerWindow(Adw.ApplicationWindow):
         self.set_content(root)
 
         title_row = self._build_title_row()
-        title_row.set_margin_top(10)
-        title_row.set_margin_bottom(18)
-        root.append(title_row)
+        title_handle = Gtk.WindowHandle()
+        title_handle.set_child(title_row)
+        title_handle.set_margin_top(10)
+        title_handle.set_margin_bottom(18)
+        root.append(title_handle)
 
         self.header_slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.append(self.header_slot)
@@ -730,6 +745,7 @@ class PickerWindow(Adw.ApplicationWindow):
         keys.connect("key-pressed", self._on_key_pressed)
         self.add_controller(keys)
 
+        self.connect("realize", self._on_window_realize)
         self.connect("map", self._on_window_map)
 
     def _build_title_row(self):
@@ -798,7 +814,7 @@ class PickerWindow(Adw.ApplicationWindow):
         close_btn.add_css_class("emocon-closebtn")
         close_btn.set_size_request(22, 22)
         close_btn.set_can_focus(False)
-        close_btn.connect("clicked", lambda *_: (self.hide(), None)[1])
+        close_btn.connect("clicked", lambda *_: self._close_panel())
         close_area = Gtk.DrawingArea()
         close_area.set_content_width(16)
         close_area.set_content_height(16)
@@ -1076,17 +1092,22 @@ class PickerWindow(Adw.ApplicationWindow):
             return
         self._activate_emoji(entry)
 
+    def _set_clipboard(self, text):
+        self.get_clipboard().set(text)
+
     def _activate_emoji(self, entry):
         chars = entry["chars"]
         hexcode = entry["hexcode"]
-        self.get_clipboard().set(chars)
+        vkbd = self._ensure_vkbd()
+        if vkbd is None:
+            self._set_clipboard(chars)
         emocon_config.record_usage(hexcode)
         self._record_emoji_recent(hexcode)
-        if self.clipboard_history_enabled:
+        if self.clipboard_history_enabled and vkbd is None:
             self._add_clipboard_item(chars, render=False)
         if self.page == "home" or (self.page == "emoji" and self.emoji_category == "Recent"):
             GLib.idle_add(self._idle_refresh_emoji)
-        self._deliver_to_focused_app()
+        self._deliver_to_focused_app(text=chars if vkbd is not None else None)
 
     def _idle_refresh_emoji(self):
         if self.page in ("home", "emoji"):
@@ -1104,65 +1125,104 @@ class PickerWindow(Adw.ApplicationWindow):
         # Kept for API compatibility; activation always delivers.
         pass
 
-    def _deliver_to_focused_app(self):
+    def _deliver_to_focused_app(self, text=None):
         if os.environ.get("EMOCON_SELFTEST"):
             return
         if self._restoring_focus:
             return
-        panel_active = bool(self._search_active)
-        try:
-            if self.is_active():
-                panel_active = True
-        except Exception:
-            pass
-        if self._xid:
-            try:
-                if x11util.get_active_window() == self._xid:
-                    panel_active = True
-            except Exception:
-                pass
-        if not panel_active:
-            GLib.timeout_add(40, self._paste_visible_tick)
+        if not self._search_active:
+            GLib.timeout_add(20, self._paste_visible_tick, text)
         else:
-            self._restore_and_paste()
+            self._restore_and_paste(text)
 
-    def _paste_visible_tick(self):
-        self._send_ctrl_v()
+    def _paste_visible_tick(self, text=None):
+        self._send_text_or_ctrl_v(text)
         return False
 
+    def _bridge_insert_text(self, text):
+        """Ask the GNOME Shell Emocon Bridge extension to insert text without focus stealing."""
+        if (
+            not text
+            or os.environ.get("EMOCON_SELFTEST")
+            or os.environ.get("EMOCON_DISABLE_UINPUT")
+            or not os.environ.get("WAYLAND_DISPLAY")
+        ):
+            return False
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            res = bus.call_sync(
+                "io.github.reneshizzle.Emocon.Bridge",
+                "/io/github/reneshizzle/Emocon/Bridge",
+                "io.github.reneshizzle.Emocon.Bridge",
+                "InsertTextV2",
+                GLib.Variant("(s)", (text,)),
+                GLib.VariantType("(b)"),
+                Gio.DBusCallFlags.NONE,
+                500,
+                None,
+            )
+            return bool(res and res.unpack()[0])
+        except Exception:
+            return False
+
+    def _send_text_or_ctrl_v(self, text=None):
+        if text and self._bridge_insert_text(text):
+            return True
+        vkbd = self._ensure_vkbd()
+        if text and vkbd is not None:
+            import threading
+            threading.Thread(target=vkbd.type_text, args=(text,), daemon=True).start()
+            return True
+        return self._send_ctrl_v()
+
     def _send_ctrl_v(self):
-        if self._vkbd is not None:
+        vkbd = self._ensure_vkbd()
+        if vkbd is not None:
             try:
-                if self._vkbd.send_ctrl_v():
+                if vkbd.send_ctrl_v():
                     return True
             except Exception:
                 pass
+        # Never call xdotool key under Wayland: Xwayland XTest triggers GNOME's
+        # Remote Desktop portal permission prompt.
+        if os.environ.get("WAYLAND_DISPLAY"):
+            return False
         self._request_paste(self._last_target_xid, self._xid)
         return False
 
-    def _restore_and_paste(self):
+    def _restore_and_paste(self, text=None):
         if self._restoring_focus:
             return
         self._restoring_focus = True
         self._search_active = False
         self.hide()
-        GLib.timeout_add(120, self._restore_paste_step)
+        GLib.timeout_add(120, self._restore_paste_step, text)
 
-    def _restore_paste_step(self):
-        self._send_ctrl_v()
+    def _restore_paste_step(self, text=None):
+        self._send_text_or_ctrl_v(text)
         GLib.timeout_add(150, self._restore_show_step)
         return False
 
     def _restore_show_step(self):
-        if self._xid:
-            x11util.set_accept_input(self._xid, False)
-            x11util.set_window_states(self._xid, above=True, sticky=True)
+        xid = self._get_x11_xid() or self._xid
+        if xid:
+            self._xid = xid
+            x11util.set_accept_input(xid, False)
+            x11util.set_window_states(xid, above=True, sticky=True)
         self.set_visible(True)
+        xid2 = self._get_x11_xid() or self._xid
+        if xid2:
+            self._xid = xid2
+            x11util.set_accept_input(xid2, False)
+            x11util.set_window_states(xid2, above=True, sticky=True)
         GLib.timeout_add(100, self._post_show_x11)
         self._restoring_focus = False
         return False
 
     def _post_show_x11(self):
+        xid = self._get_x11_xid()
+        if xid:
+            self._xid = xid
         if self._xid:
             x11util.set_accept_input(self._xid, False)
             x11util.set_window_states(self._xid, above=True, sticky=True)
@@ -1414,8 +1474,10 @@ class PickerWindow(Adw.ApplicationWindow):
         self._grid_focus_idx = 0
 
     def _on_text_cell(self, kind, text):
-        self.get_clipboard().set(text)
-        if self.clipboard_history_enabled:
+        vkbd = self._ensure_vkbd()
+        if vkbd is None:
+            self._set_clipboard(text)
+        if self.clipboard_history_enabled and vkbd is None:
             self._add_clipboard_item(text, render=False)
         if kind == "kaomoji":
             recent = [text] + [t for t in self.kaomoji_recent if t != text]
@@ -1429,7 +1491,7 @@ class PickerWindow(Adw.ApplicationWindow):
             emocon_config.update_config(symbols_recent=self.symbols_recent)
             self._symbols_dirty = True
             self._rebuild_recent_only("symbols")
-        self._deliver_to_focused_app()
+        self._deliver_to_focused_app(text=text if vkbd is not None else None)
 
     def _rebuild_recent_only(self, kind):
         grid = self._kaomoji_recent_grid if kind == "kaomoji" else self._symbols_recent_grid
@@ -1555,32 +1617,63 @@ class PickerWindow(Adw.ApplicationWindow):
         cards.set_margin_start(16)
         cards.set_margin_end(16)
         cards.set_margin_top(12)
-        for text in self.clipboard_items:
-            card = Gtk.Button()
-            card.add_css_class("emocon-clipcard")
-            card.set_can_focus(False)
-            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            box.set_margin_start(6)
-            box.set_margin_end(4)
-            box.set_margin_top(4)
-            box.set_margin_bottom(4)
+        ordered_items = [t for t in self.clipboard_items if t in self.clipboard_pinned] + [
+            t for t in self.clipboard_items if t not in self.clipboard_pinned
+        ]
+        for text in ordered_items:
+            is_pinned = text in self.clipboard_pinned
+            card_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            card_row.add_css_class("emocon-clipcard")
+            card_btn = Gtk.Button()
+            card_btn.add_css_class("emocon-clipbtn")
+            card_btn.set_hexpand(True)
+            card_btn.set_can_focus(False)
             lbl = Gtk.Label(label=text)
             lbl.set_hexpand(True)
             lbl.set_xalign(0)
             lbl.set_ellipsize(3)
             lbl.set_max_width_chars(24)
-            box.append(lbl)
-            menu = Gtk.Button()
+            lbl.set_margin_start(6)
+            card_btn.set_child(lbl)
+            card_btn.connect("clicked", lambda *_, t=text: self._on_clipboard_card_clicked(t))
+            card_row.append(card_btn)
+
+            menu = Gtk.MenuButton()
             menu.add_css_class("emocon-clipbtn")
             menu.set_child(_make_tool_icon("menu"))
             menu.set_can_focus(False)
-            box.append(menu)
-            pin = Gtk.Image.new_from_icon_name("view-pin-symbolic")
-            pin.set_pixel_size(14)
-            box.append(pin)
-            card.set_child(box)
-            card.connect("clicked", lambda *_, t=text: self._on_clipboard_card_clicked(t))
-            cards.append(card)
+            pop = Gtk.Popover()
+            pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            pop_box.set_margin_start(4)
+            pop_box.set_margin_end(4)
+            pop_box.set_margin_top(4)
+            pop_box.set_margin_bottom(4)
+            pin_action = Gtk.Button(label="Unpin" if is_pinned else "Pin")
+            pin_action.add_css_class("emocon-winbtn")
+            pin_action.add_css_class("emocon-winbtn-sm")
+            pin_action.connect("clicked", lambda *_, t=text, p=pop: (p.popdown(), self._toggle_clipboard_pin(t)))
+            pop_box.append(pin_action)
+            del_action = Gtk.Button(label="Delete")
+            del_action.add_css_class("emocon-winbtn")
+            del_action.add_css_class("emocon-winbtn-sm")
+            del_action.connect("clicked", lambda *_, t=text, p=pop: (p.popdown(), self._delete_clipboard_item(t)))
+            pop_box.append(del_action)
+            pop.set_child(pop_box)
+            menu.set_popover(pop)
+            card_row.append(menu)
+
+            pin_btn = Gtk.Button()
+            pin_btn.add_css_class("emocon-clipbtn")
+            if is_pinned:
+                pin_btn.add_css_class("pinned")
+            pin_btn.set_can_focus(False)
+            pin_btn.set_tooltip_text("Unpin" if is_pinned else "Pin")
+            pin_icon = Gtk.Image.new_from_icon_name("view-pin-symbolic")
+            pin_icon.set_pixel_size(14)
+            pin_btn.set_child(pin_icon)
+            pin_btn.connect("clicked", lambda *_, t=text: self._toggle_clipboard_pin(t))
+            card_row.append(pin_btn)
+            cards.append(card_row)
         self.clipboard_box.append(cards)
 
     def _on_clipboard_enable(self, _btn):
@@ -1627,15 +1720,36 @@ class PickerWindow(Adw.ApplicationWindow):
         if render and self.page == "clipboard":
             self._render_clipboard()
 
+    def _toggle_clipboard_pin(self, text):
+        if text in self.clipboard_pinned:
+            self.clipboard_pinned = [t for t in self.clipboard_pinned if t != text]
+        else:
+            self.clipboard_pinned = [text] + [t for t in self.clipboard_pinned if t != text]
+        emocon_config.update_config(clipboard_pinned=self.clipboard_pinned)
+        if self.page == "clipboard":
+            self._render_clipboard()
+
+    def _delete_clipboard_item(self, text):
+        self.clipboard_items = [t for t in self.clipboard_items if t != text]
+        self.clipboard_pinned = [t for t in self.clipboard_pinned if t != text]
+        emocon_config.update_config(
+            clipboard_items=self.clipboard_items,
+            clipboard_pinned=self.clipboard_pinned,
+        )
+        if self.page == "clipboard":
+            self._render_clipboard()
+
     def _on_clipboard_clear_all(self, _btn):
-        self.clipboard_items = []
-        emocon_config.update_config(clipboard_items=[])
+        kept = [t for t in self.clipboard_items if t in self.clipboard_pinned]
+        self.clipboard_items = kept
+        emocon_config.update_config(clipboard_items=self.clipboard_items)
         if self.page == "clipboard":
             self._render_clipboard()
 
     def _on_clipboard_card_clicked(self, text):
-        self.get_clipboard().set(text)
-        self._deliver_to_focused_app()
+        vkbd = self._ensure_vkbd()
+        self._set_clipboard(text)
+        self._deliver_to_focused_app(text=text if vkbd is not None else None)
 
     # ------------------------------------------------------- page switching
 
@@ -1798,12 +1912,18 @@ class PickerWindow(Adw.ApplicationWindow):
         target.emit("clicked")
         return True
 
+    def _close_panel(self):
+        self.hide()
+        app = self.get_application()
+        if app is not None:
+            GLib.timeout_add(40, lambda: (app.quit(), False)[1])
+
     def _on_key_pressed(self, _controller, keyval, _keycode, state):
         if keyval == Gdk.KEY_Escape:
-            self.hide()
-            app = self.get_application()
-            if app is not None:
-                GLib.timeout_add(40, lambda: (app.quit(), False)[1])
+            if self.search_entry.get_visible() and self.search_entry.get_text():
+                self.search_entry.set_text("")
+                return True
+            self._close_panel()
             return True
         if keyval in (Gdk.KEY_q, Gdk.KEY_Q) and state & Gdk.ModifierType.CONTROL_MASK:
             app = self.get_application()
@@ -1818,7 +1938,7 @@ class PickerWindow(Adw.ApplicationWindow):
                     self._navigate_grid(keyval)
                     return True
             if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
-                if self.page in ("home", "emoji") and self.query.strip():
+                if self.page in ("home", "emoji"):
                     return self._activate_focused()
                 return False
         if keyval in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
@@ -1838,7 +1958,7 @@ class PickerWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------- compatibility
 
     def copy_and_hide(self, hexcode, chars):
-        self.get_clipboard().set(chars)
+        self._set_clipboard(chars)
         emocon_config.record_usage(hexcode)
         self._deliver_to_focused_app()
 
