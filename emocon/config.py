@@ -17,6 +17,7 @@ DEFAULT_CONFIG = {
     "recents_expanded": True,
     "window_x": None,
     "window_y": None,
+    "recent_items": [],
     "emoji_recent": [],
     "kaomoji_recent": [],
     "symbols_recent": [],
@@ -49,7 +50,7 @@ def load_config():
             return base
         base.update(data)
         # Keep list settings as lists
-        for key in ("emoji_recent", "kaomoji_recent", "symbols_recent"):
+        for key in ("recent_items", "emoji_recent", "kaomoji_recent", "symbols_recent"):
             if not isinstance(base.get(key), list):
                 base[key] = []
         base["recents_expanded"] = bool(base.get("recents_expanded", True))

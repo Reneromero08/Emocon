@@ -67,6 +67,7 @@ class PickerWindow(Adw.ApplicationWindow):
             else None
         )
         self._pos_applied = False
+        self._initial_placed_pos = None
         self._last_observed_pos = None
         self._pos_stable_ticks = 0
 
@@ -180,10 +181,13 @@ class PickerWindow(Adw.ApplicationWindow):
     def _compute_initial_position(self):
         if self._saved_pos is not None:
             return self._clamp_position(self._saved_pos[0], self._saved_pos[1])
-        ptr = x11util.get_pointer_position()
-        if ptr is not None:
-            px, py = ptr
-            return self._clamp_position(px - self._panel_w // 2, py + 18)
+        scr = x11util.get_screen_size()
+        if scr is not None:
+            sw, sh = scr
+            return self._clamp_position(
+                (sw - self._panel_w) // 2,
+                int((sh - self._panel_h) * 0.38),
+            )
         return None
 
     def _apply_initial_position(self):
@@ -192,17 +196,29 @@ class PickerWindow(Adw.ApplicationWindow):
         pos = self._compute_initial_position()
         if pos is not None:
             x11util.move_window(self._xid, pos[0], pos[1])
+            self._initial_placed_pos = pos
             self._last_observed_pos = pos
         return False
+
+    def _has_user_dragged(self, pos):
+        if pos is None:
+            return False
+        if self._initial_placed_pos is None:
+            return True
+        return (
+            abs(pos[0] - self._initial_placed_pos[0]) > 8
+            or abs(pos[1] - self._initial_placed_pos[1]) > 8
+        )
 
     def _save_window_position(self, pos=None):
         if pos is None and self._xid:
             pos = x11util.get_window_position(self._xid)
-        if pos is None:
+        if pos is None or not self._has_user_dragged(pos):
             return
         clamped = self._clamp_position(pos[0], pos[1])
         if clamped != self._saved_pos:
             self._saved_pos = clamped
+            self._initial_placed_pos = clamped
             emocon_config.update_config(window_x=clamped[0], window_y=clamped[1])
 
     def _apply_x11_window(self):
@@ -238,12 +254,9 @@ class PickerWindow(Adw.ApplicationWindow):
             x11util.set_window_states(xid, above=True, sticky=True)
             x11util.activate_window(xid, timestamp=timestamp)
         try:
-            if timestamp and hasattr(self, "present_with_time"):
-                self.present_with_time(timestamp)
-            else:
-                self.present()
-        except Exception:
             self.present()
+        except Exception:
+            pass
         self._focus_search_entry()
         GLib.timeout_add(40, self._focus_search_entry)
         GLib.timeout_add(110, self._finish_search_activating)
@@ -363,6 +376,7 @@ class PickerWindow(Adw.ApplicationWindow):
         self.emoji_page = EmojiPage(
             catalog=self.catalog,
             on_activate_emoji=self._activate_emoji,
+            on_activate_text=self._activate_text_item,
         )
         self.kaomoji_page = KaomojiPage(
             panels=self.panels,
@@ -440,7 +454,13 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def _refresh_page_chrome(self):
         self._update_tab_indicators()
-        self.search_entry.set_visible(self.page == "emoji")
+        placeholders = {
+            "emoji": "Search emojis",
+            "kaomoji": "Search kaomoji",
+            "symbols": "Search symbols",
+        }
+        self.search_entry.set_placeholder_text(placeholders.get(self.page, "Search"))
+        self.search_entry.set_visible(True)
 
         desired_bar = self._pages[self.page].toolbar
         if desired_bar is not self._current_inner_bar:
@@ -457,11 +477,24 @@ class PickerWindow(Adw.ApplicationWindow):
 
         self.content_stack.set_visible_child_name(self.page)
 
+    def _release_search_focus(self):
+        if self._search_active:
+            self._search_active = False
+            self._search_activating = False
+            if self._xid:
+                x11util.set_accept_input(self._xid, False)
+
     def show_page(self, name):
         if name == "home":
             name = "emoji"
         if name not in PAGE_ORDER:
             return
+        if name != self.page:
+            if self.search_entry.get_text():
+                self.search_entry.set_text("")
+                self.query = ""
+                self._pages[self.page].set_query("")
+            self._release_search_focus()
         self.page = name
         self.current_tab = PAGE_TAB_INDEX[name]
         self._refresh_page_chrome()
@@ -507,12 +540,13 @@ class PickerWindow(Adw.ApplicationWindow):
     def _apply_search(self):
         self._debounce_id = None
         self.query = self.search_entry.get_text()
-        self.emoji_page.set_query(self.query)
+        self._pages[self.page].set_query(self.query)
         return False
 
-    def _on_search_icon_press(self, _entry, icon_pos, _event):
+    def _on_search_icon_press(self, _entry, icon_pos, *_extra):
         if icon_pos == Gtk.EntryIconPosition.SECONDARY:
             self.search_entry.set_text("")
+            self._release_search_focus()
 
     def focus_search(self):
         self._activate_search_focus()
@@ -532,10 +566,12 @@ class PickerWindow(Adw.ApplicationWindow):
         self.emoji_page.record_recent(hexcode)
         self._deliver_to_focused_app(text=chars if vkbd is not None else None)
 
-    def _activate_text_item(self, _kind, text):
+    def _activate_text_item(self, kind, text):
         vkbd = self._ensure_vkbd()
         if vkbd is None:
             self._set_clipboard(text)
+        item_kind = "kaomoji" if kind == "kaomoji" else "symbol"
+        self.emoji_page.record_recent_item(item_kind, text)
         self._deliver_to_focused_app(text=text if vkbd is not None else None)
 
     def _deliver_to_focused_app(self, text=None):
@@ -543,10 +579,12 @@ class PickerWindow(Adw.ApplicationWindow):
             return
         if self._restoring_focus:
             return
-        if not self._search_active:
-            GLib.timeout_add(20, self._paste_visible_tick, text)
-        else:
+        if self._search_active and self.is_active():
             self._restore_and_paste(text)
+        else:
+            if self._search_active:
+                self._release_search_focus()
+            GLib.timeout_add(20, self._paste_visible_tick, text)
 
     def _paste_visible_tick(self, text=None):
         self._send_text_or_ctrl_v(text)
@@ -681,10 +719,10 @@ class PickerWindow(Adw.ApplicationWindow):
         if self.search_entry.get_visible() and self._search_has_focus():
             if keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
                 return False
-            if keyval in (Gdk.KEY_Up, Gdk.KEY_Down) and self.page == "emoji":
+            if keyval in (Gdk.KEY_Up, Gdk.KEY_Down):
                 self._navigate_grid(keyval)
                 return True
-            if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and self.page == "emoji":
+            if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
                 return self._activate_focused()
         if keyval in (Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
             self._navigate_grid(keyval)

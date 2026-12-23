@@ -1,7 +1,8 @@
-"""Pre-indexed ranked emoji matching over names, tags and CLDR-derived keywords."""
+"""Pre-indexed ranked search for emojis, kaomoji, and Unicode symbols."""
 import json
 import os
 import re
+import unicodedata
 from typing import Dict, List, Optional, Tuple
 
 SKIN_TONE_TOKENS = {"1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"}
@@ -147,3 +148,147 @@ def search_emojis(query: str, emojis: List[dict], search_cases=None) -> List[dic
         if resolved:
             return resolved
     return idx.rank(q, "")
+
+
+_SYMBOL_INDEX_CACHE: Dict[int, List[Tuple[str, str, Tuple[str, ...]]]] = {}
+_KAOMOJI_INDEX_CACHE: Dict[int, List[Tuple[str, str, Tuple[str, ...]]]] = {}
+
+_KAOMOJI_CATEGORY_KEYWORDS = {
+    "Classic Ascii Emoticons": ("ascii", "classic", "retro", "wink", "grin", "tongue", "emoticon"),
+    "Happy": ("happy", "joy", "cheer", "excited", "laugh", "glad", "yay", "celebrate", "love"),
+    "Greeting": ("greeting", "hello", "hi", "hey", "wave", "welcome", "bye", "morning", "hug"),
+    "Acting cute": ("cute", "kawaii", "blush", "shy", "uwu", "cat", "bear", "heart", "sweet", "kiss"),
+    "Sad": ("sad", "cry", "tears", "sorry", "upset", "depressed", "lonely", "sigh", "sob"),
+    "Angry": ("angry", "mad", "rage", "fury", "annoyed", "grumpy", "flip", "table", "fight"),
+    "Surprise/Speechless": ("surprise", "shock", "speechless", "shrug", "wow", "confused", "what", "omg", "lenny"),
+}
+
+
+def _symbol_name(text: str) -> str:
+    parts = []
+    for ch in text:
+        name = unicodedata.name(ch, "")
+        if name:
+            parts.append(name.lower())
+    return " ".join(parts)
+
+
+def _get_symbol_index(panels: dict) -> List[Tuple[str, str, Tuple[str, ...]]]:
+    key = id(panels)
+    cached = _SYMBOL_INDEX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    order = panels.get("symbols_category_order", [])
+    data = panels.get("symbols", {})
+    seen = set()
+    records = []
+    for cat in order:
+        if cat == "Recent":
+            continue
+        cat_l = cat.lower()
+        for sym in data.get(cat, []):
+            if sym in seen:
+                continue
+            seen.add(sym)
+            uname = _symbol_name(sym)
+            joined = f"{uname} {cat_l}".strip()
+            words = tuple(w for w in _SPLIT_RE.split(joined) if w)
+            records.append((sym, joined, words))
+    if len(_SYMBOL_INDEX_CACHE) > 4:
+        _SYMBOL_INDEX_CACHE.clear()
+    _SYMBOL_INDEX_CACHE[key] = records
+    return records
+
+
+def search_symbols(query: str, panels: dict) -> List[str]:
+    """Search symbols by Unicode name, category, or literal glyph."""
+    q = query.strip().lower()
+    if not q:
+        return []
+    tokens = [t for t in q.split() if t]
+    scored = []
+    for idx, (sym, joined, words) in enumerate(_get_symbol_index(panels)):
+        if q == sym.lower():
+            rank = 0
+        elif all(any(w == tok for w in words) for tok in tokens):
+            rank = 1
+        elif all(any(w.startswith(tok) for w in words) for tok in tokens):
+            rank = 2
+        elif all(tok in joined for tok in tokens) or q in sym.lower():
+            rank = 3
+        else:
+            continue
+        scored.append((rank, idx, sym))
+    scored.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in scored]
+
+
+def _kaomoji_extra_tags(text: str) -> str:
+    tags = []
+    if "┻" in text or "┳" in text or "︵" in text:
+        tags.append("table flip")
+    if "ツ" in text or "¯" in text:
+        tags.append("shrug")
+    if " ͡°" in text or "ʖ" in text:
+        tags.append("lenny")
+    if "♥" in text or "♡" in text or "❤" in text:
+        tags.append("heart love")
+    if "☆" in text or "★" in text or "✧" in text:
+        tags.append("star sparkle")
+    if "ω" in text:
+        tags.append("cat uwu")
+    if "T" in text or "ಥ" in text or "╥" in text or "；" in text:
+        tags.append("cry tears")
+    return " ".join(tags)
+
+
+def _get_kaomoji_index(panels: dict) -> List[Tuple[str, str, Tuple[str, ...]]]:
+    key = id(panels)
+    cached = _KAOMOJI_INDEX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    order = panels.get("kaomoji_category_order", [])
+    data = panels.get("kaomoji", {})
+    seen = set()
+    records = []
+    for cat in order:
+        if cat == "Recent":
+            continue
+        cat_l = cat.lower()
+        cat_kws = " ".join(_KAOMOJI_CATEGORY_KEYWORDS.get(cat, ()))
+        for item in data.get(cat, []):
+            if item in seen:
+                continue
+            seen.add(item)
+            extra = _kaomoji_extra_tags(item)
+            joined = f"{cat_l} {cat_kws} {extra}".strip()
+            words = tuple(w for w in _SPLIT_RE.split(joined) if w)
+            records.append((item, joined, words))
+    if len(_KAOMOJI_INDEX_CACHE) > 4:
+        _KAOMOJI_INDEX_CACHE.clear()
+    _KAOMOJI_INDEX_CACHE[key] = records
+    return records
+
+
+def search_kaomoji(query: str, panels: dict) -> List[str]:
+    """Search kaomoji by category, mood keywords, or literal substring."""
+    q = query.strip().lower()
+    if not q:
+        return []
+    tokens = [t for t in q.split() if t]
+    scored = []
+    for idx, (item, joined, words) in enumerate(_get_kaomoji_index(panels)):
+        item_l = item.lower()
+        if q in item_l:
+            rank = 0
+        elif all(any(w == tok for w in words) for tok in tokens):
+            rank = 1
+        elif all(any(w.startswith(tok) for w in words) for tok in tokens):
+            rank = 2
+        elif all(tok in joined for tok in tokens):
+            rank = 3
+        else:
+            continue
+        scored.append((rank, idx, item))
+    scored.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in scored]

@@ -1,4 +1,4 @@
-"""Unified Emoji page: expandable Recently Used row(s) above regular emojis + category inner bar."""
+"""Unified Emoji page: expandable mixed Recently Used (emojis, kaomoji, symbols) above regular emojis."""
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -24,22 +24,48 @@ DEFAULT_STARTER_COUNT = 6
 class EmojiPage:
     """Self-contained Emoji tab: inner category bar + unified Recents & Emoji grid + search."""
 
-    def __init__(self, catalog, on_activate_emoji, on_tone_changed=None):
+    def __init__(self, catalog, on_activate_emoji, on_activate_text=None, on_tone_changed=None):
         self.catalog = catalog
         self._on_activate_emoji = on_activate_emoji
+        self._on_activate_text = on_activate_text
         self._on_tone_changed = on_tone_changed
 
         cfg = emocon_config.load_config()
         self.tone_index = max(0, min(5, int(cfg.get("tone_index", 0) or 0)))
         self.recents_expanded = bool(cfg.get("recents_expanded", True))
 
-        saved_recent = [h for h in cfg.get("emoji_recent", []) if h in self.catalog.by_hex]
-        self._has_user_recents = bool(saved_recent)
-        self.emoji_recent = (
-            saved_recent
-            if saved_recent
-            else list(self.catalog.emoji_recent_default[:DEFAULT_STARTER_COUNT])
-        )
+        # Load unified recent_items (emoji + kaomoji + symbol), migrating from emoji_recent if present
+        raw_recent_items = cfg.get("recent_items", [])
+        valid_items = []
+        for it in raw_recent_items:
+            if not isinstance(it, dict):
+                continue
+            kind = it.get("kind")
+            val = it.get("value")
+            if not isinstance(val, str) or not val:
+                continue
+            if kind == "emoji" and val in self.catalog.by_hex:
+                valid_items.append({"kind": "emoji", "value": val})
+            elif kind in ("kaomoji", "symbol"):
+                valid_items.append({"kind": kind, "value": val})
+
+        if valid_items:
+            self._has_user_recents = True
+            self.recent_items = valid_items[: emocon_config.MAX_RECENTS]
+        else:
+            saved_emoji = [h for h in cfg.get("emoji_recent", []) if h in self.catalog.by_hex]
+            if saved_emoji:
+                self._has_user_recents = True
+                self.recent_items = [
+                    {"kind": "emoji", "value": h}
+                    for h in saved_emoji[: emocon_config.MAX_RECENTS]
+                ]
+            else:
+                self._has_user_recents = False
+                self.recent_items = [
+                    {"kind": "emoji", "value": h}
+                    for h in self.catalog.emoji_recent_default[:DEFAULT_STARTER_COUNT]
+                ]
 
         self.categories = list(self.catalog.emoji_category_order)
         self.default_category = (
@@ -50,8 +76,6 @@ class EmojiPage:
         self.filtered = []
         self._buttons = []
         self._recent_buttons = []
-        self._recent_grid = None
-        self._recent_section = None
         self._cat_cache = {}
         self._cat_indicators = {}
         self.tone_bar = make_tone_bar(self.tone_index, self.set_tone, show=False)
@@ -59,6 +83,10 @@ class EmojiPage:
         self.toolbar = self._build_toolbar()
         self.widget, self.scroll, self.content_box = self._build_scroll_area()
         self.render()
+
+    @property
+    def emoji_recent(self):
+        return [it["value"] for it in self.recent_items if it["kind"] == "emoji"]
 
     # --------------------------------------------------------------- widgets
 
@@ -117,12 +145,12 @@ class EmojiPage:
             else:
                 ind.add_css_class("inactive")
 
-    def _make_emoji_button(self, entry, base_entry=None, selected=False):
+    def _make_emoji_button(self, entry, base_entry=None, selected=False, width=54, height=52):
         btn = make_cell_button(
             entry["chars"],
             "emocon-cell",
-            54,
-            52,
+            width,
+            height,
             lambda: self._on_button_clicked(btn),
         )
         btn.set_tooltip_text(entry.get("name", ""))
@@ -154,20 +182,53 @@ class EmojiPage:
         parent.append(grid)
         return grid
 
-    # ------------------------------------------------------------ recents
+    # ------------------------------------------------------------ unified recents
 
-    def _visible_recent_entries(self):
-        resolved = [self.catalog.by_hex[h] for h in self.emoji_recent if h in self.catalog.by_hex]
+    def _visible_recent_items(self):
+        total = len(self.recent_items)
         if not self._has_user_recents:
-            return resolved[:DEFAULT_STARTER_COUNT], len(resolved)
-        total = len(resolved)
+            return self.recent_items[:DEFAULT_STARTER_COUNT], total
         if self.recents_expanded:
-            return resolved[: emocon_config.MAX_RECENTS], total
-        return resolved[:COLLAPSED_RECENT_COUNT], total
+            return self.recent_items[: emocon_config.MAX_RECENTS], total
+        return self.recent_items[:COLLAPSED_RECENT_COUNT], total
+
+    def _make_recent_item_button(self, item, selected=False):
+        kind = item["kind"]
+        val = item["value"]
+        if kind == "emoji":
+            entry = self.catalog.by_hex.get(val)
+            if entry is None:
+                return None
+            return self._make_emoji_button(entry, base_entry=entry, selected=selected, width=50, height=46)
+        if kind == "symbol":
+            btn = make_cell_button(
+                val,
+                "emocon-symcell",
+                46,
+                46,
+                lambda t=val: self._on_activate_text("symbols", t) if self._on_activate_text else None,
+            )
+            if selected:
+                btn.add_css_class("cell-selected")
+            return btn
+        # kaomoji: auto-width pill so full emoticon is readable
+        btn = Gtk.Button(label=val)
+        btn.add_css_class("emocon-kaocell")
+        btn.add_css_class("emocon-recent-kao")
+        btn.set_size_request(-1, 36)
+        btn.set_valign(Gtk.Align.CENTER)
+        btn.set_can_focus(False)
+        btn.connect(
+            "clicked",
+            lambda _b, t=val: self._on_activate_text("kaomoji", t) if self._on_activate_text else None,
+        )
+        if selected:
+            btn.add_css_class("cell-selected")
+        return btn
 
     def _build_recent_section(self):
-        entries, total = self._visible_recent_entries()
-        if not entries:
+        items, total = self._visible_recent_items()
+        if not items:
             return None, []
 
         sec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -184,9 +245,39 @@ class EmojiPage:
         sec.append(header)
 
         recent_btns = []
-        self._recent_grid = self._build_emoji_grid(
-            entries, sec, apply_tone=False, selected=True, target_list=recent_btns
-        )
+        has_mixed = any(it["kind"] != "emoji" for it in items)
+        if not has_mixed:
+            entries = [
+                self.catalog.by_hex[it["value"]]
+                for it in items
+                if it["value"] in self.catalog.by_hex
+            ]
+            self._build_emoji_grid(
+                entries, sec, apply_tone=False, selected=True, target_list=recent_btns
+            )
+        else:
+            flow = Gtk.FlowBox()
+            flow.add_css_class("emocon-recent-flow")
+            flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            flow.set_homogeneous(False)
+            flow.set_column_spacing(4)
+            flow.set_row_spacing(4)
+            flow.set_min_children_per_line(1)
+            flow.set_max_children_per_line(6)
+            flow.set_margin_start(14)
+            flow.set_margin_end(14)
+            flow.set_margin_top(6)
+            for i, item in enumerate(items):
+                btn = self._make_recent_item_button(item, selected=(i == 0))
+                if btn is None:
+                    continue
+                child = Gtk.FlowBoxChild()
+                child.set_can_focus(False)
+                child.set_child(btn)
+                flow.append(child)
+                recent_btns.append(btn)
+            sec.append(flow)
+
         divider = Gtk.Box()
         divider.add_css_class("emocon-section-divider")
         divider.set_margin_start(16)
@@ -201,36 +292,34 @@ class EmojiPage:
         if not self.query.strip() and self.active_category == self.default_category:
             self.render()
 
-    def record_recent(self, hexcode):
-        if hexcode not in self.catalog.by_hex:
+    def record_recent_item(self, kind, value):
+        if kind == "emoji" and value not in self.catalog.by_hex:
             return
+        if not value:
+            return
+        new_item = {"kind": kind, "value": value}
         if not self._has_user_recents:
-            # First real emoji used: transition from starter defaults to actually-used list
             self._has_user_recents = True
-            self.emoji_recent = [hexcode]
+            self.recent_items = [new_item]
         else:
-            recent = [hexcode] + [h for h in self.emoji_recent if h != hexcode]
-            self.emoji_recent = recent[: emocon_config.MAX_RECENTS]
-        emocon_config.update_config(emoji_recent=self.emoji_recent)
+            self.recent_items = [new_item] + [
+                it
+                for it in self.recent_items
+                if not (it["kind"] == kind and it["value"] == value)
+            ]
+            self.recent_items = self.recent_items[: emocon_config.MAX_RECENTS]
+        emocon_config.update_config(
+            recent_items=self.recent_items,
+            emoji_recent=self.emoji_recent,
+        )
         if not self.query.strip() and self.active_category == self.default_category:
             GLib.idle_add(self._idle_refresh_recents)
 
+    def record_recent(self, hexcode):
+        self.record_recent_item("emoji", hexcode)
+
     def _idle_refresh_recents(self):
         if self.query.strip() or self.active_category != self.default_category:
-            return False
-        entries, total = self._visible_recent_entries()
-        # Fast path: same count and no header toggle change -> update in place
-        had_toggle = self._has_user_recents and total > COLLAPSED_RECENT_COUNT
-        if (
-            len(entries) == len(self._recent_buttons)
-            and self._recent_grid is not None
-            and (not had_toggle or self.recents_expanded)
-        ):
-            for btn, entry in zip(self._recent_buttons, entries):
-                btn.set_label(entry["chars"])
-                btn.set_tooltip_text(entry.get("name", ""))
-                btn._emoji_data = entry
-                btn._base_emoji = entry
             return False
         self.render()
         return False
@@ -292,7 +381,6 @@ class EmojiPage:
         clear_box(self.content_box)
         self._buttons = []
         self._recent_buttons = []
-        self._recent_grid = None
         self.filtered = []
 
         if self.query.strip():

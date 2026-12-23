@@ -204,7 +204,8 @@ def test_pages_and_persistent_topbar():
         assert_eq(w.page, "kaomoji", "page kaomoji")
         assert w.tab_strip.get_visible(), "top bar stays visible on kaomoji"
         assert w._current_inner_bar is w.kaomoji_page.toolbar, "kaomoji inner bar attached"
-        assert not w.search_entry.get_visible(), "kaomoji search hidden"
+        assert w.search_entry.get_visible(), "kaomoji search visible"
+        assert_eq(w.search_entry.get_placeholder_text(), "Search kaomoji", "kaomoji search placeholder")
         kl = labels(w)
         assert "Recent" in kl and "Classic Ascii Emoticons" in kl and "Happy" in kl, "kaomoji labels"
         kb = [b.get_label() for b in w._get_kaomoji_buttons()]
@@ -215,7 +216,8 @@ def test_pages_and_persistent_topbar():
         assert_eq(w.page, "symbols", "page symbols")
         assert w.tab_strip.get_visible(), "top bar stays visible on symbols"
         assert w._current_inner_bar is w.symbols_page.toolbar, "symbols inner bar attached"
-        assert not w.search_entry.get_visible(), "symbols search hidden"
+        assert w.search_entry.get_visible(), "symbols search visible"
+        assert_eq(w.search_entry.get_placeholder_text(), "Search symbols", "symbols search placeholder")
         sl = labels(w)
         assert "Recent" in sl and "General punctuation" in sl, "symbols labels"
         sb = [b.get_label() for b in w._get_symbols_buttons()]
@@ -249,6 +251,27 @@ def test_search():
         assert not w.tone_bar.get_visible(), "mind blown no tone bar"
         w.search_entry.set_text(""); pump(250)
         assert len(recent_labels(w)) == 6, "clear restores unified recents + emojis"
+
+        # Kaomoji live search
+        w.show_page("kaomoji"); pump(150)
+        w.search_entry.set_text("happy"); pump(200)
+        kres = [b.get_label() for b in w._get_kaomoji_buttons()]
+        assert len(kres) > 5, f"kaomoji happy search returned {len(kres)}"
+        w.search_entry.set_text("shrug"); pump(200)
+        assert any("ツ" in x or "¯" in x for x in [b.get_label() for b in w._get_kaomoji_buttons()]), "shrug kaomoji found"
+        # Verify clear icon handler works with GTK4 2-arg signature
+        w._on_search_icon_press(w.search_entry, Gtk.EntryIconPosition.SECONDARY)
+        pump(150)
+        assert_eq(w.search_entry.get_text(), "", "clear icon clears search")
+
+        # Symbols live search (Unicode names)
+        w.show_page("symbols"); pump(150)
+        w.search_entry.set_text("euro"); pump(200)
+        sres = [b.get_label() for b in w._get_symbols_buttons()]
+        assert "€" in sres, f"euro symbol not found in {sres[:10]}"
+        w.search_entry.set_text("arrow"); pump(200)
+        sres2 = [b.get_label() for b in w._get_symbols_buttons()]
+        assert "→" in sres2 and "←" in sres2, f"arrows not found in {sres2[:10]}"
     with_win(run)
 
 
@@ -331,6 +354,23 @@ def test_expanding_recents():
 
         w.toggle_recents_expanded(); pump(100)
         assert_eq(len(recent_labels(w)), 8, "re-expanded recents shows all 8")
+
+        # Click a kaomoji and a symbol -> both appear in unified Recently used on front page!
+        _sp.Popen = lambda args, **kw: object()
+        try:
+            w.show_page("kaomoji"); pump(150)
+            kao = w._get_kaomoji_buttons()[0].get_label()
+            w._get_kaomoji_buttons()[0].emit("clicked"); pump(150)
+            w.show_page("symbols"); pump(150)
+            sym = w._get_symbols_buttons()[0].get_label()
+            w._get_symbols_buttons()[0].emit("clicked"); pump(150)
+        finally:
+            _sp.Popen = orig_popen
+
+        w.show_page("emoji"); pump(150)
+        rec_mixed = recent_labels(w)
+        assert rec_mixed[0] == sym, f"recent symbol at front: {rec_mixed[:4]}"
+        assert rec_mixed[1] == kao, f"recent kaomoji second: {rec_mixed[:4]}"
     with_win(run)
 
 

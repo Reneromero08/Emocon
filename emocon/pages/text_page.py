@@ -5,6 +5,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 from emocon import config as emocon_config
+from emocon.search import search_kaomoji, search_symbols
 from emocon.widgets import (
     clear_box,
     make_cell_button,
@@ -56,6 +57,8 @@ class TextGridPage:
         self.recent = saved if saved else default_recent
 
         self.active_chip = "Recent"
+        self.query = ""
+        self.filtered = []
         self._built = False
         self._buttons = []
         self._sections = {}
@@ -110,6 +113,24 @@ class TextGridPage:
         self._sections = {}
         self._offsets = {}
         self._recent_grid = None
+        self.filtered = []
+
+        if self.query.strip():
+            results = (
+                search_kaomoji(self.query, self.panels)
+                if self.kind == "kaomoji"
+                else search_symbols(self.query, self.panels)
+            )
+            self.filtered = results
+            if results:
+                title = "Kaomoji" if self.kind == "kaomoji" else "Symbols"
+                header, _ = make_section_row(title)
+                self.content_box.append(header)
+                grid, buttons = self._make_grid(results, selected_first=False)
+                self._buttons.extend(buttons)
+                self.content_box.append(grid)
+            self._built = True
+            return
 
         order = self.panels.get(self.order_key, ["Recent"])
         data = self.panels.get(self.data_key, {})
@@ -187,6 +208,11 @@ class TextGridPage:
             return False
 
         GLib.idle_add(_do)
+
+    def set_query(self, query):
+        self.query = query or ""
+        self.widget.get_vadjustment().set_value(0)
+        self.render()
 
     def get_buttons(self):
         return list(self._buttons)
