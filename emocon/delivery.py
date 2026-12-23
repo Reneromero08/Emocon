@@ -58,10 +58,7 @@ class DeliveryController:
                 350,
                 None,
             )
-            ok = bool(res and res.unpack()[0])
-            if not ok:
-                self._bridge_retry_after = now + 5.0
-            return ok
+            return bool(res and res.unpack()[0])
         except Exception:
             self._bridge_retry_after = now + 5.0
             return False
