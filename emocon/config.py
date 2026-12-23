@@ -15,6 +15,8 @@ DEFAULT_CONFIG = {
     "auto_paste": False,
     "tone_index": 0,
     "recents_expanded": True,
+    "window_x": None,
+    "window_y": None,
     "emoji_recent": [],
     "kaomoji_recent": [],
     "symbols_recent": [],
@@ -51,6 +53,13 @@ def load_config():
             if not isinstance(base.get(key), list):
                 base[key] = []
         base["recents_expanded"] = bool(base.get("recents_expanded", True))
+        for coord in ("window_x", "window_y"):
+            val = base.get(coord)
+            if val is not None:
+                try:
+                    base[coord] = int(val)
+                except (TypeError, ValueError):
+                    base[coord] = None
         try:
             ti = int(base.get("tone_index", 0))
         except (TypeError, ValueError):

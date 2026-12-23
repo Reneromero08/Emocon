@@ -1,83 +1,85 @@
-# Emocon — design
+# Emocon — Design & Architecture
 
-## Visual language
+## Visual System
 
-Emocon replicates the Windows 11 “Emoji and more” panel using the measured Windows
-palette, switched by the `.dark` class driven by `Adw.StyleManager.dark`. The panel
-font is the host system font **Helvetica Neue UI Fix** (as requested; the VM panel
-itself renders in Segoe UI).
+Emocon uses a compact **360×400 px** undecorated, non-resizable floating panel with a pure black palette designed to sit unobtrusively over dark workspaces without harsh chrome.
 
-| Property | Light | Dark |
+| Token | Value | Purpose |
 |---|---|---|
-| Panel background | `#EEEEEE` | `#202020` |
-| Field / cell / button surface | `#FAFAFA` | `#2B2B2B` |
-| Accent (underline, tone ring, selection) | `#0067C0` | `#4CC2FF` |
-| Primary text | `#191919` | `#FFFFFF` |
-| Secondary text | `#5B5B5B` | `#9E9E9E` |
-| Card / panel radius | 8px | 8px |
+| Panel background | `#000000` | Primary panel canvas |
+| Panel outline | `1px solid #0d0d0d` | Subtle 5% light-black border |
+| Elevated surface | `#111111` / `#161616` | Search input, Kaomoji/Symbol cards, focused input |
+| Hover surface | `rgba(255, 255, 255, 0.08)` | Cell, tab, and button hover state |
+| Accent | `#4cc2ff` | Active tab/category indicator, search focus underline, click flash |
+| Primary text | `#f5f5f5` / `#e8e8e8` | Title, active tabs, cell glyphs |
+| Secondary text | `#9a9a9a` / `#b8b8b8` | Inactive tabs, category chips, placeholder |
+| Panel radius | `10px` | Outer window and panel card |
+| Bottom breathing room | `6px` panel + `8px` stack + `24px` scroll | Prevents bottom rows from clipping against the bottom border |
 
-The visible panel is **360×400 px**, undecorated, non-resizable.
+## Layout Structure
 
-## Structure
+```text
+┌────────────────────────────────────────┐
+│ Emocon                              ×  │  Draggable Gtk.WindowHandle
+├────────────────────────────────────────┤
+│  ☺ Emoji    ;-) Kaomoji    %° Symbols  │  Persistent top navigation bar
+├────────────────────────────────────────┤
+│  ☺   👥   🎁   🍕   🚗   ♡             │  Per-tab inner category bar
+├────────────────────────────────────────┤
+│  🔍 Search emojis                      │  Click-to-focus search (Emoji tab)
+├────────────────────────────────────────┤
+│  Recently used               [Less ▴]  │  Auto-expanding recents (up to 48)
+│  🚀  😊  😂  🤣  ❤️  😍                │
+│  ────────────────────────────────────  │
+│  Smiley faces and animals              │  Regular emoji grid (cached/cat)
+│  😀  😃  😄  😁  😆  😅                │
+│  ...                                   │  24px bottom scroll padding
+└────────────────────────────────────────┘
+```
 
-| Part | Detail |
-|---|---|
-| Title row | Draggable `Gtk.WindowHandle` with “Emoji and more” title and close `×` button |
-| Top strip (Home) | 4 icon buttons: Home (card-heart), Emoji, Kaomoji, Symbols; active 18×3 rounded accent pill indicator |
-| Page toolbar (Emoji/Kaomoji/Symbols) | Back arrow + category icon buttons (Emoji) or horizontally scrollable category chips with mouse-wheel support (Kaomoji/Symbols) |
-| Search field | Visible on Home (“Search”) and Emoji (“Search emojis”); hidden on Kaomoji/Symbols |
-| Section header | 13px semibold label with optional borderless hover chevron button |
-| Emoji grid | 6 columns, 55×55 cells with 8px radius, subtle rounded accent selection ring, tactile click flash |
-| Skin-tone row | 6 swatches (24px hit area) in People category or tone-capable search results; updates visible grid in-place |
-| Kaomoji page | 3-column cells 106×30, regular weight, 6px radius; stacked Recent + 7 categories |
-| Symbols page | 6-column cells 50×49, regular weight, 6px radius; stacked Recent + 7 categories |
+### Page Modules (`emocon/pages/`)
 
-## Planned for a future release
+- **`EmojiPage`** (`emoji_page.py`):
+  - **Inner bar:** 6 category icons (`Smiley faces and animals`, `People`, `Celebrations and objects`, `Food and plants`, `Transportation and places`, `Symbols`).
+  - **Unified front view:** On the default category, **Recently used** renders directly above **Smiley faces and animals**. Shows 6 starter defaults until the user inserts their first real emoji, then tracks up to **48** actually-used emojis and automatically expands (with a persisted `Less ▴` / `More (N) ▾` pill once >6).
+  - **Skin-tone selector:** 6 circular swatches shown in `People` and in any search query returning tone-capable emojis. Updates visible cells in-place and maps all 330/330 tone-capable bases (including `FE0F`-normalized hands/people and two-person same-tone pairs).
+  - **Live search:** Pre-indexed query engine (`emocon/search.py`, ~4 ms average, 45 ms debounce) matching names, CLDR keywords, and multi-word phrases.
+- **`KaomojiPage`** (`kaomoji_page.py` via `TextGridPage`):
+  - **Inner bar:** Horizontally scrollable category chips with mouse-wheel and arrow-button scrolling (`Recent`, `Classic Ascii Emoticons`, `Happy`, `Greeting`, `Acting cute`, `Sad`, `Angry`, `Surprise/Speechless`).
+  - **Grid:** 3 columns (`104×30` cards), 484 entries, instant section jump-scroll.
+- **`SymbolsPage`** (`symbols_page.py` via `TextGridPage`):
+  - **Inner bar:** Horizontally scrollable category chips (`Recent`, `General punctuation`, `Currency symbols`, `Latin symbols`, `Geometric symbols`, `Math symbols`, `Supplemental symbols`, `Language symbols`).
+  - **Grid:** 6 columns (`49×48` cards), 1,276 entries, instant section jump-scroll.
 
-- **GIF tab:** live GIF search (Tenor/Klipy) and direct paste/insert.
-- **Clipboard History tab:** system-wide background clipboard capture daemon with pin, delete, and Clear all.
+## Focus, Positioning & Delivery Pipeline
 
-## Behaviour
+1. **Non-focus-stealing launch & clicking:**
+   - Emocon runs on X11/Xwayland (`GDK_BACKEND=x11`) with `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY`.
+   - Before mapping, `x11util.set_accept_input(xid, False)` sets `WM_HINTS.input=0`, strips `WM_TAKE_FOCUS` from `WM_PROTOCOLS`, and sets `_NET_WM_USER_TIME=0` so Mutter classifies the window as ICCCM *No Input*. Clicking any emoji/kaomoji/symbol never steals focus from the user's active Wayland or X11 app.
+2. **Click-to-focus Search:**
+   - A `Gtk.GestureClick` in `CAPTURE` phase on `search_entry` calls `set_accept_input(xid, True)` (deleting `_NET_WM_USER_TIME=0`), activates the window via `_NET_ACTIVE_WINDOW` + `XSetInputFocus`, and focuses the internal `Gtk.Text` delegate.
+   - Selecting an item while searching briefly hides Emocon to return focus to the previous app, inserts the glyph, and re-shows Emocon in No-Input mode. Clicking outside Emocon automatically resets back to No-Input mode.
+3. **Insertion pipeline (`emocon/delivery.py`):**
+   - **Primary (GNOME Shell):** D-Bus `io.github.reneshizzle.Emocon.Bridge.InsertTextV2` (saves clipboard, pastes with `Ctrl+V` or `Ctrl+Shift+V` for terminals, restores original clipboard).
+   - **Direct Wayland fallback:** Persistent `/dev/uinput` virtual keyboard typing Unicode codepoints via IBus `Ctrl+Shift+U` (no clipboard clobbering).
+   - **X11 fallback:** Clipboard + `xdotool` (disabled when `WAYLAND_DISPLAY` is set to avoid GNOME Remote Desktop portal prompts).
+4. **Window position memory:**
+   - First launch opens near the mouse pointer, clamped within screen margins.
+   - Dragging the panel saves `window_x` / `window_y` to `~/.config/emocon/config.json` once settled and on close; subsequent launches restore the saved coordinates.
 
-- Home defaults to 12 recent emojis (seeded with measured defaults); Recent category
-  seeds 24; using an emoji moves it to the front and persists.
-- Search debounced 100ms; matches base entries only; measured Windows cases for
-  rocket/astronaut/shrug/pizza/smile/happy/heart/flag/zzzz; fallback ranking uses
-  exact/prefix/word-prefix/substring over names/tags. Home preview caps at 12 and
-  shows a chevron to the full filtered Emoji page; zero results renders blank content.
-- Tone selection recolours all visible tone-capable cells immediately and persists.
-- The panel is persistent and always-on-top (`GDK_BACKEND=x11` / Xwayland,
-  `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY`). It does not close on emoji clicks or
-  focus loss; only Esc (or the close button) hides it.
-- Panel window has WM_HINTS input=False, so clicks on emojis do not steal keyboard
-  focus from the user's native Wayland or X11 writing app. Activation copies to the
-  GTK clipboard and sends Ctrl+V via a persistent uinput virtual keyboard to the
-  focused app; the panel stays visible and multiple emojis can be inserted. Clicking
-  the search field temporarily enables/activates panel focus (typing search works);
-  selecting a result hides the panel just long enough to return focus, pastes, then
-  shows it again non-focusable. Recents update and persist.
-- Arrow keys move the selection ring; Enter activates focused/first cell; Esc hides and
-  exits; closing X hides. No 30-second auto-quit timer and no focus-loss auto-hide.
-- Kaomoji/Symbols chips scroll horizontally with arrow buttons and jump/underline the
-  corresponding stacked section.
-- Clipboard Turn on enables history, imports current clipboard text, shows cards and
-  Clear all; state persists in config.
+## Planned for a Future Release
 
-## Identity
+- **GIF tab:** Live GIF search (Tenor/Klipy) with direct paste/insert.
+- **Clipboard History tab:** Background clipboard capture with pin, delete, and Clear all.
 
-| Layer | Value |
+## Identity & Clean-Room Rules
+
+| Property | Value |
 |---|---|
 | Display name | Emocon |
-| Application id | `io.github.reneshizzle.Emocon` |
-| Config dir | `~/.config/emocon/` |
+| Application ID | `io.github.reneshizzle.Emocon` |
+| Config directory | `~/.config/emocon/` |
 | Entry point | `emocon.py` |
 
-## Clean-room rules
-
-- No code, identifiers, function names, strings, assets or documentation copied from any
-  existing picker.
-- The upstream project name and its author namespace must not appear in Python source.
-- Emoji data comes from `data/emoji-test.txt` (Unicode, see `data/README.md`); Windows
-  functional reference data was measured locally from the live Windows VM and stored in
-  `data/windows_panels.json` / `ref/vm-functional/`.
-- Provenance is checkable via git history and `make check`.
+- Zero third-party picker code, identifiers, assets, or namespaces in Python source (enforced by `make check`).
+- Emoji dataset generated from Unicode `data/emoji-test.txt` + CLDR `data/emoji_keywords.json` (see `data/README.md`).

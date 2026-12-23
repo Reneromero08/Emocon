@@ -51,12 +51,24 @@ class PickerWindow(Adw.ApplicationWindow):
         self.catalog = EmojiCatalog(emoji_data=emoji_data)
         self.panels = self.catalog.panels
         size = self.panels.get("panel_size", [360, 400])
-        self.set_default_size(int(size[0]), int(size[1]))
+        self._panel_w = int(size[0])
+        self._panel_h = int(size[1])
+        self.set_default_size(self._panel_w, self._panel_h)
         self.set_resizable(False)
         self.set_decorated(False)
         self.add_css_class("emocon-root")
         self.add_css_class("dark")
         _load_css()
+
+        cfg = emocon_config.load_config()
+        self._saved_pos = (
+            (cfg["window_x"], cfg["window_y"])
+            if cfg.get("window_x") is not None and cfg.get("window_y") is not None
+            else None
+        )
+        self._pos_applied = False
+        self._last_observed_pos = None
+        self._pos_stable_ticks = 0
 
         self.page = "emoji"
         self.current_tab = 0
@@ -152,6 +164,47 @@ class PickerWindow(Adw.ApplicationWindow):
     def _ensure_vkbd(self):
         return self._delivery.ensure_vkbd()
 
+    def _clamp_position(self, x, y):
+        scr = x11util.get_screen_size()
+        margin = 12
+        if scr is None:
+            return (max(0, int(x)), max(0, int(y)))
+        sw, sh = scr
+        max_x = max(margin, sw - self._panel_w - margin)
+        max_y = max(margin, sh - self._panel_h - margin)
+        return (
+            max(margin, min(int(x), max_x)),
+            max(margin, min(int(y), max_y)),
+        )
+
+    def _compute_initial_position(self):
+        if self._saved_pos is not None:
+            return self._clamp_position(self._saved_pos[0], self._saved_pos[1])
+        ptr = x11util.get_pointer_position()
+        if ptr is not None:
+            px, py = ptr
+            return self._clamp_position(px - self._panel_w // 2, py + 18)
+        return None
+
+    def _apply_initial_position(self):
+        if not self._xid:
+            return False
+        pos = self._compute_initial_position()
+        if pos is not None:
+            x11util.move_window(self._xid, pos[0], pos[1])
+            self._last_observed_pos = pos
+        return False
+
+    def _save_window_position(self, pos=None):
+        if pos is None and self._xid:
+            pos = x11util.get_window_position(self._xid)
+        if pos is None:
+            return
+        clamped = self._clamp_position(pos[0], pos[1])
+        if clamped != self._saved_pos:
+            self._saved_pos = clamped
+            emocon_config.update_config(window_x=clamped[0], window_y=clamped[1])
+
     def _apply_x11_window(self):
         self._ensure_vkbd()
         xid = self._get_x11_xid()
@@ -159,6 +212,10 @@ class PickerWindow(Adw.ApplicationWindow):
             self._xid = xid
             x11util.set_window_states(xid, above=True, sticky=True)
             x11util.set_accept_input(xid, self._search_active)
+            if not self._pos_applied:
+                self._pos_applied = True
+                self._apply_initial_position()
+                GLib.timeout_add(60, self._apply_initial_position)
             if self._track_id is None:
                 self._track_id = GLib.timeout_add(100, self._track_active_window)
         return False
@@ -225,6 +282,16 @@ class PickerWindow(Adw.ApplicationWindow):
         active = x11util.get_active_window()
         if active and active != self._xid:
             self._last_target_xid = active
+        if self._xid and self._pos_applied:
+            pos = x11util.get_window_position(self._xid)
+            if pos is not None:
+                if pos != self._last_observed_pos:
+                    self._last_observed_pos = pos
+                    self._pos_stable_ticks = 0
+                elif pos != self._saved_pos:
+                    self._pos_stable_ticks += 1
+                    if self._pos_stable_ticks == 5:
+                        self._save_window_position(pos)
         return True
 
     # --------------------------------------------------------------- build UI
@@ -582,6 +649,7 @@ class PickerWindow(Adw.ApplicationWindow):
         return True
 
     def _close_panel(self):
+        self._save_window_position()
         self.hide()
         app = self.get_application()
         if app is not None:

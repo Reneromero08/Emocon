@@ -1,3 +1,13 @@
+# Generated data
 data/emoji.json
+
+# Python bytecode & caches
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+
+# Local scratch & test artifacts
+tmp/
+.xvfb/
+.xvfb-socket/
+*.log

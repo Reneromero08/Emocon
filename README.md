@@ -1,108 +1,95 @@
 # Emocon
 
-A GTK4/libadwaita emoji picker replicating the Windows 11 “Emoji and more” panel,
-reverse-engineered from a live Windows 11 build in the local VM (layout, palette,
-pages, search cases, recents, tone behaviour, clipboard states, and extracted
-Kaomoji/Symbols content).
+A fast, modular, non-focus-stealing **GTK4 + libadwaita** emoji, kaomoji, and symbol picker built for Linux (Wayland / GNOME Shell and X11).
 
-## Features
+## Highlights
 
-- **360×400 undecorated persistent always-on-top panel** matching the measured live Windows
-  panel. It uses the X11/Xwayland backend for always-on-top state, focus tracking and
-  paste insertion; it stays open across emoji clicks and focus changes and closes on Esc
-  (or the close button).
-- **Four top-level tabs**: Home, Emoji, Kaomoji, Symbols.
-  - **Home**: search + recent Emoji preview (12) and recent Kaomoji preview.
-  - **Emoji**: back arrow + 7 category buttons (Recent, Smiley faces and animals,
-    People, Celebrations and objects, Food and plants, Transportation and places,
-    Symbols), cached scrollable grids, skin-tone selector in People and tone-capable
-    search results.
-  - **Kaomoji**: back arrow + horizontally scrollable category chips (with mouse-wheel
-    scroll), stacked `Recent` + seven category sections (484 kaomoji entries).
-  - **Symbols**: back arrow + category chips, stacked `Recent` + seven categories
-    (1,276 symbol entries).
-- **Future release (deferred)**: GIF search (Tenor/Klipy) and Clipboard History
-  (background capture, pin, delete, Clear all) were intentionally removed from the
-  active UI for now and are planned for a future release.
-- **Search** over base emoji entries (skin-tone variants collapsed under base) using
-  names/tags plus CLDR-derived keywords (multi-word queries like “mind blown” → 🤯),
-  measured Windows priority cases for common queries, preview capped at 12 with a
-  chevron to the full Emoji-page results, blank content for zero results.
-- **Skin tones** recolour the visible grid immediately and persist across category
-  switches and panel reopen.
-- **Recents** seeded from measured live defaults and updated on every use
-  (emoji max 24; kaomoji/symbols recent lists persisted).
-- **Keyboard**: arrows move the selection ring, Enter activates the focused/first
-  cell, Esc hides, focus loss hides. No auto-quit timer.
-- **Light + dark mode** following the system colour scheme, with the Windows
-  palette (`#EEEEEE`, `#FAFAFA`, `#0067C0`, `#191919`, `#5B5B5B`; dark `#202020`,
-  `#2B2B2B`, `#4CC2FF`, `#FFFFFF`, `#9E9E9E`).
-- **Wayland-ready insertion**: the panel is non-focusable (`WM_HINTS.input=False`) so
-  clicking emojis never steals keyboard focus from a native Wayland (or X11) writing
-  app. Activation copies the glyph to the clipboard and injects Ctrl+V through a
-  persistent `/dev/uinput` virtual keyboard, delivering to whichever app is focused.
-  You can click multiple emojis in a row while the panel stays open. Clicking the
-  search field temporarily focuses the panel, restores focus on paste, and supports
-  typing search; `xdotool` remains as an X11 fallback.
+- **Direct typing without stealing focus** — Opens as a persistent, always-on-top, ICCCM No-Input panel (`WM_HINTS.input=0`, `WM_TAKE_FOCUS` stripped) so clicking emojis types directly into your active app without closing or losing focus. Supports both the companion GNOME Shell bridge (`emocon-bridge@reneshizzle`) and a persistent `/dev/uinput` virtual keyboard (`Ctrl+Shift+U` Unicode input).
+- **Unicode Emoji 17.0 (2025) & complete skin-tone support** — 3,953 emoji entries (1,914 base emojis) filtered by local `NotoColorEmoji` coverage, with all **330/330** tone-capable bases (including `FE0F`-normalized hands/people like `✌️`, `🖐️`, `✍️` and two-person same-tone pairs like `🧑‍🤝‍🧑`, `👩‍❤️‍👨`) supporting all 6 skin tones in-place.
+- **Unified Emoji front page with expanding Recents** — Opens directly on **Emoji** with your **Recently used** row(s) right above the regular emoji grid. Tracks up to 48 actually-used emojis and automatically expands as you use more, with a `Less ▴` / `More (N) ▾` toggle pill.
+- **Persistent top navigation bar** — **Emoji** | **Kaomoji** | **Symbols** stay pinned at the top while each tab's inner category bar swaps directly underneath.
+- **Click-to-focus search** — Clicking the search bar temporarily activates keyboard focus for live pre-indexed search (including CLDR multi-word keywords like `"mind blown"` → 🤯), then automatically returns to non-focus-stealing mode when you pick a result or click outside.
+- **Remembers window position** — Draggable via the title bar; remembers its last dragged position in `~/.config/emocon/config.json` (clamped to screen bounds) and opens near the cursor on first run.
+- **Sleek black UI** — `#000000` background with a subtle 5% light-black `#0d0d0d` outline and generous bottom padding.
 
-## Usage
+## Quick Start
 
 ```bash
-python3 emocon.py                 # Launch the picker
-python3 emocon.py --query rocket  # Open with a search prefilled
-python3 emocon.py --version       # Print version
-python3 emocon.py --auto-paste    # Enable paste attempt for this run
+python3 emocon.py                            # Launch Emocon
+python3 emocon.py --query rocket             # Launch with search prefilled
+python3 emocon.py --version                  # Print version
 python3 emocon.py --selftest --query rocket  # Machine-readable state JSON
 ```
 
+### Keyboard Controls
+
+| Key | Action |
+|---|---|
+| `Arrow keys` | Move selection ring across the grid |
+| `Enter` | Insert the selected glyph |
+| `Esc` | Clear active search text, or close the panel |
+| `Ctrl+Q` | Quit immediately |
+
 ## Requirements
 
-- Python 3.10+
-- GTK4 + libadwaita 1
-- `wtype` (optional, for auto-paste)
+- **Python** 3.10+
+- **GTK4** (`Gtk 4.0`) + **libadwaita** (`Adw 1`) + PyGObject (`gi`)
+- **Noto Color Emoji** font (for full Emoji 17.0 rendering)
+- **Optional (Wayland direct typing):**
+  - User write access to `/dev/uinput` (for direct IBus Unicode typing), and/or
+  - Companion GNOME Shell extension `gnome-extension/emocon-bridge@reneshizzle` (for universal clipboard-preserving insertion across Electron, Chromium, GTK, and terminal apps).
 
-## Config
+## Configuration
 
-Configuration lives in `~/.config/emocon/`:
-- `config.json` — `auto_paste`, `tone_index`, `clipboard_history_enabled`,
-  `clipboard_items`, `emoji_recent`, `kaomoji_recent`, `symbols_recent`.
-- `history.json` — legacy recently-used emoji log (up to 30).
+User state is stored in `~/.config/emocon/`:
 
-## Development
+| File | Contents |
+|---|---|
+| `config.json` | `tone_index`, `recents_expanded`, `window_x`, `window_y`, `emoji_recent` (up to 48), `kaomoji_recent` (up to 24), `symbols_recent` (up to 24) |
+| `history.json` | Timestamped emoji usage log (up to 48 entries) |
 
-Run `make check` before claiming done. The checks run headless inside the sandbox
-display, capture light/dark windows, run `measure.py` landmark checks, and exercise
-pages, search cases, tone behaviour, recents, clipboard states and CLI selftest.
+## Architecture
+
+```text
+emocon.py                      CLI entry point (lazy GTK imports)
+emocon/
+  window.py                    PickerWindow shell: top bar, search focus, X11/Wayland, delivery
+  data.py                      EmojiCatalog: dataset loading, font filtering, categories, skin tones
+  search.py                    Pre-indexed emoji search engine + CLDR keyword matching
+  widgets.py                   Shared GTK4 builders (top tabs, section headers, grids, chip bars, swatches)
+  icons.py                     Cairo-drawn vector icons, swatches, and close button
+  delivery.py                  Insertion controller (GNOME Shell bridge → uinput → X11 fallback)
+  uinput_kbd.py                Persistent Linux /dev/uinput virtual keyboard (IBus Unicode + Ctrl+V)
+  x11util.py                   ctypes libX11 helpers (No-Input hints, activation, move/position/pointer)
+  config.py                    JSON config and history persistence
+  style.css                    Black theme (#000000 bg, #0d0d0d outline) and component styles
+  pages/
+    emoji_page.py              Unified Emoji tab: expanding Recents + category toolbar + skin-tone bar
+    text_page.py               Shared sectioned text-grid base with scrollable category chips
+    kaomoji_page.py            Kaomoji tab (484 entries across 7 categories)
+    symbols_page.py            Symbols tab (1,276 entries across 7 categories)
+gnome-extension/
+  emocon-bridge@reneshizzle/   GNOME Shell 50 companion D-Bus extension (InsertTextV2)
+data/
+  emoji-test.txt               Unicode Emoji 17.0 source table
+  emoji_keywords.json          CLDR-derived search keywords
+  windows_panels.json          Category ordering, Kaomoji & Symbols datasets, starter defaults
+  README.md                    Data provenance
+tools/
+  build_emoji.py               Regenerate data/emoji.json from Unicode source
+  check.sh                     Headless verification suite (run via `make check`)
+  capture-ui.sh                Headless UI screenshot helper
+ref/                           Reference captures and functional test fixtures
+```
+
+## Development & Verification
 
 ```bash
-make check
+make check        # Run full headless test suite (geometry, pixels, clean-room, UI, search, tones, recents)
+make build-data   # Rebuild data/emoji.json from data/emoji-test.txt + data/emoji_keywords.json
 ```
 
-## Project Structure
-
-```
-emocon.py              Entry point
-emocon/
-  __init__.py
-  window.py            Picker window, pages, grids, search, tone, clipboard
-  config.py            Config & history persistence
-  search.py            Base filtering, ranking, measured cases hook
-  style.css            Windows palette, geometry and component styles
-data/
-  emoji.json           Unicode emoji data (3,953 entries)
-  emoji_keywords.json  CLDR-derived search keywords for base emojis
-  emoji-test.txt       Unicode source
-  windows_panels.json  Live-extracted defaults, search cases, Kaomoji/Symbols data
-  README.md            Data provenance
-ref/
-  vm-functional/       Functional parity task spec + extracted live reference data
-  win11-emoji/         Windows reference captures
-  compare/             Side-by-side comparison captures
-tools/
-  build_emoji.py       Build emoji.json from Unicode
-  check.sh             Evaluator-owned product checks (run by make check)
-  capture-ui.sh        Screenshot capture helper
-```
+See [DESIGN.md](DESIGN.md) for visual tokens, interaction details, and the future release roadmap (GIF search and Clipboard History).
 
 ## License
 

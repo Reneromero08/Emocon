@@ -76,6 +76,29 @@ def _get_lib():
         lib.XDeleteProperty.restype = ctypes.c_int
         lib.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
         lib.XSetInputFocus.restype = ctypes.c_int
+        lib.XDefaultScreen.argtypes = [ctypes.c_void_p]
+        lib.XDefaultScreen.restype = ctypes.c_int
+        lib.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.XDisplayWidth.restype = ctypes.c_int
+        lib.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.XDisplayHeight.restype = ctypes.c_int
+        lib.XMoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int]
+        lib.XMoveWindow.restype = ctypes.c_int
+        lib.XTranslateCoordinates.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
+            ctypes.c_int, ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_ulong),
+        ]
+        lib.XTranslateCoordinates.restype = ctypes.c_int
+        lib.XQueryPointer.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        lib.XQueryPointer.restype = ctypes.c_int
         lib.XGetWMHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         lib.XGetWMHints.restype = ctypes.POINTER(_XWMHints)
         lib.XSetWMHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_XWMHints)]
@@ -266,6 +289,82 @@ def activate_window(xid, timestamp=0):
         mask = (1 << 20) | (1 << 19)  # SubstructureRedirect | SubstructureNotify
         lib.XSendEvent(disp, root, 0, mask, ctypes.byref(ev))
         lib.XSetInputFocus(disp, int(xid), 1, int(timestamp) if timestamp else 0)  # RevertToParent=1
+        lib.XSync(disp, 0)
+        return True
+    except Exception:
+        return False
+
+
+def get_screen_size():
+    """Return (width, height) of the default X11 screen, or None."""
+    try:
+        lib, disp = _get_lib()
+        if not disp:
+            return None
+        scr = lib.XDefaultScreen(disp)
+        w = int(lib.XDisplayWidth(disp, scr))
+        h = int(lib.XDisplayHeight(disp, scr))
+        if w > 0 and h > 0:
+            return (w, h)
+        return None
+    except Exception:
+        return None
+
+
+def get_pointer_position():
+    """Return root-window (x, y) pointer coordinates, or None."""
+    try:
+        lib, disp = _get_lib()
+        if not disp:
+            return None
+        root = lib.XDefaultRootWindow(disp)
+        root_ret = ctypes.c_ulong(0)
+        child_ret = ctypes.c_ulong(0)
+        rx = ctypes.c_int(0)
+        ry = ctypes.c_int(0)
+        wx = ctypes.c_int(0)
+        wy = ctypes.c_int(0)
+        mask = ctypes.c_uint(0)
+        ok = lib.XQueryPointer(
+            disp, root, ctypes.byref(root_ret), ctypes.byref(child_ret),
+            ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(wx), ctypes.byref(wy),
+            ctypes.byref(mask),
+        )
+        if ok:
+            return (int(rx.value), int(ry.value))
+        return None
+    except Exception:
+        return None
+
+
+def get_window_position(xid):
+    """Return top-left (x, y) of xid in root-window coordinates, or None."""
+    try:
+        lib, disp = _get_lib()
+        if not disp or not xid:
+            return None
+        root = lib.XDefaultRootWindow(disp)
+        dx = ctypes.c_int(0)
+        dy = ctypes.c_int(0)
+        child = ctypes.c_ulong(0)
+        ok = lib.XTranslateCoordinates(
+            disp, int(xid), root, 0, 0,
+            ctypes.byref(dx), ctypes.byref(dy), ctypes.byref(child),
+        )
+        if ok:
+            return (int(dx.value), int(dy.value))
+        return None
+    except Exception:
+        return None
+
+
+def move_window(xid, x, y):
+    """Move xid to root-window coordinates (x, y)."""
+    try:
+        lib, disp = _get_lib()
+        if not disp or not xid:
+            return False
+        lib.XMoveWindow(disp, int(xid), int(x), int(y))
         lib.XSync(disp, 0)
         return True
     except Exception:
