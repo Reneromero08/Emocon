@@ -105,9 +105,10 @@ def _on_activate(app, emoji_data, query_value, auto_paste):
         if xid:
             win._xid = xid
             x11util.set_accept_input(xid, False)
+            win._apply_pre_map_position()
         win.set_visible(True)
         if win._xid:
-            x11util.set_window_states(win._xid, above=True, sticky=True)
+            x11util.set_window_states(win._xid, above=win._always_on_top, sticky=True)
 
     if auto_paste:
         win._auto_paste = True

@@ -22,7 +22,7 @@ window.emocon-root.csd {
   border: 1px solid #0d0d0d; /* 5% light black outline */
   border-radius: 10px;
   padding-bottom: 6px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  box-shadow: none;
 }
 
 /* ------------------------------------------------------------ title row */

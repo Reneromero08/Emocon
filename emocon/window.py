@@ -169,6 +169,33 @@ class PickerWindow(Adw.ApplicationWindow):
     def _ensure_vkbd(self):
         return self._delivery.ensure_vkbd()
 
+    def _get_monitor_rects(self):
+        rects = []
+        try:
+            display = Gdk.Display.get_default()
+            if display is not None:
+                mons = display.get_monitors()
+                for i in range(mons.get_n_items()):
+                    m = mons.get_item(i)
+                    if m is not None:
+                        g = m.get_geometry()
+                        if g.width > 0 and g.height > 0:
+                            rects.append((int(g.x), int(g.y), int(g.width), int(g.height)))
+        except Exception:
+            pass
+        if not rects:
+            scr = x11util.get_screen_size()
+            if scr is not None:
+                rects.append((0, 0, scr[0], scr[1]))
+        return rects
+
+    def _monitor_for_point(self, px, py):
+        rects = self._get_monitor_rects()
+        for rx, ry, rw, rh in rects:
+            if rx <= px < rx + rw and ry <= py < ry + rh:
+                return (rx, ry, rw, rh)
+        return rects[0] if rects else None
+
     def _clamp_to_rect(self, x, y, rx, ry, rw, rh, margin=12):
         min_x = rx + margin
         min_y = ry + margin
@@ -180,10 +207,30 @@ class PickerWindow(Adw.ApplicationWindow):
         )
 
     def _clamp_position(self, x, y):
-        scr = x11util.get_screen_size()
-        if scr is None:
+        mon = self._monitor_for_point(x + self._panel_w // 2, y + self._panel_h // 2)
+        if mon is None:
             return (max(0, int(x)), max(0, int(y)))
-        return self._clamp_to_rect(x, y, 0, 0, scr[0], scr[1])
+        return self._clamp_to_rect(x, y, *mon)
+
+    def _center_on_monitor(self, mon=None):
+        if mon is None:
+            if self._xid:
+                cur = x11util.get_window_position(self._xid)
+                if cur is not None:
+                    mon = self._monitor_for_point(
+                        cur[0] + self._panel_w // 2, cur[1] + self._panel_h // 2
+                    )
+            if mon is None:
+                rects = self._get_monitor_rects()
+                mon = rects[0] if rects else None
+        if mon is None:
+            return None
+        rx, ry, rw, rh = mon
+        return self._clamp_to_rect(
+            rx + (rw - self._panel_w) // 2,
+            ry + int((rh - self._panel_h) * 0.38),
+            rx, ry, rw, rh,
+        )
 
     def _compute_initial_position(self):
         mode = self._placement_mode
@@ -193,27 +240,35 @@ class PickerWindow(Adw.ApplicationWindow):
             pm = self._delivery.bridge_get_pointer_monitor()
             if pm is not None and pm[4] > 0 and pm[5] > 0:
                 px, py, mx, my, mw, mh = pm
-                # Windows-style: open just below pointer, flip above if near bottom edge
                 below_y = py + 18
-                if below_y + self._panel_h + 12 <= my + mh:
-                    ty = below_y
-                else:
-                    ty = py - self._panel_h - 18
-                tx = px - self._panel_w // 2
-                return self._clamp_to_rect(tx, ty, mx, my, mw, mh)
-        scr = x11util.get_screen_size()
-        if scr is not None:
-            sw, sh = scr
-            return self._clamp_position(
-                (sw - self._panel_w) // 2,
-                int((sh - self._panel_h) * 0.38),
-            )
-        return None
+                ty = below_y if (below_y + self._panel_h + 12 <= my + mh) else (py - self._panel_h - 18)
+                return self._clamp_to_rect(px - self._panel_w // 2, ty, mx, my, mw, mh)
+            ptr = x11util.get_pointer_position()
+            if ptr is not None and ptr != (0, 0):
+                px, py = ptr
+                mon = self._monitor_for_point(px, py)
+                if mon is not None:
+                    mx, my, mw, mh = mon
+                    below_y = py + 18
+                    ty = below_y if (below_y + self._panel_h + 12 <= my + mh) else (py - self._panel_h - 18)
+                    return self._clamp_to_rect(px - self._panel_w // 2, ty, mx, my, mw, mh)
+        return self._center_on_monitor()
+
+    def _apply_pre_map_position(self):
+        xid = self._xid or self._get_x11_xid()
+        if not xid:
+            return
+        self._xid = xid
+        pos = self._compute_initial_position()
+        if pos is not None:
+            x11util.set_position_hint(xid, pos[0], pos[1], self._panel_w, self._panel_h)
+            self._initial_placed_pos = pos
+            self._last_observed_pos = pos
 
     def _apply_initial_position(self):
         if not self._xid:
             return False
-        pos = self._compute_initial_position()
+        pos = self._initial_placed_pos or self._compute_initial_position()
         if pos is not None:
             x11util.move_window(self._xid, pos[0], pos[1])
             self._initial_placed_pos = pos
@@ -569,13 +624,8 @@ class PickerWindow(Adw.ApplicationWindow):
         self._saved_pos = None
         emocon_config.update_config(window_x=None, window_y=None)
         if self._xid:
-            scr = x11util.get_screen_size()
-            if scr is not None:
-                sw, sh = scr
-                center = self._clamp_position(
-                    (sw - self._panel_w) // 2,
-                    int((sh - self._panel_h) * 0.38),
-                )
+            center = self._center_on_monitor()
+            if center is not None:
                 x11util.move_window(self._xid, center[0], center[1])
                 self._initial_placed_pos = center
                 self._last_observed_pos = center

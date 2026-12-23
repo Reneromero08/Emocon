@@ -41,6 +41,29 @@ class _XWMHints(ctypes.Structure):
     ]
 
 
+class _XSizeHints(ctypes.Structure):
+    _fields_ = [
+        ("flags", ctypes.c_long),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("min_width", ctypes.c_int),
+        ("min_height", ctypes.c_int),
+        ("max_width", ctypes.c_int),
+        ("max_height", ctypes.c_int),
+        ("width_inc", ctypes.c_int),
+        ("height_inc", ctypes.c_int),
+        ("min_aspect_x", ctypes.c_int),
+        ("min_aspect_y", ctypes.c_int),
+        ("max_aspect_x", ctypes.c_int),
+        ("max_aspect_y", ctypes.c_int),
+        ("base_width", ctypes.c_int),
+        ("base_height", ctypes.c_int),
+        ("win_gravity", ctypes.c_int),
+    ]
+
+
 def _get_lib():
     global _lib, _display
     if _lib is None:
@@ -103,6 +126,8 @@ def _get_lib():
         lib.XGetWMHints.restype = ctypes.POINTER(_XWMHints)
         lib.XSetWMHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_XWMHints)]
         lib.XSetWMHints.restype = ctypes.c_int
+        lib.XSetWMNormalHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(_XSizeHints)]
+        lib.XSetWMNormalHints.restype = None
         lib.XFlush.restype = ctypes.c_int
         lib.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
         lib.XSync.restype = ctypes.c_int
@@ -358,13 +383,52 @@ def get_window_position(xid):
         return None
 
 
-def move_window(xid, x, y):
-    """Move xid to root-window coordinates (x, y)."""
+def set_position_hint(xid, x, y, w=360, h=400):
+    """Set WM_NORMAL_HINTS USPosition/PPosition before mapping so Mutter honors (x, y)."""
     try:
         lib, disp = _get_lib()
         if not disp or not xid:
             return False
+        sh = _XSizeHints()
+        # USPosition(1) | PPosition(4) | PSize(8) | PWinGravity(512)
+        sh.flags = 1 | 4 | 8 | 512
+        sh.x = int(x)
+        sh.y = int(y)
+        sh.width = int(w)
+        sh.height = int(h)
+        sh.win_gravity = 1  # NorthWestGravity
+        lib.XSetWMNormalHints(disp, int(xid), ctypes.byref(sh))
         lib.XMoveWindow(disp, int(xid), int(x), int(y))
+        lib.XSync(disp, 0)
+        return True
+    except Exception:
+        return False
+
+
+def move_window(xid, x, y):
+    """Move xid to root-window coordinates (x, y) via XMoveWindow + _NET_MOVERESIZE_WINDOW."""
+    try:
+        lib, disp = _get_lib()
+        if not disp or not xid:
+            return False
+        root = lib.XDefaultRootWindow(disp)
+        lib.XMoveWindow(disp, int(xid), int(x), int(y))
+        # EWMH _NET_MOVERESIZE_WINDOW: NorthWestGravity(1) | x(1<<8) | y(1<<9) | source=pager(2<<12)
+        ev = _XEvent()
+        ev.xclient.type = 33
+        ev.xclient.serial = 0
+        ev.xclient.send_event = 1
+        ev.xclient.display = disp
+        ev.xclient.window = int(xid)
+        ev.xclient.message_type = _atom(lib, disp, "_NET_MOVERESIZE_WINDOW")
+        ev.xclient.format = 32
+        ev.xclient.data.l[0] = 1 | (1 << 8) | (1 << 9) | (2 << 12)
+        ev.xclient.data.l[1] = int(x)
+        ev.xclient.data.l[2] = int(y)
+        ev.xclient.data.l[3] = 0
+        ev.xclient.data.l[4] = 0
+        mask = (1 << 20) | (1 << 19)
+        lib.XSendEvent(disp, root, 0, mask, ctypes.byref(ev))
         lib.XSync(disp, 0)
         return True
     except Exception:

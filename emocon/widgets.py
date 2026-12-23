@@ -307,11 +307,13 @@ def draw_thin_scrollbar(scroll_widget, _area, cr, _w, h):
     adj = scroll_widget.get_vadjustment()
     upper = adj.get_upper()
     page = adj.get_page_size()
-    if upper <= page or upper <= 0 or h <= 0:
+    if upper <= page or upper <= 0 or h <= 4:
         return
-    frac = page / upper
-    thumb = max(22.0, frac * h)
-    pos = (adj.get_value() / max(1.0, upper - page)) * (h - thumb)
+    frac = max(0.0, min(1.0, page / upper))
+    thumb = min(float(h), max(22.0, frac * h))
+    span = max(0.0, float(h) - thumb)
+    ratio = max(0.0, min(1.0, adj.get_value() / max(1.0, upper - page)))
+    pos = ratio * span
     cr.set_source_rgba(0.55, 0.55, 0.55, 0.85)
     cr.rectangle(0, pos, 2, thumb)
     cr.fill()
