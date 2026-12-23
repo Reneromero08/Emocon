@@ -6,6 +6,8 @@ import sys
 
 if os.environ.get("DISPLAY"):
     os.environ["GDK_BACKEND"] = "x11"
+    if os.environ.get("EGL_PLATFORM") == "wayland":
+        os.environ.pop("EGL_PLATFORM", None)
 
 APP_ID = "io.github.reneshizzle.Emocon"
 DATA_DIR = os.path.dirname(os.path.abspath(__file__))

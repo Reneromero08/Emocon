@@ -214,12 +214,21 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def _center_on_monitor(self, mon=None):
         if mon is None:
-            if self._xid:
+            # Prefer the monitor the user is currently on (mapped window -> bridge -> pointer -> primary)
+            if self._xid and self.get_mapped():
                 cur = x11util.get_window_position(self._xid)
                 if cur is not None:
                     mon = self._monitor_for_point(
                         cur[0] + self._panel_w // 2, cur[1] + self._panel_h // 2
                     )
+            if mon is None:
+                pm = self._delivery.bridge_get_pointer_monitor()
+                if pm is not None and pm[4] > 0 and pm[5] > 0:
+                    mon = (pm[2], pm[3], pm[4], pm[5])
+            if mon is None:
+                ptr = x11util.get_pointer_position()
+                if ptr is not None and ptr != (0, 0):
+                    mon = self._monitor_for_point(ptr[0], ptr[1])
             if mon is None:
                 rects = self._get_monitor_rects()
                 mon = rects[0] if rects else None
