@@ -2,7 +2,7 @@
 
 ## Visual System
 
-Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecorated floating panel with symmetric **Dark** and **Light** themes (plus live **System** tracking via `Adw.StyleManager`).
+Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecorated floating panel aligned to a strict **14px** horizontal rail, with symmetric **Dark** and **Light** themes (plus live **System** tracking via `AdwStyleManager`).
 
 | Token | Dark Theme | Light Theme | Purpose |
 |---|---|---|---|
@@ -10,63 +10,58 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 | Panel outline | `1px solid #0d0d0d` | `1px solid #f2f2f2` | Subtle 5% border |
 | Elevated surface | `#0d0d0d` / `#111111` | `#f0f0f0` / `#f2f2f2` | Search input, tiles, settings cards, action sheet |
 | Hover surface | `rgba(255, 255, 255, 0.09)` | `rgba(0, 0, 0, 0.06)` | Cell, tab, and button hover state |
-| Accent | `#4cc2ff` | `#0078d4` | Active tab/category indicator, focus underline, click flash |
+| Accent | `#4cc2ff` | `#0078d4` | Active tab/category underline, focus ring, scrollbar drag, click flash |
 | Primary text | `#f5f5f5` | `#111111` | Title, active tabs, glyphs |
-| Secondary text | `#9a9a9a` | `#666666` | Inactive tabs, chips, subtitles, placeholder |
-| Panel radius | `10px` | `10px` | Outer window and panel card |
+| Secondary text | `#8c8c8c` | `#666666` | Inactive tabs, chips, subtitles, placeholder |
+| Panel / tile radius | `10px` / `8px` | `10px` / `8px` | Outer panel / uniform grid tiles & 32px settings buttons |
 
 ## Layout Structure
 
 ```text
 ┌────────────────────────────────────────┐
-│ Emocon                           ⚙  ×  │  Draggable Gtk.WindowHandle + Settings/Close
+│ Emocon                           ⚙  ×  │  Draggable GtkWindowHandle + 16×16 Cairo icons
 ├────────────────────────────────────────┤
-│  ☺ Emoji    ;-) Kaomoji    %° Symbols  │  Persistent top navigation bar
+│     Emoji       Kaomoji      Symbols   │  Persistent top nav (GtkOverlay centered + 2px bar)
 ├────────────────────────────────────────┤
-│  ☺   👥   🎁   🍕   🚗   ♡             │  Per-tab inner category bar
+│   ☺    👤    ★    ☕    🌐    ♡        │  6 uniform 16×16 Cairo category icons (or chip bar)
 ├────────────────────────────────────────┤
-│  🔍 Search emojis                      │  Click-to-focus cross-tab search
+│  🔍 Search emojis, kaomoji, symbols  ✕ │  35ms debounced search + dynamic clear icon
 ├────────────────────────────────────────┤
 │  Pinned                                │  Optional pinned favorites (mixed)
-│  Recently used               [Less ▴]  │  Systemic 6-col uniform-height mixed grid
-│  [(ノω< °)ノ))☆.。] [(⊙_⊙)?]   😚      │  1/2/3-col spans, 44px uniform height
-│  ────────────────────────────────────  │
-│  Smiley faces and animals              │  Regular emoji grid (in-place recents update)
-│  😀  😃  😄  😁  😆  😅                │
+│  Recently used               [Less ▴]  │  Uniform 44px-tall 8px-radius 6-col mixed cards
+│  [ 😀 ][ 😂 ][ 🔥 ][ 👍 ][ ❤️ ][ 😍 ]  │  1/2/3-col spans based on visual width
+│  [  ¯\_(ツ)_/¯  ][ → ][ € ]            │
+│  Smiley faces and animals              │  Regular emoji grid (in-place recents scroll lock)
+│  😀  😃  😄  😁  😆  😅                │  46×46 cells + Noto Color Emoji fallback
 ├────────────────────────────────────────┤
-│  Right-click to pin, tag, or pick  /// │  1-line hover footer + corner resize grip
+│  Right-click for tones, tags & pin /// │  1-line hover footer + corner resize grip
 └────────────────────────────────────────┘
 ```
 
-### Modular Pages & Components
+### Blood + Modular C11 Architecture
 
-- **`EmojiPage`** (`emocon/pages/emoji_page.py`):
-  - **Unified front view:** **Pinned** (when non-empty) + **Recently used** (mixed emojis, kaomoji, symbols in a homogeneous 6-column `44px`-tall grid with 1/2/3-col spans based on visual width) directly above **Smiley faces and animals**.
-  - **Scroll-locked updates:** Clicking an item swaps only the Recents section in-place without resetting scroll position.
-  - **Cross-tab unified search:** Typing in Search on the front page ranks custom tags #1, then matching Emojis, followed by matching **Kaomoji** (including custom snippets) and **Symbols**.
-  - **Skin tones:** All 330/330 tone-capable Emoji 17.0 bases supported in-place.
-- **`KaomojiPage` & `SymbolsPage`** (`kaomoji_page.py`, `symbols_page.py` via `text_page.py`):
-  - Scrollable category chip bars, live search, responsive column reflow on resize, and **`+ Add`** custom kaomoji/snippets with optional tags on Kaomoji.
-- **`ActionSheet`** (`emocon/action_sheet.py`):
-  - Docked bottom sheet (no X11 popups) for right-click Pin/Unpin, one-off 6-tone quick pick, custom search tags, and adding/deleting custom snippets.
-- **`SettingsPage`** (`emocon/pages/settings_page.py`):
-  - **Appearance** (`Dark | Light | System`), **Window placement** (`Near cursor`, `Last position`, `Always center`), **Behavior** (`Expand recently used`, `Recently used amount` `12|24|36|48`, `Close after picking`, `Keep on top`), **Default skin tone**, **Export/Import backup**, **Clear recents**, and **Reset window**.
-- **`HotReloader`** (`emocon/hot_reload.py`):
-  - Live in-place CSS reload on `style.css` edits and clean auto-restart on `.py` edits.
+- **In-memory Blood event loop (`src/main.blood`, `src/bridge.blood`):**
+  - Loads `data/emoji.json` (3,963 emojis + 5,594 CLDR annotations), `data/windows_panels.json` (484 kaomojis + 1,276 symbols), and `~/.config/emocon/config.json` **once** at startup.
+  - Pumps GTK via `emocon_host_pump()` (`g_main_context_iteration`, 0% idle CPU) and dispatches queued UI commands (`VIEW`, `RECENTS`, `CHIPS`, `INFO`, `RECENT`, `PIN`, `SET`, `TAGS`, `ADD`, `DEL`, `EXPORT`, `IMPORT`) directly against RAM state in < 0.2ms.
+- **Modular C11 GTK4 host (`c/`):**
+  - `emocon_host.c`: Main grid, scroll-locked in-place Recents updates, wheel-scrollable chip bar, 35ms debounced search, 3-step `Esc` (`clear search → exit search → close`), and multi-monitor placement.
+  - `emocon_draw.c`: All Cairo vector icons (title gear/close, chevrons, 6 emoji categories, tone swatches, resize grip) and the interactive hover-expanding overlay scrollbar (3px pill at rest → 6.5px on hover/drag inside a 12px hit strip, replacing GTK4's native scrollbar to avoid `pixman_region32_init_rect` warnings).
+  - `emocon_sheet.c`: Docked slide-up right-click Action Sheet (Pin/Unpin, 6 one-off skin tones, custom search tags, custom snippet add/delete).
+  - `emocon_settings.c`: Unified 32px-button Settings view (Appearance, Window placement, Behavior toggles & recent limit, Default skin tone, Export/Import backup, Clear recents, Reset window).
+  - `emocon_ibus.c` & `emocon_x11.c`: Delivery and X11 No-Input hints.
 
 ## Focus, Positioning & Delivery Pipeline
 
-1. **Non-focus-stealing clicking:** Runs on X11/Xwayland (`GDK_BACKEND=x11`) with `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY`, `WM_HINTS.input=0`, `WM_TAKE_FOCUS` stripped, and `_NET_WM_USER_TIME=0`.
-2. **Zero-clipboard, zero-logout atomic insertion (`emocon/delivery.py`):**
-   - **Primary:** In-process `IBus.Engine` (`emocon/ibus_commit.py`, `emocon-commit`) resolving `IBUS_ADDRESS` from `~/.config/ibus/bus/*-unix-$WAYLAND_DISPLAY`, committing full UTF-8 strings atomically via `commit_text()` and restoring `xkb:us::eng`.
-   - **Secondary (GNOME Shell):** Hot-reloadable D-Bus bridge `emocon-bridge@reneshizzle` (`extension.js` loader + `bridge_impl.js` dynamic import) providing `FocusLastWindow()`, `GetPointerMonitor()`, and `Clutter.InputMethod.commit()`.
-   - **Fallback:** Persistent `/dev/uinput` virtual keyboard (`emocon/uinput_kbd.py`).
-3. **Multi-monitor placement & resize (`emocon/placement.py`):**
-   - Uses `Gdk.Display.get_monitors()` + bridge pointer/monitor query; persists `window_x/y/w/h` in `~/.config/emocon/config.json`; double-clicking the corner resize grip resets to `360×400`.
+1. **Non-focus-stealing clicking:** Runs on X11/XWayland (`GDK_BACKEND=x11`) with `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY`, `WM_HINTS.input=0`, `WM_TAKE_FOCUS` stripped, and `_NET_WM_USER_TIME=0`.
+2. **Zero-clipboard, zero-logout atomic insertion (`c/emocon_ibus.c`):**
+   - **Primary (GNOME Wayland, < 3ms):** Calls `Emocon.Bridge.InsertTextV2(text)` over a cached `GDBusConnection` → Mutter's `Clutter.InputMethod.commit(text)` inserts the full UTF-8 string atomically with zero engine switch.
+   - **Fallback (XWayland / non-bridge):** In-process `IBusEngine` (`emocon-commit`) with `IBUS_ADDRESS` auto-discovered from `~/.config/ibus/bus/*-unix-$WAYLAND_DISPLAY`, cached previous engine, and 400ms warm keep-alive for rapid multi-picks.
+3. **Authoritative multi-monitor placement (`c/emocon_host.c` + `bridge_impl.js`):**
+   - Computes target `(x, y)` for `Near cursor`, `Last position`, or `Always center` (prioritizing the last closed screen via `gdk_display_get_monitors()`), writes `~/.config/emocon/next_pos.json`, and lets Mutter's `window.move_frame(false, x, y)` place the window across monitors without XWayland override.
 
 ## Planned for a Future Release
 
-- **GIF tab:** Live GIF search (Tenor/Klipy) with direct paste/insert.
+- **GIF tab:** Live GIF search (Tenor/Klipy) with direct insert.
 - **Clipboard History tab:** Background clipboard capture with pin, delete, and Clear all.
 - **Desktop launcher & global hotkey toggle:** Single-instance `Super+.` / `Super+;` toggle.
 
@@ -75,9 +70,8 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 | Property | Value |
 |---|---|
 | Display name | Emocon |
-| Application ID | `io.github.reneshizzle.Emocon` |
 | Config directory | `~/.config/emocon/` |
-| Entry point | `emocon.py` |
+| Native binary | `./emocon-blood` (`blood-rewrite` branch) |
+| Reference script | `emocon.py` (`master` branch) |
 
-- Zero third-party picker code, identifiers, assets, or namespaces in Python source (enforced by `make check`).
-- Emoji dataset generated from Unicode `data/emoji-test.txt` + CLDR `data/emoji_keywords.json`.
+- Emoji dataset built from Unicode `data/emoji-test.txt` (Emoji 17.0) enriched with system CLDR English annotations (`/usr/share/ibus/dicts/emoji-en.dict`).
