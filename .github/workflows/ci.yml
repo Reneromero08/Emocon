@@ -33,6 +33,7 @@ jobs:
             libx11-dev \
             fonts-noto-color-emoji \
             python3-gi \
+            python3-gi-cairo \
             python3-fonttools \
             gir1.2-pango-1.0 \
             gir1.2-pangocairo-1.0
