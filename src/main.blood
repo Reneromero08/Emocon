@@ -51,13 +51,15 @@ pub fn main() -> u8 {
         let data_dir = find_asset_dir("data")
         let css_path = find_asset_dir("emocon/style.css")
 
+        // Load catalog and config ONCE at startup (cached in memory for entire session)
+        let cat = try { load_catalog(data_dir)? } catch {
+            std.sys.IoError { .. } => return 1,
+            std.Malformed { .. } => return 1,
+            std.json.Bad { .. } => return 1,
+        }
+        let cfg = load_config()
+
         if selftest {
-            let cat = try { load_catalog(data_dir)? } catch {
-                std.sys.IoError { .. } => return 1,
-                std.Malformed { .. } => return 1,
-                std.json.Bad { .. } => return 1,
-            }
-            let cfg = load_config()
             let hits = search_emojis(cat, query, cfg.custom_tags)
             let tone_vis = false
             for idx in hits {
@@ -80,13 +82,32 @@ pub fn main() -> u8 {
             return 0
         }
 
-        let rc = provide { EmoconHost } {
-            EmoconHost.run(
-                std.bytes.of_str(data_dir),
+        provide { EmoconHost } {
+            let kv = encode_config_kv(cfg)
+            let handle = EmoconHost.open(
                 std.bytes.of_str(css_path),
                 std.bytes.of_str(query),
+                kv.view_of(),
             )
+            if handle == 0 {
+                return 1
+            }
+            let cmd_buf: Vec<u8> = Vec.with_capacity(4096)
+            for _ in 0..4096 {
+                cmd_buf.push(0u8)
+            }
+            while EmoconHost.pump(handle) != 0 {
+                let n = EmoconHost.take_cmd(handle, mut cmd_buf.slice_mut(0, 4096))
+                while n > 0 {
+                    let raw = try { std.text.from_utf8_slice(cmd_buf.view_of()[0..n])? } catch { std.Malformed { .. } => "" }
+                    if !raw.is_empty() {
+                        dispatch_host_cmd(handle, cat, mut cfg, raw)
+                    }
+                    n = EmoconHost.take_cmd(handle, mut cmd_buf.slice_mut(0, 4096))
+                }
+            }
+            EmoconHost.close(handle)
         }
-        if rc == 0 { 0 } else { 1 }
+        0
     }
 }

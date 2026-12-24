@@ -2,15 +2,19 @@ Package {
     name: "emocon",
     entry: "emocon.main",
     ffi: Ffi {
-        symbols: ["emocon_host_run", "emocon_blood_*"],
+        symbols: ["emocon_host_*", "emocon_blood_*"],
         linux: Link {
             c_sources: [
                 "c/emocon_x11.c",
                 "c/emocon_ibus.c",
+                "c/emocon_draw.c",
+                "c/emocon_sheet.c",
+                "c/emocon_settings.c",
                 "c/emocon_host.c",
             ],
             include_dirs: ["c"],
             c_flags: [
+                "-O2",
                 "-I/usr/include/libadwaita-1",
                 "-I/usr/include/gtk-4.0",
                 "-I/usr/include/pango-1.0",
