@@ -905,10 +905,12 @@ uint64_t emocon_host_open(
     const uint8_t *query, size_t query_len,
     const uint8_t *config_kv, size_t config_kv_len)
 {
+#ifdef __linux__
     if (getenv("DISPLAY")) {
         setenv("GDK_BACKEND", "x11", 0);
         unsetenv("EGL_PLATFORM");
     }
+#endif
     adw_init();
 
     AppCtx *ctx = g_new0(AppCtx, 1);

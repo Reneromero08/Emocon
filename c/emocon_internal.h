@@ -14,6 +14,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef _WIN32
+#define strtok_r strtok_s
+#endif
+
 extern uint64_t emocon_blood_grid_cols(uint64_t panel_w);
 
 extern const char *EMOJI_CATS[6];
