@@ -1732,10 +1732,11 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
             on_settings_toggle(NULL, ctx);
             return TRUE;
         }
-        if (ctx->query[0] != '\0' || ctx->search_active || gtk_widget_has_focus(ctx->search_entry)) {
-            if (ctx->query[0] != '\0') {
-                gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), "");
-            }
+        if (ctx->query[0] != '\0') {
+            gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), "");
+            return TRUE;
+        }
+        if (ctx->search_active || gtk_widget_has_focus(ctx->search_entry)) {
             gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
             ctx->search_active = false;
             if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
