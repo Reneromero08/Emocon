@@ -1,18 +1,17 @@
 # Emocon
 
-A fast, native, non-focus-stealing **Blood + C11 GTK4/libadwaita** emoji, kaomoji, and symbol picker built for Linux (GNOME Shell Wayland and X11).
+A fast, lightweight **emoji, kaomoji, and symbol picker for Linux** that types directly into whatever app you're using — without stealing focus, blinking, or touching your clipboard.
 
 ## Highlights
 
-- **Native Blood core + modular C11 GTK4 host** — Catalog loading, skin-tone mapping, CLDR keyword search, config persistence, backup/restore, and systemic 6-column grid layout run in compiled **Blood** (`src/*.blood`) with `Catalog` and `Config` cached in RAM for the entire session.
-- **Ultra-fast zero-clipboard atomic insertion** — Never touches your clipboard. On GNOME Wayland, commits entire emojis, kaomojis, and symbols in **< 3ms** via `Emocon.Bridge.InsertTextV2` (`Clutter.InputMethod.commit`) over a cached D-Bus connection, with a warm in-process IBus engine (`emocon-commit`, zero logout required) for XWayland apps.
-- **Non-focus-stealing floating panel** — Runs as an always-on-top, sticky, ICCCM No-Input window (`WM_HINTS.input=0`, `WM_TAKE_FOCUS` stripped) so clicking glyphs inserts directly into your active app without stealing focus or blinking.
-- **Unicode Emoji 17.0 (2025) + 5,594 CLDR English keywords** — 3,963 fully-qualified emojis rendered with explicit `Noto Color Emoji` fallback (full Unicode 16/17 coverage including `🫍` orca), all **330/330** tone-capable bases across 6 skin tones, and full CLDR English annotations/slang (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.).
-- **Systemic UI & hover-expanding overlay scrollbar** — Unified **14px** horizontal rail, custom 16×16 monochrome Cairo vector icons for categories/chevrons/title controls, uniform `44px`-tall `8px`-radius mixed **Recents & Pinned** cards, and an interactive overlay scrollbar (3px pill at rest, expands to 6.5px on hover with click-to-jump and 1:1 drag, avoiding GTK4's `pixman_region32_init_rect` bug).
-- **Multi-monitor aware placement** — Authoritative cross-monitor placement via Mutter's `window.move_frame` in the hot-reloadable GNOME Shell bridge (`emocon-bridge@reneshizzle`). Supports **Near cursor**, **Last position**, and **Always center** (remembering your last closed screen).
-- **Right-click Action Sheet & custom snippets** — Right-click any glyph to Pin/Unpin, pick a one-off skin tone, or save custom search tags that rank #1; add/delete custom kaomojis/snippets via `+ Add` on the Kaomoji tab.
-- **Resizable & Dark/Light/System themes** — Drag the corner grip to resize with live responsive column reflow (double-click grip to reset to `360×400`), pure-black `#000000` dark theme, pure-white `#ffffff` light mirror, or live `System` tracking.
-- **Live hot-reload** — `emocon/style.css` hot-reloads in-place via `GFileMonitor`; `gnome-extension/emocon-bridge@reneshizzle/bridge_impl.js` hot-reloads live in GNOME Shell with zero logout.
+- **Types directly into your active app — zero clipboard** — Inserts entire emojis, kaomojis, and symbols in one instant atomic commit (< 3ms on GNOME Wayland) without overwriting your clipboard or requiring a logout.
+- **Never steals focus** — Floats above your windows as a persistent panel so you can pick multiple emojis in a row while keeping your cursor right where you're typing.
+- **Search that actually works** — Includes all **3,963 Unicode Emoji 17.0** glyphs enriched with **5,594 CLDR English keywords and everyday slang** (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.), plus custom user tags that rank #1.
+- **Full skin-tone support** — All **330/330** tone-capable emojis support all 6 skin tones globally or as a one-off pick from the right-click menu.
+- **Unified Emoji, Kaomoji & Symbols** — Mixed **Pinned** and **Recently used** grid right on the front page, 484 kaomojis across 7 categories (plus `+ Add` for your own custom kaomojis/snippets), and 1,276 symbols.
+- **Clean, resizable Dark & Light UI** — Pure-black Dark Mode, pure-white Light Mode, or automatic System theme; drag the corner grip to resize with live grid reflow (double-click to reset), hover the right edge to expand and drag the overlay scrollbar.
+- **Multi-monitor smart placement** — Choose **Near cursor**, **Last position**, or **Always center** (remembers whichever monitor you closed it on).
+- **Native speed** — Built in **Blood** and **C11 (GTK4/libadwaita)** with the entire catalog cached in RAM (~300ms cold start, < 0.2ms search, 536 KB binary).
 
 ## Quick Start
 
