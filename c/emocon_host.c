@@ -1323,7 +1323,7 @@ static void on_chip_scroll_left(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
     GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll));
-    if (hadj) gtk_adjustment_set_value(hadj, fmax(0.0, gtk_adjustment_get_value(hadj) - 120.0));
+    if (hadj) gtk_adjustment_set_value(hadj, fmax(0.0, gtk_adjustment_get_value(hadj) - 160.0));
 }
 
 static void on_chip_scroll_right(GtkButton *btn, gpointer data) {
@@ -1332,8 +1332,23 @@ static void on_chip_scroll_right(GtkButton *btn, gpointer data) {
     GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll));
     if (hadj) {
         double max_v = fmax(0.0, gtk_adjustment_get_upper(hadj) - gtk_adjustment_get_page_size(hadj));
-        gtk_adjustment_set_value(hadj, fmin(max_v, gtk_adjustment_get_value(hadj) + 120.0));
+        gtk_adjustment_set_value(hadj, fmin(max_v, gtk_adjustment_get_value(hadj) + 160.0));
     }
+}
+
+static gboolean on_chip_wheel_scroll(GtkEventControllerScroll *ctrl, double dx, double dy, gpointer data) {
+    (void)ctrl;
+    AppCtx *ctx = (AppCtx *)data;
+    GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll));
+    if (!hadj) return FALSE;
+    double delta = (fabs(dx) > 0.001) ? dx : dy;
+    if (fabs(delta) < 0.001) return FALSE;
+    double max_v = fmax(0.0, gtk_adjustment_get_upper(hadj) - gtk_adjustment_get_page_size(hadj));
+    double next = gtk_adjustment_get_value(hadj) + delta * 60.0;
+    if (next < 0.0) next = 0.0;
+    if (next > max_v) next = max_v;
+    gtk_adjustment_set_value(hadj, next);
+    return TRUE;
 }
 
 static void rebuild_chip_bar(AppCtx *ctx, const char *page) {
@@ -1734,13 +1749,20 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
         }
         if (ctx->query[0] != '\0') {
             gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), "");
+            ctx->search_active = true;
+            gtk_widget_grab_focus(ctx->search_entry);
             return TRUE;
         }
-        if (ctx->search_active || gtk_widget_has_focus(ctx->search_entry)) {
+        GtkWidget *search_del = GTK_WIDGET(gtk_editable_get_delegate(GTK_EDITABLE(ctx->search_entry)));
+        bool in_search = (ctx->search_active
+            || gtk_widget_has_focus(ctx->search_entry)
+            || (search_del && gtk_widget_has_focus(search_del)));
+        if (in_search) {
+            /* 2nd Esc: leave search entry cleanly while keeping window active so a
+             * 3rd Esc immediately closes Emocon (picking an item still refocuses the
+             * previous app seamlessly via deliver_text). */
             gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
             ctx->search_active = false;
-            if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
-            emocon_bridge_focus_last();
             return TRUE;
         }
         save_window_geometry(ctx);
@@ -2405,6 +2427,10 @@ static void on_activate(AdwApplication *app, gpointer data) {
     GtkWidget *c_right = make_vector_btn("emocon-scrollbtn", 24, 12, draw_chevron, GINT_TO_POINTER(1));
     g_signal_connect(c_right, "clicked", G_CALLBACK(on_chip_scroll_right), ctx);
     gtk_box_append(GTK_BOX(ctx->chip_bar), c_right);
+    GtkEventController *chip_wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
+    gtk_event_controller_set_propagation_phase(chip_wheel, GTK_PHASE_CAPTURE);
+    g_signal_connect(chip_wheel, "scroll", G_CALLBACK(on_chip_wheel_scroll), ctx);
+    gtk_widget_add_controller(ctx->chip_bar, chip_wheel);
     gtk_widget_set_visible(ctx->chip_bar, FALSE);
     gtk_box_append(GTK_BOX(panel), ctx->chip_bar);
 
