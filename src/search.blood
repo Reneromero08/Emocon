@@ -120,11 +120,24 @@ pub fn search_emojis(cat: Catalog, query: str, custom_tags: Map<str, Vec<str>>) 
     out
 }
 
+fn tokens_match(haystack: str, tokens: Vec<str>) -> bool {
+    for tok in tokens {
+        if tok.is_empty() {
+            continue
+        }
+        if !haystack.contains(tok) {
+            return false
+        }
+    }
+    true
+}
+
 pub fn search_kaomoji(cat: Catalog, query: str, custom_snippets: Vec<CustomSnippet>) -> Vec<str> {
     let q = ascii_lower(query.trim())
     if q.is_empty() {
         return []
     }
+    let tokens = q.split(" ")
     let out: Vec<str> = []
     let seen: Set<str> = Set.new()
 
@@ -144,7 +157,7 @@ pub fn search_kaomoji(cat: Catalog, query: str, custom_snippets: Vec<CustomSnipp
         }
     }
 
-    // 2. Built-in kaomoji categories & glyph heuristics
+    // 2. Built-in kaomoji: enriched tags + category + glyph
     for cname in cat.panels.kaomoji_category_order {
         if cname == "Recent" {
             continue
@@ -153,14 +166,12 @@ pub fn search_kaomoji(cat: Catalog, query: str, custom_snippets: Vec<CustomSnipp
         if cat.panels.kaomoji.lookup(cname) is .Some(items) {
             for item in items {
                 let hit = ascii_lower(item).contains(q) || cl.contains(q)
-                if !hit && (q == "shrug" || "shrug".starts_with(q)) && (item.contains("ツ") || item.contains("¯")) {
-                    hit = true
-                }
-                if !hit && (q == "flip" || q == "table") && (item.contains("┻") || item.contains("︵")) {
-                    hit = true
-                }
-                if !hit && q == "lenny" && item.contains("ʖ") {
-                    hit = true
+                if !hit {
+                    if cat.panels.kaomoji_tags.lookup(item) is .Some(tags) {
+                        if tokens_match(tags, tokens) {
+                            hit = true
+                        }
+                    }
                 }
                 if hit && seen.insert(item.clone()) {
                     out.push(item.clone())
@@ -176,7 +187,9 @@ pub fn search_symbols(cat: Catalog, query: str) -> Vec<str> {
     if q.is_empty() {
         return []
     }
-    let out: Vec<str> = []
+    let tokens = q.split(" ")
+    let exact: Vec<str> = []
+    let partial: Vec<str> = []
     let seen: Set<str> = Set.new()
     for cname in cat.panels.symbols_category_order {
         if cname == "Recent" {
@@ -185,21 +198,40 @@ pub fn search_symbols(cat: Catalog, query: str) -> Vec<str> {
         let cl = ascii_lower(cname)
         if cat.panels.symbols.lookup(cname) is .Some(items) {
             for sym in items {
-                let hit = ascii_lower(sym).contains(q) || cl.contains(q)
-                if !hit && q == "euro" && sym == "€" {
-                    hit = true
+                let is_exact = false
+                let hit = (ascii_lower(sym) == q)
+                if hit {
+                    is_exact = true
                 }
-                if !hit && q == "arrow" && (sym == "→" || sym == "←" || sym == "↑" || sym == "↓" || sym == "↔" || sym == "⇒") {
-                    hit = true
+                if cat.panels.symbol_names.lookup(sym) is .Some(nm) {
+                    if !is_exact {
+                        for w in nm.split(" ") {
+                            if w == q {
+                                is_exact = true
+                                hit = true
+                                break
+                            }
+                        }
+                    }
+                    if !hit && tokens_match(nm, tokens) {
+                        hit = true
+                    }
                 }
-                if !hit && q == "pi" && sym == "π" {
+                if !hit && cl.contains(q) {
                     hit = true
                 }
                 if hit && seen.insert(sym.clone()) {
-                    out.push(sym.clone())
+                    if is_exact {
+                        exact.push(sym.clone())
+                    } else {
+                        partial.push(sym.clone())
+                    }
                 }
             }
         }
     }
-    out
+    for s in partial {
+        exact.push(s.clone())
+    }
+    exact
 }

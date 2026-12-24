@@ -189,7 +189,8 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
                 let smax = std.num.min(s_hits.len(), 18)
                 for i in 0..smax {
                     let s = s_hits[i]
-                    push_item_line(mut b, "symbol", s, s, "symbol", 1, false)
+                    let sname = cat.panels.symbol_names.lookup(s) ?? "symbol"
+                    push_item_line(mut b, "symbol", s, s, sname, 1, false)
                 }
             }
             return b
@@ -249,7 +250,8 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
             if !hits.is_empty() {
                 b.push_str("S\tSymbols\tsymbol\n")
                 for s in hits {
-                    push_item_line(mut b, "symbol", s, s, "symbol", 1, false)
+                    let sname = cat.panels.symbol_names.lookup(s) ?? "symbol"
+                    push_item_line(mut b, "symbol", s, s, sname, 1, false)
                 }
             }
         } else {
@@ -258,12 +260,14 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
                     b.push_str("S\tRecent\tsymbol\n")
                     let rlist = if cfg.symbols_recent.is_empty() { cat.panels.symbols_recent_default } else { cfg.symbols_recent }
                     for s in rlist {
-                        push_item_line(mut b, "symbol", s, s, "symbol", 1, false)
+                        let sname = cat.panels.symbol_names.lookup(s) ?? "symbol"
+                        push_item_line(mut b, "symbol", s, s, sname, 1, false)
                     }
                 } else if cat.panels.symbols.lookup(cname) is .Some(items) {
                     b.push_str("S\t"); b.push_str(cname); b.push_str("\tsymbol\n")
                     for s in items {
-                        push_item_line(mut b, "symbol", s, s, cname, 1, false)
+                        let sname = cat.panels.symbol_names.lookup(s) ?? cname
+                        push_item_line(mut b, "symbol", s, s, sname, 1, false)
                     }
                 }
             }

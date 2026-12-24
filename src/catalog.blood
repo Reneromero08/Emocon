@@ -21,6 +21,8 @@ pub struct PanelsData {
     pub symbols_category_order: Vec<str> = []
     pub symbols_recent_default: Vec<str> = []
     pub symbols: Map<str, Vec<str>> = Map.new()
+    pub symbol_names: Map<str, str> = Map.new()
+    pub kaomoji_tags: Map<str, str> = Map.new()
 }
 
 pub struct Catalog {
