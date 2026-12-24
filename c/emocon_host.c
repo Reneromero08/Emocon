@@ -223,17 +223,38 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars) {
 
 typedef struct {
     AppCtx *ctx;
-    char *kind;
-    char *val_id;
-    char *chars;
-    char *hover;
+    const char *kind;
+    const char *val_id;
+    const char *chars;
+    const char *hover;
+    char buf[]; /* Single contiguous allocation for all 4 strings */
 } CellData;
+
+static CellData *cell_data_new(AppCtx *ctx, const char *kind, const char *val_id, const char *chars, const char *hover) {
+    size_t l1 = strlen(kind) + 1, l2 = strlen(val_id) + 1, l3 = strlen(chars) + 1, l4 = strlen(hover) + 1;
+    CellData *d = (CellData *)g_malloc(sizeof(CellData) + l1 + l2 + l3 + l4);
+    d->ctx = ctx;
+    char *p = d->buf;
+    d->kind = p;   memcpy(p, kind, l1);   p += l1;
+    d->val_id = p; memcpy(p, val_id, l2); p += l2;
+    d->chars = p;  memcpy(p, chars, l3);  p += l3;
+    d->hover = p;  memcpy(p, hover, l4);
+    return d;
+}
 
 static void cell_data_free(gpointer p, GClosure *c) {
     (void)c;
-    CellData *d = (CellData *)p;
-    g_free(d->kind); g_free(d->val_id); g_free(d->chars); g_free(d->hover);
-    g_free(d);
+    g_free(p);
+}
+
+static CellData *find_cell_data_at(GtkWidget *container, double x, double y) {
+    GtkWidget *w = gtk_widget_pick(container, x, y, GTK_PICK_DEFAULT);
+    while (w && w != container) {
+        CellData *d = (CellData *)g_object_get_data(G_OBJECT(w), "cell_data");
+        if (d) return d;
+        w = gtk_widget_get_parent(w);
+    }
+    return NULL;
 }
 
 static gboolean clear_cell_flash_cb(gpointer data) {
@@ -257,26 +278,33 @@ static void on_cell_clicked(GtkButton *btn, gpointer user_data) {
     }
 }
 
-static void on_cell_right_click(GtkGestureClick *g, int n_press, double x, double y, gpointer user_data) {
-    (void)g; (void)n_press; (void)x; (void)y;
-    CellData *d = (CellData *)user_data;
-    emocon_request_item_sheet(d->ctx, d->kind, d->val_id, d->chars, d->hover);
+static void on_content_right_click(GtkGestureClick *g, int n_press, double x, double y, gpointer user_data) {
+    (void)g; (void)n_press;
+    AppCtx *ctx = (AppCtx *)user_data;
+    CellData *d = find_cell_data_at(ctx->content_box, x, y);
+    if (d) emocon_request_item_sheet(ctx, d->kind, d->val_id, d->chars, d->hover);
 }
 
-static void on_cell_enter(GtkEventControllerMotion *m, double x, double y, gpointer user_data) {
-    (void)m; (void)x; (void)y;
-    CellData *d = (CellData *)user_data;
-    char msg[192];
-    snprintf(msg, sizeof(msg), "%s  %s", d->chars, d->hover);
-    gtk_label_set_text(GTK_LABEL(d->ctx->footer_label), msg);
-    gtk_widget_add_css_class(d->ctx->footer_label, "active");
-}
-
-static void on_cell_leave(GtkEventControllerMotion *m, gpointer user_data) {
+static void on_content_motion(GtkEventControllerMotion *m, double x, double y, gpointer user_data) {
     (void)m;
-    CellData *d = (CellData *)user_data;
-    gtk_label_set_text(GTK_LABEL(d->ctx->footer_label), "Right-click for tones, tags & pin");
-    gtk_widget_remove_css_class(d->ctx->footer_label, "active");
+    AppCtx *ctx = (AppCtx *)user_data;
+    CellData *d = find_cell_data_at(ctx->content_box, x, y);
+    if (d) {
+        char msg[192];
+        snprintf(msg, sizeof(msg), "%s  %s", d->chars, d->hover);
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
+        gtk_widget_add_css_class(ctx->footer_label, "active");
+    } else {
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Right-click for tones, tags & pin");
+        gtk_widget_remove_css_class(ctx->footer_label, "active");
+    }
+}
+
+static void on_content_leave(GtkEventControllerMotion *m, gpointer user_data) {
+    (void)m;
+    AppCtx *ctx = (AppCtx *)user_data;
+    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Right-click for tones, tags & pin");
+    gtk_widget_remove_css_class(ctx->footer_label, "active");
 }
 
 static void on_toggle_recents_pill(GtkButton *btn, gpointer data) {
@@ -438,23 +466,9 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 }
             }
 
-            CellData *cd = g_new0(CellData, 1);
-            cd->ctx = ctx;
-            cd->kind = g_strdup(kind);
-            cd->val_id = g_strdup(val_id);
-            cd->chars = g_strdup(chars);
-            cd->hover = g_strdup(hover);
+            CellData *cd = cell_data_new(ctx, kind, val_id, chars, hover);
+            g_object_set_data(G_OBJECT(btn), "cell_data", cd);
             g_signal_connect_data(btn, "clicked", G_CALLBACK(on_cell_clicked), cd, cell_data_free, 0);
-
-            GtkGesture *rc = gtk_gesture_click_new();
-            gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rc), 3);
-            g_signal_connect(rc, "pressed", G_CALLBACK(on_cell_right_click), cd);
-            gtk_widget_add_controller(btn, GTK_EVENT_CONTROLLER(rc));
-
-            GtkEventController *mot = gtk_event_controller_motion_new();
-            g_signal_connect(mot, "enter", G_CALLBACK(on_cell_enter), cd);
-            g_signal_connect(mot, "leave", G_CALLBACK(on_cell_leave), cd);
-            gtk_widget_add_controller(btn, mot);
 
             gtk_grid_attach(GTK_GRID(cur_grid), btn, col, row, span, 1);
             col += span;
@@ -710,7 +724,7 @@ static void on_search_changed(GtkEditable *ed, gpointer data) {
     if (!has) {
         emocon_request_view(ctx, false);
     } else {
-        ctx->search_debounce_id = g_timeout_add(35, search_debounce_cb, ctx);
+        ctx->search_debounce_id = g_timeout_add(20, search_debounce_cb, ctx);
     }
 }
 
@@ -1013,6 +1027,15 @@ uint64_t emocon_host_open(
     gtk_widget_add_css_class(ctx->scroll, "emocon-scroll");
     ctx->content_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_margin_bottom(ctx->content_box, 20);
+    /* Single shared right-click + hover delegators (replaces thousands of per-cell controllers) */
+    GtkGesture *grid_rc = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(grid_rc), 3);
+    g_signal_connect(grid_rc, "pressed", G_CALLBACK(on_content_right_click), ctx);
+    gtk_widget_add_controller(ctx->content_box, GTK_EVENT_CONTROLLER(grid_rc));
+    GtkEventController *grid_mot = gtk_event_controller_motion_new();
+    g_signal_connect(grid_mot, "motion", G_CALLBACK(on_content_motion), ctx);
+    g_signal_connect(grid_mot, "leave", G_CALLBACK(on_content_leave), ctx);
+    gtk_widget_add_controller(ctx->content_box, grid_mot);
     ctx->recents_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     ctx->main_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_append(GTK_BOX(ctx->content_box), ctx->recents_box);

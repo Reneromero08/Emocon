@@ -57,20 +57,19 @@ pub fn search_emojis(cat: Catalog, query: str, custom_tags: Map<str, Vec<str>>) 
             }
         }
 
-        // 2. Emoji name & CLDR keyword annotations (rank 3..7)
+        // 2. Emoji name & CLDR keyword annotations (rank 3..7; already lowercased in emoji.json)
         if best > 3 {
-            let nl = ascii_lower(e.name)
+            let nl = e.name
             if nl == q {
                 best = 3
             } else {
                 let exact_tag = false
                 let prefix_tag = false
                 for tag in e.tags {
-                    let tl = ascii_lower(tag)
-                    if tl == q {
+                    if tag == q {
                         exact_tag = true
                         break
-                    } else if tl.starts_with(q) {
+                    } else if tag.starts_with(q) {
                         prefix_tag = true
                     }
                 }
@@ -89,7 +88,7 @@ pub fn search_emojis(cat: Catalog, query: str, custom_tags: Map<str, Vec<str>>) 
                         let tok_ok = nl.contains(tok)
                         if !tok_ok {
                             for tag in e.tags {
-                                if ascii_lower(tag).contains(tok) {
+                                if tag.contains(tok) {
                                     tok_ok = true
                                     break
                                 }
