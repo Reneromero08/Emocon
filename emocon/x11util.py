@@ -175,6 +175,22 @@ def set_window_states(xid, above=True, sticky=True):
         return False
 
 
+def get_focused_x11_window():
+    """Return the X11 window that currently holds X input focus, or 0 if a Wayland window has focus."""
+    try:
+        lib, disp = _get_lib()
+        if not disp:
+            return 0
+        focus = ctypes.c_ulong(0)
+        revert = ctypes.c_int(0)
+        lib.XGetInputFocus(disp, ctypes.byref(focus), ctypes.byref(revert))
+        if focus.value > 1:
+            return int(focus.value)
+        return 0
+    except Exception:
+        return 0
+
+
 def get_active_window():
     """Return the X11 _NET_ACTIVE_WINDOW id, or 0."""
     try:

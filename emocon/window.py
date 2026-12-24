@@ -104,6 +104,7 @@ class PickerWindow(Adw.ApplicationWindow):
         self._delivery = DeliveryController()
         self._search_active = False
         self._search_activating = False
+        self._pre_search_xid = 0
         self._restoring_focus = False
         self._current_inner_bar = None
 
@@ -346,6 +347,9 @@ class PickerWindow(Adw.ApplicationWindow):
         self._activate_search_focus(timestamp=ts)
 
     def _activate_search_focus(self, timestamp=0, target_entry=None):
+        if not self._search_active:
+            cur_xid = x11util.get_focused_x11_window()
+            self._pre_search_xid = cur_xid if (cur_xid and cur_xid != self._xid) else 0
         self._search_active = True
         self._search_activating = True
         self._focus_target_entry = target_entry or self.search_entry
@@ -930,23 +934,21 @@ class PickerWindow(Adw.ApplicationWindow):
             return
 
         # Never hide/reopen if we can return focus cleanly without unmapping!
-        if self._search_active and self.is_active():
+        if self._search_active or self.is_active():
+            pre_xid = self._pre_search_xid
+            self._pre_search_xid = 0
             self._release_search_focus()
-            # 1. GNOME Shell bridge handles focus return + paste in-compositor (no hide!)
-            if text and self._delivery.bridge_insert_text(text):
-                if self._close_on_pick:
-                    GLib.timeout_add(120, lambda: (self._close_panel(), False)[1])
-                return
-            # 2. Ask bridge to focus previous window without hiding, then type
+            # 1. Ask bridge to focus previous window without hiding, then commit atomically
             if self._delivery.bridge_focus_last():
-                GLib.timeout_add(50, self._paste_visible_tick, text)
+                GLib.timeout_add(45, self._paste_visible_tick, text)
                 return
-            # 3. X11 target window: activate it directly without hiding Emocon
-            if self._last_target_xid and self._last_target_xid != self._xid:
-                x11util.activate_window(self._last_target_xid)
-                GLib.timeout_add(50, self._paste_visible_tick, text)
+            # 2. If the window focused right before search was an X11 window, activate it directly
+            if pre_xid and pre_xid != self._xid:
+                x11util.activate_window(pre_xid)
+                GLib.timeout_add(45, self._paste_visible_tick, text)
                 return
-            # 4. Last resort (native Wayland target + bridge not yet reloaded in session)
+            # 3. Native Wayland target when bridge isn't reloaded yet: briefly yield focus
+            #    back to the previous Wayland app, commit, and re-show without stealing focus.
             self._restore_and_paste(text)
             return
 
@@ -983,13 +985,19 @@ class PickerWindow(Adw.ApplicationWindow):
         if xid:
             self._xid = xid
             x11util.set_accept_input(xid, False)
-            x11util.set_window_states(xid, above=True, sticky=True)
+            x11util.set_window_states(xid, above=self._always_on_top, sticky=True)
+        try:
+            surface = self.get_surface()
+            if surface is not None and hasattr(surface, "set_user_time"):
+                surface.set_user_time(0)
+        except Exception:
+            pass
         self.set_visible(True)
         xid2 = self._get_x11_xid() or self._xid
         if xid2:
             self._xid = xid2
             x11util.set_accept_input(xid2, False)
-            x11util.set_window_states(xid2, above=True, sticky=True)
+            x11util.set_window_states(xid2, above=self._always_on_top, sticky=True)
         GLib.timeout_add(100, self._post_show_x11)
         self._restoring_focus = False
         return False
@@ -1000,7 +1008,7 @@ class PickerWindow(Adw.ApplicationWindow):
             self._xid = xid
         if self._xid:
             x11util.set_accept_input(self._xid, False)
-            x11util.set_window_states(self._xid, above=True, sticky=True)
+            x11util.set_window_states(self._xid, above=self._always_on_top, sticky=True)
         return False
 
     # ------------------------------------------------------------ keyboard
