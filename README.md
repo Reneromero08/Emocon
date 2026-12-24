@@ -2,6 +2,9 @@
 
 A fast, lightweight **emoji, kaomoji, and symbol picker for Linux** that types directly into whatever app you're using — without stealing focus, blinking, or touching your clipboard.
 
+<img width="1150" height="400" alt="image" src="https://github.com/user-attachments/assets/94e84065-2bb3-4880-ad4e-5585de6bce6d" />
+
+
 ## Highlights
 
 - **Types directly into your active app — zero clipboard** — Inserts entire emojis, kaomojis, and symbols in one instant atomic commit (< 3ms on GNOME Wayland) without overwriting your clipboard or requiring a logout.
