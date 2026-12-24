@@ -197,6 +197,10 @@ static gboolean activate_after_map_cb(gpointer data) {
             emocon_x11_set_accept_input(xid, true);
             emocon_x11_activate_window(xid, 0);
         }
+        if (ctx->search_active && ctx->search_entry) {
+            gtk_widget_grab_focus(ctx->search_entry);
+            gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+        }
     }
     return G_SOURCE_REMOVE;
 }
@@ -274,7 +278,10 @@ void emocon_on_window_map(GtkWidget *w, gpointer data) {
                 ctx->last_x = ctx->init_tx; ctx->last_y = ctx->init_ty;
             }
             emocon_x11_activate_window(xid, 0);
-            gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+            if (ctx->search_active && ctx->search_entry) {
+                gtk_widget_grab_focus(ctx->search_entry);
+                gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+            }
             g_timeout_add(25, activate_after_map_cb, ctx);
             g_timeout_add(120, reinforce_initial_pos_cb, ctx);
         }

@@ -197,14 +197,32 @@ static gboolean commit_after_unmap_cb(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static gboolean commit_after_bridge_focus_cb(gpointer data) {
+    DeliverJob *job = (DeliverJob *)data;
+    AppCtx *ctx = job->ctx;
+    emocon_ibus_commit(job->text);
+    g_free(job->text);
+    g_free(job);
+    if (ctx && ctx->running && ctx->close_on_pick) {
+        emocon_hide_or_quit(ctx);
+    }
+    return G_SOURCE_REMOVE;
+}
+
 void emocon_deliver_text(AppCtx *ctx, const char *chars) {
     if (!chars || !*chars || getenv("EMOCON_SELFTEST")) return;
     if (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win))) {
         ctx->search_active = false;
+        ctx->esc_cleared_search = false;
+        gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
         if (emocon_bridge_focus_last()) {
-            emocon_ibus_commit(chars);
-            if (ctx->close_on_pick) emocon_hide_or_quit(ctx);
+            DeliverJob *job = g_new0(DeliverJob, 1);
+            job->ctx = ctx;
+            job->text = g_strdup(chars);
+            /* Give Wayland/Mutter ~45ms to deliver keyboard + text-input-v3 focus
+             * back to the target app so the very first click never drops. */
+            g_timeout_add(45, commit_after_bridge_focus_cb, job);
             return;
         }
         if (ctx->xid && !ctx->restoring_focus) {
@@ -759,6 +777,7 @@ void emocon_hide_or_quit(AppCtx *ctx) {
         emocon_dismiss_action_sheet(ctx);
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         ctx->search_active = false;
+        ctx->esc_cleared_search = false;
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
         gtk_widget_set_visible(ctx->win, FALSE);
         /* GTK4 destroys and recreates the GdkX11Surface across hide/show; clear stale XID */
@@ -766,6 +785,7 @@ void emocon_hide_or_quit(AppCtx *ctx) {
         ctx->pos_applied = false;
         ctx->pos_settled = false;
         ctx->has_init_target = false;
+        emocon_bridge_focus_last();
         emocon_ibus_restore_sync();
         return;
     }
@@ -781,10 +801,13 @@ static gboolean on_sigusr1_toggle(gpointer data) {
         /* Re-enable WM_HINTS.input BEFORE mapping so Mutter focuses the window on re-show */
         unsigned long pre_xid = emocon_get_window_xid(ctx);
         if (pre_xid) emocon_x11_set_accept_input(pre_xid, true);
+        ctx->search_active = true;
+        ctx->esc_cleared_search = false;
         emocon_prepare_show_pos(ctx);
         gtk_widget_set_visible(ctx->win, TRUE);
         gtk_window_present(GTK_WINDOW(ctx->win));
-        gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+        gtk_widget_grab_focus(ctx->search_entry);
+        gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
         unsigned long xid = emocon_get_window_xid(ctx);
         if (xid) {
             ctx->xid = xid;
@@ -823,14 +846,12 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
         if (ctx->query[0] != '\0') {
             gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), "");
             ctx->search_active = true;
+            ctx->esc_cleared_search = true;
             gtk_widget_grab_focus(ctx->search_entry);
             return TRUE;
         }
-        GtkWidget *search_del = GTK_WIDGET(gtk_editable_get_delegate(GTK_EDITABLE(ctx->search_entry)));
-        bool in_search = (ctx->search_active
-            || gtk_widget_has_focus(ctx->search_entry)
-            || (search_del && gtk_widget_has_focus(search_del)));
-        if (in_search) {
+        if (ctx->esc_cleared_search) {
+            ctx->esc_cleared_search = false;
             gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
             ctx->search_active = false;
             return TRUE;
@@ -1151,7 +1172,11 @@ uint64_t emocon_host_open(
         }
     }
     emocon_request_view(ctx, false);
+    ctx->search_active = true;
+    ctx->esc_cleared_search = false;
     gtk_window_present(GTK_WINDOW(ctx->win));
+    gtk_widget_grab_focus(ctx->search_entry);
+    gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
     return (uint64_t)(uintptr_t)ctx;
 }
 

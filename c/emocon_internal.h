@@ -83,6 +83,7 @@ typedef struct {
     bool close_on_pick;
     bool always_on_top;
     bool keep_in_background;
+    bool esc_cleared_search;
     bool in_settings;
     int recent_limit;
     int tone_index;
