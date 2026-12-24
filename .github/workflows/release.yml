@@ -134,11 +134,11 @@ jobs:
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
-          mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
+          mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-windows-x86_64.zip" -o /tmp/blood.zip
           unzip -q -o /tmp/blood.zip -d "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
-          BLOOD_DIR="$(dirname "$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name 'blood.exe' | head -n1)")"
-          echo "$(cygpath -w "$BLOOD_DIR")" >> "$GITHUB_PATH"
+          BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name 'blood.exe' | head -n1)"
+          echo "BLOOD_BIN=$BLOOD_BIN" >> "$GITHUB_ENV"
           rm -f /tmp/blood.zip
           INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
           LIBS="$(pkg-config --libs-only-L gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-L//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
@@ -148,8 +148,8 @@ jobs:
       - name: Build Windows binary
         run: |
           python3 tools/build_emoji.py
-          blood check
-          blood build -o emocon-blood.exe
+          "$BLOOD_BIN" check
+          "$BLOOD_BIN" build -o emocon-blood.exe
 
       - name: Package pruned self-contained Windows zip
         run: |
