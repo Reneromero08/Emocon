@@ -862,11 +862,13 @@ uint64_t emocon_host_open(
     gtk_image_set_pixel_size(GTK_IMAGE(logo), 22);
     gtk_widget_set_halign(logo, GTK_ALIGN_START);
     gtk_widget_set_valign(logo, GTK_ALIGN_CENTER);
-    gtk_widget_set_tooltip_text(logo, "Emocon");
     gtk_box_append(GTK_BOX(trow), logo);
-    GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_set_hexpand(spacer, TRUE);
-    gtk_box_append(GTK_BOX(trow), spacer);
+    GtkWidget *title = gtk_label_new("Emocon");
+    gtk_widget_add_css_class(title, "emocon-title");
+    gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+    gtk_widget_set_valign(title, GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(title, TRUE);
+    gtk_box_append(GTK_BOX(trow), title);
 
     ctx->settings_btn = emocon_make_vector_btn("emocon-closebtn", 26, 16, emocon_draw_title_gear, NULL);
     g_signal_connect(ctx->settings_btn, "clicked", G_CALLBACK(emocon_on_settings_toggle), ctx);
