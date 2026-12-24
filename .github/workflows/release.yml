@@ -143,7 +143,10 @@ jobs:
           UCRT_INC="$(cygpath -w /ucrt64/include)"
           UCRT_LIB="$(cygpath -w /ucrt64/lib)"
           PKG_INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
-          echo "C_INCLUDE_PATH=${UCRT_INC};${PKG_INCS}" >> "$GITHUB_ENV"
+          ALL_INCS="${UCRT_INC};${PKG_INCS}"
+          echo "C_INCLUDE_PATH=${ALL_INCS}" >> "$GITHUB_ENV"
+          echo "CPATH=${ALL_INCS}" >> "$GITHUB_ENV"
+          echo "INCLUDE=${ALL_INCS}" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=${UCRT_LIB}" >> "$GITHUB_ENV"
           echo "LIB=${UCRT_LIB}" >> "$GITHUB_ENV"
 
