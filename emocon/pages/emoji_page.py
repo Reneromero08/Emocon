@@ -1,8 +1,10 @@
 """Unified Emoji page: expandable mixed Recently Used (emojis, kaomoji, symbols) above regular emojis."""
+import unicodedata
+
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk
+from gi.repository import GLib, Gtk, Pango
 
 from emocon import config as emocon_config
 from emocon.action_sheet import describe_symbol
@@ -22,6 +24,31 @@ from emocon.widgets import (
 
 COLLAPSED_RECENT_COUNT = 6
 DEFAULT_STARTER_COUNT = 6
+MIXED_GRID_COLS = 6
+MIXED_CELL_W = 50
+MIXED_CELL_H = 44
+MIXED_COL_GAP = 5
+MIXED_ROW_GAP = 5
+
+
+def _visual_width(text):
+    w = 0.0
+    for ch in text:
+        ea = unicodedata.east_asian_width(ch)
+        w += 1.6 if ea in ("W", "F") else 1.0
+    return w
+
+
+def _mixed_item_span(item):
+    """Systemic 6-column span (1, 2, or 3) based on visual width."""
+    if item["kind"] != "kaomoji":
+        return 1
+    vw = _visual_width(item["value"])
+    if vw <= 3.2:
+        return 1
+    if vw <= 13.5:
+        return 2
+    return 3
 
 
 class EmojiPage:
@@ -238,35 +265,59 @@ class EmojiPage:
             return self.recent_items[: emocon_config.MAX_RECENTS], total
         return self.recent_items[:COLLAPSED_RECENT_COUNT], total
 
-    def _make_recent_item_button(self, item, selected=False):
+    def _make_recent_item_button(self, item, span=1, selected=False):
         kind = item["kind"]
         val = item["value"]
+        width = span * MIXED_CELL_W + (span - 1) * MIXED_COL_GAP
         if kind == "emoji":
             entry = self.catalog.by_hex.get(val)
             if entry is None:
                 return None
-            return self._make_emoji_button(entry, base_entry=entry, selected=selected, width=50, height=46)
+            btn = self._make_emoji_button(
+                entry,
+                base_entry=entry,
+                selected=selected,
+                width=width,
+                height=MIXED_CELL_H,
+            )
+            btn.add_css_class("emocon-recent-emoji")
+            btn.set_hexpand(True)
+            btn.set_halign(Gtk.Align.FILL)
+            btn.set_valign(Gtk.Align.FILL)
+            return btn
         if kind == "symbol":
             btn = make_cell_button(
                 val,
                 "emocon-symcell",
-                46,
-                46,
+                width,
+                MIXED_CELL_H,
                 lambda t=val: self._on_activate_text("symbols", t) if self._on_activate_text else None,
             )
+            btn.add_css_class("emocon-recent-tile")
+            btn.set_hexpand(True)
+            btn.set_halign(Gtk.Align.FILL)
+            btn.set_valign(Gtk.Align.FILL)
             attach_hover(btn, f"{val}  {describe_symbol(val)}", self._on_hover)
             if self._on_context_text is not None:
                 attach_right_click(btn, lambda t=val: self._on_context_text("symbol", t))
             if selected:
                 btn.add_css_class("cell-selected")
             return btn
-        # kaomoji: auto-width pill so full emoticon is readable
+        # kaomoji: systemic 1/2/3-column tile matching exact row height
         btn = Gtk.Button(label=val)
         btn.add_css_class("emocon-kaocell")
         btn.add_css_class("emocon-recent-kao")
-        btn.set_size_request(-1, 36)
-        btn.set_valign(Gtk.Align.CENTER)
+        btn.add_css_class("emocon-recent-tile")
+        btn.set_size_request(width, MIXED_CELL_H)
+        btn.set_hexpand(True)
+        btn.set_halign(Gtk.Align.FILL)
+        btn.set_valign(Gtk.Align.FILL)
         btn.set_can_focus(False)
+        lbl = btn.get_child()
+        if isinstance(lbl, Gtk.Label):
+            lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl.set_max_width_chars(1)
+            lbl.set_justify(Gtk.Justification.CENTER)
         btn.connect(
             "clicked",
             lambda _b, t=val: self._on_activate_text("kaomoji", t) if self._on_activate_text else None,
@@ -290,28 +341,54 @@ class EmojiPage:
             self._build_emoji_grid(
                 entries, parent, apply_tone=False, selected=selected_first, target_list=btns
             )
-        else:
-            flow = Gtk.FlowBox()
-            flow.add_css_class("emocon-recent-flow")
-            flow.set_selection_mode(Gtk.SelectionMode.NONE)
-            flow.set_homogeneous(False)
-            flow.set_column_spacing(4)
-            flow.set_row_spacing(4)
-            flow.set_min_children_per_line(1)
-            flow.set_max_children_per_line(6)
-            flow.set_margin_start(14)
-            flow.set_margin_end(14)
-            flow.set_margin_top(6)
-            for i, item in enumerate(items):
-                btn = self._make_recent_item_button(item, selected=(selected_first and i == 0))
-                if btn is None:
-                    continue
-                child = Gtk.FlowBoxChild()
-                child.set_can_focus(False)
-                child.set_child(btn)
-                flow.append(child)
-                btns.append(btn)
-            parent.append(flow)
+            return btns
+
+        grid = Gtk.Grid()
+        grid.add_css_class("emocon-recent-grid")
+        grid.set_column_homogeneous(True)
+        grid.set_row_homogeneous(True)
+        grid.set_column_spacing(MIXED_COL_GAP)
+        grid.set_row_spacing(MIXED_ROW_GAP)
+        grid.set_margin_start(16)
+        grid.set_margin_end(16)
+        grid.set_margin_top(6)
+
+        # Ensure all 6 columns exist even if a single row has fewer than 6 cols
+        # by placing invisible 0-height column anchors on a hidden track? Not needed if
+        # we only want strict 6-column width: add 6 zero-height spacers in row 0, items start row 1?
+        # Even cleaner: set exact width via spacers only when total cols < 6, or pack items from row 0
+        # and pad remaining cols of row 0 with invisible spacers if row == 0 and col < 6.
+        row = 0
+        col = 0
+        max_col = 0
+        first_rendered = True
+        for item in items:
+            span = _mixed_item_span(item)
+            btn = self._make_recent_item_button(
+                item, span=span, selected=(selected_first and first_rendered)
+            )
+            if btn is None:
+                continue
+            first_rendered = False
+            if col + span > MIXED_GRID_COLS:
+                row += 1
+                col = 0
+            grid.attach(btn, col, row, span, 1)
+            col += span
+            if col > max_col:
+                max_col = col
+            btns.append(btn)
+
+        # Anchor all 6 columns when fewer than 6 columns were populated so items
+        # never stretch wider than their systemic column width.
+        if 0 < max_col < MIXED_GRID_COLS:
+            for c in range(max_col, MIXED_GRID_COLS):
+                spacer = Gtk.Box()
+                spacer.set_size_request(MIXED_CELL_W, 1)
+                spacer.set_hexpand(True)
+                grid.attach(spacer, c, 0, 1, 1)
+
+        parent.append(grid)
         return btns
 
     def _build_pinned_section(self):

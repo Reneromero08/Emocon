@@ -303,16 +303,30 @@ window.emocon-root.csd {
   border-color: rgba(255, 255, 255, 0.16);
 }
 
-.emocon-recent-kao {
-  padding: 0 10px;
+.emocon-recent-grid {
+  background: none;
 }
 
-.emocon-recent-flow flowboxchild {
-  padding: 0;
-  margin: 0;
-  background: transparent;
-  border: none;
-  outline: none;
+.emocon-recent-tile {
+  border-radius: 7px;
+  border-width: 1px;
+}
+
+.emocon-recent-kao {
+  padding: 0 6px;
+  font-size: 11.5px;
+}
+
+.emocon-recent-emoji {
+  font-size: 26px;
+  border-radius: 7px;
+  border-width: 1px;
+}
+
+.emocon-recent-grid .emocon-kaocell.cell-selected,
+.emocon-recent-grid .emocon-symcell.cell-selected,
+.emocon-recent-grid .emocon-cell.cell-selected {
+  border-width: 1px;
 }
 
 .emocon-symcell {
