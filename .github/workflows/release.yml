@@ -59,7 +59,7 @@ jobs:
       - name: Package Linux archive
         run: |
           mkdir -p dist/emocon
-          cp emocon-blood README.md DESIGN.md Makefile dist/emocon/
+          cp emocon-blood README.md DESIGN.md LICENSE Makefile dist/emocon/
           cp -r assets data gnome-extension dist/emocon/
           tar -czf emocon-linux-x86_64.tar.gz -C dist emocon
 
@@ -100,7 +100,7 @@ jobs:
       - name: Package macOS archive
         run: |
           mkdir -p dist/emocon
-          cp emocon-blood README.md DESIGN.md dist/emocon/
+          cp emocon-blood README.md DESIGN.md LICENSE dist/emocon/
           cp -r assets data dist/emocon/
           tar -czf emocon-macos-arm64.tar.gz -C dist emocon
 
@@ -161,7 +161,7 @@ jobs:
       - name: Package pruned self-contained Windows zip
         run: |
           mkdir -p dist/emocon/share/glib-2.0/schemas
-          cp emocon-blood.exe README.md DESIGN.md dist/emocon/
+          cp emocon-blood.exe README.md DESIGN.md LICENSE dist/emocon/
           cp -r assets data dist/emocon/
           cp /ucrt64/share/glib-2.0/schemas/gschemas.compiled dist/emocon/share/glib-2.0/schemas/ || true
           # Copy only the exact UCRT64 DLLs linked by emocon-blood.exe and strip them
