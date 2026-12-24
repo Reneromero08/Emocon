@@ -16,6 +16,7 @@ extern const char *EMOJI_CATS[6];
 
 typedef struct {
     char *css_path;
+    char *logo_path;
     char *initial_query;
 
     GtkWidget *win;
@@ -126,6 +127,14 @@ void emocon_update_tab_indicators(AppCtx *ctx);
 void emocon_update_cat_indicators(AppCtx *ctx);
 void emocon_on_tone_clicked(GtkButton *btn, gpointer data);
 void emocon_quit(AppCtx *ctx);
+unsigned long emocon_get_window_xid(AppCtx *ctx);
+
+/* Multi-monitor placement & geometry persistence (emocon_placement.c) */
+void emocon_save_window_geometry(AppCtx *ctx);
+gboolean emocon_on_window_tick(gpointer data);
+void emocon_on_window_realize(GtkWidget *w, gpointer data);
+void emocon_on_window_map(GtkWidget *w, gpointer data);
+gboolean emocon_on_window_close_request(GtkWindow *w, gpointer data);
 
 /* Drawing & custom widgets (emocon_draw.c) */
 void emocon_draw_title_gear(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);

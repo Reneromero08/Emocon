@@ -1,4 +1,4 @@
-# Emocon
+# <img src="assets/emocon.svg" width="32" align="absmiddle" alt="Emocon" /> Emocon
 
 A fast, lightweight **emoji, kaomoji, and symbol picker for Linux** that types directly into whatever app you're using — without stealing focus, blinking, or touching your clipboard.
 
@@ -16,9 +16,9 @@ A fast, lightweight **emoji, kaomoji, and symbol picker for Linux** that types d
 ## Quick Start
 
 ```bash
-# Build & run the native Blood binary
-make build-blood
-./emocon-blood                            # Launch Emocon
+make build                                # Compile native ./emocon-blood (-O2)
+make run                                  # Build and launch Emocon
+make install-bridge                       # Install companion GNOME Shell Wayland bridge
 ./emocon-blood --query laugh              # Launch with search prefilled
 ./emocon-blood --version                  # Print version
 ./emocon-blood --selftest --query laugh   # Machine-readable search JSON
@@ -67,31 +67,34 @@ src/                           Native Blood core (in-memory cached state)
   tests.blood                  Blood unit tests (`make test-blood`)
 c/                             Modular C11 GTK4 / libadwaita / IBus / X11 host
   emocon_internal.h            Shared AppCtx & module prototypes
-  emocon_host.c                Main grid, chip bar, 35ms debounced search, shortcuts, placement
+  emocon_host.c                Main grid, chip bar, 35ms debounced search, shortcuts, Blood loop
+  emocon_placement.c           Multi-monitor GDK/X11/Mutter placement & geometry persistence
   emocon_draw.c                Cairo vector icons, tone swatches, grip, hover-expanding scrollbar
   emocon_sheet.c               Right-click docked Action Sheet & custom snippet creator
   emocon_settings.c            Settings view & preference handlers
   emocon_ibus.c                Fast InsertTextV2 + cached D-Bus + warm IBus engine fallback
   emocon_x11.c                 libX11 No-Input hints, window states, geometry, withdraw/remap
-emocon/
+assets/
+  emocon.svg                   Emocon vector logo
   style.css                    Pure-black dark theme & pure-white light theme (live hot-reloaded)
 gnome-extension/
-  emocon-bridge@emocon/   Hot-reloadable GNOME Shell Wayland bridge (extension.js + bridge_impl.js)
+  emocon-bridge@emocon/        Hot-reloadable GNOME Shell Wayland bridge (extension.js + bridge_impl.js)
 data/
   emoji-test.txt               Unicode Emoji 17.0 source table
-  windows_panels.json          Category ordering, Kaomoji (484) & Symbols (1,276) datasets
+  windows_panels.json          Category ordering, Kaomoji (470) & Symbols (1,273) + search tags
 tools/
   build_emoji.py               Builds data/emoji.json from emoji-test.txt + system CLDR emoji-en.dict
-  check.sh                     Headless verification suite
+  enrich_panels.py             Populates Unicode names for symbols and search tags for kaomojis
 ```
 
 ## Development & Verification
 
 ```bash
-make test-blood   # Run `blood check` and `blood test`
-make build-blood  # Compile native ./emocon-blood (-O2)
-make build-data   # Rebuild data/emoji.json with CLDR English keywords
-make check        # Run headless verification suite
+make test            # Run `blood check` and `blood test`
+make build           # Compile native ./emocon-blood (-O2)
+make build-data      # Rebuild emoji.json & enriched symbol/kaomoji tags
+make install-bridge  # Install & enable GNOME Shell bridge extension
+make clean           # Prune local .blood build cache and binary
 ```
 
 See [DESIGN.md](DESIGN.md) for visual tokens, interaction details, and the future release roadmap (GIF search, Clipboard History, and global hotkey toggle).

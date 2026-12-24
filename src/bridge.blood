@@ -1,7 +1,7 @@
 namespace emocon
 
 extern service EmoconHost {
-    fn open(css_path: [u8], initial_query: [u8], config_kv: [u8]) -> u64 = "emocon_host_open";
+    fn open(css_path: [u8], logo_path: [u8], initial_query: [u8], config_kv: [u8]) -> u64 = "emocon_host_open";
     fn pump(handle: u64) -> i32 = "emocon_host_pump";
     fn take_cmd(handle: u64, mut out: [u8]) -> u64 = "emocon_host_take_cmd";
     fn apply_response(handle: u64, kind: [u8], payload: [u8]) = "emocon_host_apply_response";

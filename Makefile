@@ -1,13 +1,21 @@
-.PHONY: check build-data build-blood test-blood
+.PHONY: build test run build-data install-bridge clean build-blood test-blood
 
-check:
-	bash tools/check.sh
+build build-blood:
+	PATH="$(HOME)/.blood/bin:$(PATH)" blood build -o emocon-blood
+
+test test-blood:
+	PATH="$(HOME)/.blood/bin:$(PATH)" blood check && PATH="$(HOME)/.blood/bin:$(PATH)" blood test
+
+run: build
+	./emocon-blood
 
 build-data:
 	python3 tools/build_emoji.py && python3 tools/enrich_panels.py
 
-build-blood:
-	PATH="$(HOME)/.blood/bin:$(PATH)" blood build -o emocon-blood
+install-bridge:
+	mkdir -p "$(HOME)/.local/share/gnome-shell/extensions/emocon-bridge@emocon"
+	cp -r gnome-extension/emocon-bridge@emocon/* "$(HOME)/.local/share/gnome-shell/extensions/emocon-bridge@emocon/"
+	gnome-extensions enable emocon-bridge@emocon || true
 
-test-blood:
-	PATH="$(HOME)/.blood/bin:$(PATH)" blood check && PATH="$(HOME)/.blood/bin:$(PATH)" blood test
+clean:
+	rm -rf .blood emocon-blood

@@ -49,7 +49,8 @@ pub fn main() -> u8 {
         }
 
         let data_dir = find_asset_dir("data")
-        let css_path = find_asset_dir("emocon/style.css")
+        let css_path = find_asset_dir("assets/style.css")
+        let logo_path = find_asset_dir("assets/emocon.svg")
 
         // Load catalog and config ONCE at startup (cached in memory for entire session)
         let cat = try { load_catalog(data_dir)? } catch {
@@ -86,6 +87,7 @@ pub fn main() -> u8 {
             let kv = encode_config_kv(cfg)
             let handle = EmoconHost.open(
                 std.bytes.of_str(css_path),
+                std.bytes.of_str(logo_path),
                 std.bytes.of_str(query),
                 kv.view_of(),
             )

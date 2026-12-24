@@ -44,7 +44,8 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
   - Loads `data/emoji.json` (3,963 emojis + 5,594 CLDR annotations), `data/windows_panels.json` (484 kaomojis + 1,276 symbols), and `~/.config/emocon/config.json` **once** at startup.
   - Pumps GTK via `emocon_host_pump()` (`g_main_context_iteration`, 0% idle CPU) and dispatches queued UI commands (`VIEW`, `RECENTS`, `CHIPS`, `INFO`, `RECENT`, `PIN`, `SET`, `TAGS`, `ADD`, `DEL`, `EXPORT`, `IMPORT`) directly against RAM state in < 0.2ms.
 - **Modular C11 GTK4 host (`c/`):**
-  - `emocon_host.c`: Main grid, scroll-locked in-place Recents updates, wheel-scrollable chip bar, 35ms debounced search, 3-step `Esc` (`clear search → exit search → close`), and multi-monitor placement.
+  - `emocon_host.c`: Main grid, scroll-locked in-place Recents updates, wheel-scrollable chip bar, 35ms debounced search, 3-step `Esc` (`clear search → exit search → close`), and Blood loop hooks.
+  - `emocon_placement.c`: Multi-monitor GDK/X11/Mutter placement, `next_pos.json` handoff, and geometry persistence.
   - `emocon_draw.c`: All Cairo vector icons (title gear/close, chevrons, 6 emoji categories, tone swatches, resize grip) and the interactive hover-expanding overlay scrollbar (3px pill at rest → 6.5px on hover/drag inside a 12px hit strip, replacing GTK4's native scrollbar to avoid `pixman_region32_init_rect` warnings).
   - `emocon_sheet.c`: Docked slide-up right-click Action Sheet (Pin/Unpin, 6 one-off skin tones, custom search tags, custom snippet add/delete).
   - `emocon_settings.c`: Unified 32px-button Settings view (Appearance, Window placement, Behavior toggles & recent limit, Default skin tone, Export/Import backup, Clear recents, Reset window).
@@ -72,6 +73,6 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 | Display name | Emocon |
 | Config directory | `~/.config/emocon/` |
 | Native binary | `./emocon-blood` |
-| Legacy Python fallback | `emocon.py` |
+| Assets | `assets/emocon.svg`, `assets/style.css` |
 
 - Emoji dataset built from Unicode `data/emoji-test.txt` (Emoji 17.0) enriched with system CLDR English annotations (`/usr/share/ibus/dicts/emoji-en.dict`).
