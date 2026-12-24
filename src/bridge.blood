@@ -138,6 +138,60 @@ pub fn export_get_config_kv(mut out: [u8]) -> u64 {
     }
 }
 
+@export("emocon_blood_get_recents_view")
+pub fn export_get_recents_view(data_dir_b: [u8], mut out: [u8]) -> u64 {
+    let data_dir = try { std.text.from_utf8_slice(data_dir_b)? } catch { std.Malformed { .. } => "data" }
+    provide { std.sys.Host } {
+        let cat = try { load_catalog(data_dir)? } catch {
+            std.sys.IoError { .. } => return 0,
+            std.Malformed { .. } => return 0,
+            std.json.Bad { .. } => return 0,
+        }
+        let cfg = load_config()
+        let b = std.bytes.Bytes.with_capacity(8192)
+        if !cfg.pinned_items.is_empty() {
+            b.push_str("S\tPinned\tpinned\n")
+            for it in cfg.pinned_items {
+                if it.kind == "emoji" {
+                    if cat.by_hex.lookup(it.value) is .Some(eidx) {
+                        let e = cat.all_emoji[eidx]
+                        push_item_line(mut b, "emoji", e.hexcode, e.chars, e.name, 1, is_tone_capable(cat, e.hexcode))
+                    }
+                } else {
+                    push_item_line(mut b, it.kind, it.value, it.value, it.kind, mixed_item_span(it.kind, it.value), false)
+                }
+            }
+        }
+        let rec_items = cfg.recent_items
+        b.push_str("S\tRecently used\trecents\n")
+        if rec_items.is_empty() {
+            let n = std.num.min(cat.panels.emoji_recent_default_chars.len(), 6)
+            for i in 0..n {
+                let ch = cat.panels.emoji_recent_default_chars[i]
+                if cat.by_chars_base.lookup(ch) is .Some(eidx) {
+                    let e = cat.all_emoji[eidx]
+                    push_item_line(mut b, "emoji", e.hexcode, e.chars, e.name, 1, is_tone_capable(cat, e.hexcode))
+                }
+            }
+        } else {
+            let cap = if cfg.recents_expanded { cfg.recent_limit } else { 6 }
+            let n = std.num.min(rec_items.len(), cap)
+            for i in 0..n {
+                let it = rec_items[i]
+                if it.kind == "emoji" {
+                    if cat.by_hex.lookup(it.value) is .Some(eidx) {
+                        let e = cat.all_emoji[eidx]
+                        push_item_line(mut b, "emoji", e.hexcode, e.chars, e.name, 1, is_tone_capable(cat, e.hexcode))
+                    }
+                } else {
+                    push_item_line(mut b, it.kind, it.value, it.value, it.kind, mixed_item_span(it.kind, it.value), false)
+                }
+            }
+        }
+        copy_bytes_out(b.view_of(), mut out)
+    }
+}
+
 @export("emocon_blood_get_view")
 pub fn export_get_view(data_dir_b: [u8], page_b: [u8], cat_b: [u8], query_b: [u8], mut out: [u8]) -> u64 {
     let data_dir = try { std.text.from_utf8_slice(data_dir_b)? } catch { std.Malformed { .. } => "data" }
