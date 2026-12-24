@@ -1834,7 +1834,7 @@ static gboolean on_window_tick(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
-static bool clamp_to_gdk_monitor(int x, int y, int w, int h, int *out_x, int *out_y) {
+static bool find_gdk_monitor_for_point(int px, int py, GdkRectangle *out) {
     GdkDisplay *disp = gdk_display_get_default();
     if (!disp) return false;
     GListModel *mons = gdk_display_get_monitors(disp);
@@ -1842,8 +1842,6 @@ static bool clamp_to_gdk_monitor(int x, int y, int w, int h, int *out_x, int *ou
     guint n = g_list_model_get_n_items(mons);
     if (n == 0) return false;
     GdkRectangle best = {0, 0, 0, 0};
-    bool found = false;
-    int cx = x + w / 2, cy = y + h / 2;
     for (guint i = 0; i < n; i++) {
         GdkMonitor *m = GDK_MONITOR(g_list_model_get_item(mons, i));
         if (!m) continue;
@@ -1851,14 +1849,19 @@ static bool clamp_to_gdk_monitor(int x, int y, int w, int h, int *out_x, int *ou
         gdk_monitor_get_geometry(m, &g);
         g_object_unref(m);
         if (i == 0) best = g;
-        if (cx >= g.x && cx < g.x + g.width && cy >= g.y && cy < g.y + g.height) {
+        if (px >= g.x && px < g.x + g.width && py >= g.y && py < g.y + g.height) {
             best = g;
-            found = true;
             break;
         }
     }
-    (void)found;
     if (best.width <= 0 || best.height <= 0) return false;
+    if (out) *out = best;
+    return true;
+}
+
+static bool clamp_to_gdk_monitor(int x, int y, int w, int h, int *out_x, int *out_y) {
+    GdkRectangle best;
+    if (!find_gdk_monitor_for_point(x + w / 2, y + h / 2, &best)) return false;
     int min_x = best.x + 12, min_y = best.y + 12;
     int max_x = best.x + best.width - w - 12;
     int max_y = best.y + best.height - h - 12;
@@ -1879,14 +1882,51 @@ static bool compute_initial_pos(AppCtx *ctx, int *out_x, int *out_y) {
         *out_x = cx; *out_y = cy;
         return true;
     }
+
     int px = 0, py = 0, mx = 0, my = 0, mw = 0, mh = 0;
     bool got_mon = emocon_bridge_get_pointer_monitor(&px, &py, &mx, &my, &mw, &mh);
-    if (got_mon && mw > 0 && mh > 0) {
-        if (strcmp(ctx->placement_mode, "center") == 0) {
+
+    if (strcmp(ctx->placement_mode, "center") == 0) {
+        if (got_mon && mw > 0 && mh > 0) {
             *out_x = mx + (mw - ctx->panel_w) / 2;
             *out_y = my + (int)((mh - ctx->panel_h) * 0.38);
             return true;
         }
+        /* Fallback when GNOME bridge GetPointerMonitor isn't available yet:
+         * remember whichever screen Emocon was last on via saved_x/saved_y,
+         * or fall back to X11 pointer monitor / primary monitor. */
+        GdkRectangle mon;
+        bool ok = false;
+        if (ctx->has_saved_pos) {
+            ok = find_gdk_monitor_for_point(
+                ctx->saved_x + ctx->panel_w / 2,
+                ctx->saved_y + ctx->panel_h / 2,
+                &mon);
+        }
+        if (!ok && emocon_x11_get_pointer_pos(&px, &py) && (px != 0 || py != 0)) {
+            ok = find_gdk_monitor_for_point(px, py, &mon);
+        }
+        if (!ok) {
+            ok = find_gdk_monitor_for_point(0, 0, &mon);
+        }
+        if (ok) {
+            *out_x = mon.x + (mon.width - ctx->panel_w) / 2;
+            *out_y = mon.y + (int)((mon.height - ctx->panel_h) * 0.38);
+            return true;
+        }
+        return false;
+    }
+
+    /* "cursor" mode: prefer GNOME bridge pointer+monitor, else X11 pointer + GDK monitor */
+    if (!(got_mon && mw > 0 && mh > 0)) {
+        GdkRectangle mon;
+        if (emocon_x11_get_pointer_pos(&px, &py) && (px != 0 || py != 0)
+            && find_gdk_monitor_for_point(px, py, &mon)) {
+            mx = mon.x; my = mon.y; mw = mon.width; mh = mon.height;
+            got_mon = true;
+        }
+    }
+    if (got_mon && mw > 0 && mh > 0) {
         int tx = px - ctx->panel_w / 2;
         int ty = (py + 18 + ctx->panel_h + 12 <= my + mh) ? (py + 18) : (py - ctx->panel_h - 18);
         if (tx < mx + 12) tx = mx + 12;
@@ -2465,7 +2505,8 @@ int32_t emocon_host_run(
     ctx->section_widgets = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     ctx->view_buf = (uint8_t *)g_malloc(VIEW_BUF_CAP);
 
-    ctx->app = adw_application_new("io.github.reneshizzle.Emocon.Blood", G_APPLICATION_DEFAULT_FLAGS);
+    GApplicationFlags app_flags = getenv("EMOCON_SELFTEST") ? G_APPLICATION_NON_UNIQUE : G_APPLICATION_DEFAULT_FLAGS;
+    ctx->app = adw_application_new("io.github.reneshizzle.Emocon.Blood", app_flags);
     g_signal_connect(ctx->app, "activate", G_CALLBACK(on_activate), ctx);
     int status = g_application_run(G_APPLICATION(ctx->app), 0, NULL);
 
