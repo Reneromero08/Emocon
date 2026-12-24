@@ -111,6 +111,8 @@ def _get_lib():
         lib.XResizeWindow.restype = ctypes.c_int
         lib.XUnmapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         lib.XUnmapWindow.restype = ctypes.c_int
+        lib.XWithdrawWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int]
+        lib.XWithdrawWindow.restype = ctypes.c_int
         lib.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         lib.XMapWindow.restype = ctypes.c_int
         lib.XTranslateCoordinates.argtypes = [
@@ -490,12 +492,13 @@ def resize_window(xid, w, h):
 
 
 def unmap_window(xid):
-    """Unmap xid directly at the X11 layer so Mutter yields focus to the previous window."""
+    """Withdraw xid directly at the X11 layer (ICCCM 4.1.4) so Mutter yields focus immediately."""
     try:
         lib, disp = _get_lib()
         if not disp or not xid:
             return False
-        lib.XUnmapWindow(disp, int(xid))
+        scr = lib.XDefaultScreen(disp)
+        lib.XWithdrawWindow(disp, int(xid), scr)
         lib.XSync(disp, 0)
         return True
     except Exception:

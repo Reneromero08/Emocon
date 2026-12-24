@@ -1,16 +1,18 @@
-/* Emocon Bridge — GNOME Shell extension for zero-clipboard atomic text insertion,
- * non-hiding focus return, and Wayland pointer/monitor placement. */
-import Clutter from 'gi://Clutter';
+/* Emocon Bridge — permanent hot-reloading loader for GNOME Shell 45+ Wayland.
+ * Dynamically imports bridge_impl.js?v=<timestamp> on startup, on Reload() D-Bus
+ * calls, and automatically whenever bridge_impl.js changes on disk. */
 import Gio from 'gi://Gio';
-import Meta from 'gi://Meta';
+import GLib from 'gi://GLib';
 
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const DBUS_IFACE = `
 <node>
   <interface name="io.github.reneshizzle.Emocon.Bridge">
     <method name="Ping">
+      <arg type="b" direction="out" name="ok"/>
+    </method>
+    <method name="Reload">
       <arg type="b" direction="out" name="ok"/>
     </method>
     <method name="InsertText">
@@ -44,114 +46,72 @@ export default class EmoconBridgeExtension extends Extension {
         super(metadata);
         this._dbusImpl = null;
         this._busNameId = 0;
-        this._windowListenerId = 0;
-        this._focusListenerId = 0;
-        this._lastTargetWindow = null;
+        this._impl = null;
+        this._monitor = null;
+        this._monitorId = 0;
+        this._reloadTimerId = 0;
+        this._reloadSeq = 0;
     }
 
-    Ping() {
-        return true;
-    }
-
-    _isEmoconWindow(win) {
-        if (!win)
-            return false;
-        return win.get_title() === 'Emocon'
-            || win.get_gtk_application_id() === 'io.github.reneshizzle.Emocon';
-    }
-
-    _onFocusWindowChanged() {
+    async _loadImpl() {
+        const seq = ++this._reloadSeq;
+        const implPath = `${this.path}/bridge_impl.js`;
+        const url = `file://${implPath}?v=${Date.now()}_${seq}`;
         try {
-            const win = global.display.get_focus_window();
-            if (win && !this._isEmoconWindow(win))
-                this._lastTargetWindow = win;
-        } catch (_e) {
-            // ignore
-        }
-    }
-
-    FocusLastWindow() {
-        try {
-            if (this._lastTargetWindow) {
-                this._lastTargetWindow.activate(global.get_current_time());
-                return true;
-            }
-        } catch (_e) {
-            // ignore
-        }
-        return false;
-    }
-
-    GetPointerMonitor() {
-        try {
-            const [px, py] = global.get_pointer();
-            const monIdx = global.display.get_current_monitor();
-            const area = Main.layoutManager.getWorkAreaForMonitor(monIdx);
-            return [
-                Math.round(px),
-                Math.round(py),
-                Math.round(area.x),
-                Math.round(area.y),
-                Math.round(area.width),
-                Math.round(area.height),
-            ];
-        } catch (_e) {
-            return [0, 0, 0, 0, 0, 0];
-        }
-    }
-
-    InsertText(text) {
-        return this.InsertTextV2(text);
-    }
-
-    InsertTextV2(text) {
-        if (!text)
-            return false;
-
-        // If Emocon currently has focus (e.g. after Search), return focus to
-        // the previous writing window first without hiding Emocon.
-        try {
-            const cur = global.display.get_focus_window();
-            if (this._isEmoconWindow(cur) && this._lastTargetWindow) {
-                this._lastTargetWindow.activate(global.get_current_time());
-            }
-        } catch (_e) {
-            // ignore
-        }
-
-        // Zero-clipboard atomic commit via Mutter's Clutter.InputMethod (text-input-v3).
-        // Works instantaneously for native Wayland clients; returns false for Xwayland
-        // clients so Emocon falls back to direct /dev/uinput typing (also zero-clipboard).
-        try {
-            const target = global.display.get_focus_window() || this._lastTargetWindow;
-            if (!target || target.get_client_type() !== Meta.WindowClientType.WAYLAND)
+            const mod = await import(url);
+            if (!mod || !mod.EmoconBridgeImpl)
                 return false;
-            const im = Clutter.get_default_backend().get_input_method();
-            if (!im)
-                return false;
-            im.commit(text);
-            return true;
-        } catch (_e) {
-            return false;
-        }
-    }
-
-    _onWindowCreated(_display, window) {
-        try {
-            const actor = window.get_compositor_private();
-            if (!actor)
-                return;
-            actor.connect('realize', () => {
+            const prev = this._impl;
+            this._impl = new mod.EmoconBridgeImpl();
+            if (prev) {
                 try {
-                    if (this._isEmoconWindow(window))
-                        window.make_above();
+                    prev.destroy();
                 } catch (_e) {
                     // ignore
                 }
-            });
-        } catch (_e) {
-            // ignore
+            }
+            return true;
+        } catch (e) {
+            logError(e, '[emocon-bridge] Failed to load bridge_impl.js');
+            return false;
         }
+    }
+
+    _scheduleReload() {
+        if (this._reloadTimerId) {
+            GLib.source_remove(this._reloadTimerId);
+            this._reloadTimerId = 0;
+        }
+        this._reloadTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
+            this._reloadTimerId = 0;
+            this._loadImpl();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    Ping() {
+        return this._impl ? this._impl.Ping() : true;
+    }
+
+    Reload() {
+        this._loadImpl();
+        return true;
+    }
+
+    FocusLastWindow() {
+        return this._impl ? this._impl.FocusLastWindow() : false;
+    }
+
+    GetPointerMonitor() {
+        return this._impl ? this._impl.GetPointerMonitor() : [0, 0, 0, 0, 0, 0];
+    }
+
+    InsertText(text) {
+        return this._impl ? this._impl.InsertText(text) : false;
+    }
+
+    InsertTextV2(text) {
+        return this._impl ? this._impl.InsertTextV2(text) : false;
     }
 
     enable() {
@@ -166,26 +126,46 @@ export default class EmoconBridgeExtension extends Extension {
             null,
         );
 
-        this._windowListenerId = global.display.connect(
-            'window-created',
-            this._onWindowCreated.bind(this),
-        );
-        this._focusListenerId = global.display.connect(
-            'notify::focus-window',
-            this._onFocusWindowChanged.bind(this),
-        );
-        this._onFocusWindowChanged();
+        this._loadImpl();
+
+        try {
+            const implFile = Gio.File.new_for_path(`${this.path}/bridge_impl.js`);
+            this._monitor = implFile.monitor_file(Gio.FileMonitorFlags.NONE, null);
+            this._monitorId = this._monitor.connect('changed', (_m, _f, _o, evType) => {
+                if (
+                    evType === Gio.FileMonitorEvent.CHANGED
+                    || evType === Gio.FileMonitorEvent.CHANGES_DONE_HINT
+                    || evType === Gio.FileMonitorEvent.CREATED
+                    || evType === Gio.FileMonitorEvent.MOVED_IN
+                ) {
+                    this._scheduleReload();
+                }
+            });
+        } catch (_e) {
+            // ignore monitor errors
+        }
     }
 
     disable() {
-        if (this._focusListenerId) {
-            global.display.disconnect(this._focusListenerId);
-            this._focusListenerId = 0;
+        if (this._reloadTimerId) {
+            GLib.source_remove(this._reloadTimerId);
+            this._reloadTimerId = 0;
         }
-        this._lastTargetWindow = null;
-        if (this._windowListenerId) {
-            global.display.disconnect(this._windowListenerId);
-            this._windowListenerId = 0;
+        if (this._monitor) {
+            if (this._monitorId) {
+                this._monitor.disconnect(this._monitorId);
+                this._monitorId = 0;
+            }
+            this._monitor.cancel();
+            this._monitor = null;
+        }
+        if (this._impl) {
+            try {
+                this._impl.destroy();
+            } catch (_e) {
+                // ignore
+            }
+            this._impl = null;
         }
         if (this._busNameId) {
             Gio.bus_unown_name(this._busNameId);

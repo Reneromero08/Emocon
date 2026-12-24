@@ -970,13 +970,13 @@ class PickerWindow(Adw.ApplicationWindow):
             if self._delivery.bridge_focus_last():
                 GLib.timeout_add(45, self._paste_visible_tick, text)
                 return
-            # 2. If the window focused right before search was an X11 window, activate it directly
-            if pre_xid and pre_xid != self._xid:
+            # 2. Pure X11 session (not Wayland): activate previous X11 window directly
+            if not os.environ.get("WAYLAND_DISPLAY") and pre_xid and pre_xid != self._xid:
                 x11util.activate_window(pre_xid)
                 GLib.timeout_add(45, self._paste_visible_tick, text)
                 return
-            # 3. Native Wayland target when bridge isn't reloaded yet: briefly yield focus
-            #    back to the previous Wayland app, commit, and re-show without stealing focus.
+            # 3. Wayland session when bridge isn't reloaded yet: withdraw Emocon so Mutter
+            #    hands focus straight back to the previous app, commit, then remap no-focus.
             self._restore_and_paste(text)
             return
 
