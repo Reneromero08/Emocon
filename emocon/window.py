@@ -13,6 +13,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk
 
 from emocon import config as emocon_config
+from emocon import placement
 from emocon import x11util
 from emocon.action_sheet import ActionSheet
 from emocon.data import EmojiCatalog
@@ -204,99 +205,29 @@ class PickerWindow(Adw.ApplicationWindow):
         self._delivery.ensure_ibus()
         return self._delivery.ensure_vkbd()
 
-    def _get_monitor_rects(self):
-        rects = []
-        try:
-            display = Gdk.Display.get_default()
-            if display is not None:
-                mons = display.get_monitors()
-                for i in range(mons.get_n_items()):
-                    m = mons.get_item(i)
-                    if m is not None:
-                        g = m.get_geometry()
-                        if g.width > 0 and g.height > 0:
-                            rects.append((int(g.x), int(g.y), int(g.width), int(g.height)))
-        except Exception:
-            pass
-        if not rects:
-            scr = x11util.get_screen_size()
-            if scr is not None:
-                rects.append((0, 0, scr[0], scr[1]))
-        return rects
-
-    def _monitor_for_point(self, px, py):
-        rects = self._get_monitor_rects()
-        for rx, ry, rw, rh in rects:
-            if rx <= px < rx + rw and ry <= py < ry + rh:
-                return (rx, ry, rw, rh)
-        return rects[0] if rects else None
-
-    def _clamp_to_rect(self, x, y, rx, ry, rw, rh, margin=12):
-        min_x = rx + margin
-        min_y = ry + margin
-        max_x = max(min_x, rx + rw - self._panel_w - margin)
-        max_y = max(min_y, ry + rh - self._panel_h - margin)
-        return (
-            max(min_x, min(int(x), max_x)),
-            max(min_y, min(int(y), max_y)),
-        )
-
     def _clamp_position(self, x, y):
-        mon = self._monitor_for_point(x + self._panel_w // 2, y + self._panel_h // 2)
-        if mon is None:
-            return (max(0, int(x)), max(0, int(y)))
-        return self._clamp_to_rect(x, y, *mon)
+        return placement.clamp_position(x, y, self._panel_w, self._panel_h)
 
     def _center_on_monitor(self, mon=None):
-        if mon is None:
-            # Prefer the monitor the user is currently on (mapped window -> bridge -> pointer -> primary)
-            if self._xid and self.get_mapped():
-                cur = x11util.get_window_position(self._xid)
-                if cur is not None:
-                    mon = self._monitor_for_point(
-                        cur[0] + self._panel_w // 2, cur[1] + self._panel_h // 2
-                    )
-            if mon is None:
-                pm = self._delivery.bridge_get_pointer_monitor()
-                if pm is not None and pm[4] > 0 and pm[5] > 0:
-                    mon = (pm[2], pm[3], pm[4], pm[5])
-            if mon is None:
-                ptr = x11util.get_pointer_position()
-                if ptr is not None and ptr != (0, 0):
-                    mon = self._monitor_for_point(ptr[0], ptr[1])
-            if mon is None:
-                rects = self._get_monitor_rects()
-                mon = rects[0] if rects else None
-        if mon is None:
-            return None
-        rx, ry, rw, rh = mon
-        return self._clamp_to_rect(
-            rx + (rw - self._panel_w) // 2,
-            ry + int((rh - self._panel_h) * 0.38),
-            rx, ry, rw, rh,
+        return placement.center_on_monitor(
+            self._panel_w,
+            self._panel_h,
+            mon=mon,
+            xid=self._xid,
+            is_mapped=self.get_mapped(),
+            bridge_pm=self._delivery.bridge_get_pointer_monitor(),
         )
 
     def _compute_initial_position(self):
-        mode = self._placement_mode
-        if mode == "remember" and self._saved_pos is not None:
-            return self._clamp_position(self._saved_pos[0], self._saved_pos[1])
-        if mode == "cursor":
-            pm = self._delivery.bridge_get_pointer_monitor()
-            if pm is not None and pm[4] > 0 and pm[5] > 0:
-                px, py, mx, my, mw, mh = pm
-                below_y = py + 18
-                ty = below_y if (below_y + self._panel_h + 12 <= my + mh) else (py - self._panel_h - 18)
-                return self._clamp_to_rect(px - self._panel_w // 2, ty, mx, my, mw, mh)
-            ptr = x11util.get_pointer_position()
-            if ptr is not None and ptr != (0, 0):
-                px, py = ptr
-                mon = self._monitor_for_point(px, py)
-                if mon is not None:
-                    mx, my, mw, mh = mon
-                    below_y = py + 18
-                    ty = below_y if (below_y + self._panel_h + 12 <= my + mh) else (py - self._panel_h - 18)
-                    return self._clamp_to_rect(px - self._panel_w // 2, ty, mx, my, mw, mh)
-        return self._center_on_monitor()
+        return placement.compute_initial_position(
+            self._placement_mode,
+            self._panel_w,
+            self._panel_h,
+            saved_pos=self._saved_pos,
+            bridge_pm=self._delivery.bridge_get_pointer_monitor(),
+            xid=self._xid,
+            is_mapped=self.get_mapped(),
+        )
 
     def _apply_pre_map_position(self):
         xid = self._xid or self._get_x11_xid()
@@ -452,10 +383,7 @@ class PickerWindow(Adw.ApplicationWindow):
                 emocon_config.update_config(window_w=cur[0], window_h=cur[1])
 
     def _reflow_grids_for_width(self, width):
-        avail = max(280, int(width) - 34)
-        emoji_cols = max(5, (avail + 5) // 55)
-        kao_cols = max(2, (avail + 6) // 110)
-        sym_cols = max(5, (avail + 5) // 54)
+        emoji_cols, kao_cols, sym_cols = placement.compute_grid_cols(width)
         self.emoji_page.set_grid_cols(emoji_cols)
         self.kaomoji_page.set_grid_cols(kao_cols)
         self.symbols_page.set_grid_cols(sym_cols)
