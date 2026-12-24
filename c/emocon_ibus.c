@@ -8,10 +8,10 @@
 #include <string.h>
 
 #define EMOCON_ENGINE_NAME "emocon-commit"
-#define EMOCON_COMP_NAME "io.github.reneshizzle.Emocon.IBus"
-#define BRIDGE_BUS "io.github.reneshizzle.Emocon.Bridge"
-#define BRIDGE_PATH "/io/github/reneshizzle/Emocon/Bridge"
-#define BRIDGE_IFACE "io.github.reneshizzle.Emocon.Bridge"
+#define EMOCON_COMP_NAME "io.github.reneromero08.Emocon.IBus"
+#define BRIDGE_BUS "io.github.reneromero08.Emocon.Bridge"
+#define BRIDGE_PATH "/io/github/reneromero08/Emocon/Bridge"
+#define BRIDGE_IFACE "io.github.reneromero08.Emocon.Bridge"
 
 static IBusBus *g_bus = NULL;
 static IBusFactory *g_factory = NULL;

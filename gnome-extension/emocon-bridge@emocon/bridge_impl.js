@@ -42,8 +42,8 @@ export class EmoconBridgeImpl {
             return false;
         const appId = win.get_gtk_application_id();
         return win.get_title() === 'Emocon'
-            || appId === 'io.github.reneshizzle.Emocon'
-            || appId === 'io.github.reneshizzle.Emocon.Blood';
+            || appId === 'io.github.reneromero08.Emocon'
+            || appId === 'io.github.reneromero08.Emocon.Blood';
     }
 
     _onFocusWindowChanged() {

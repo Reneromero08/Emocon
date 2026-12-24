@@ -9,7 +9,7 @@ if os.environ.get("DISPLAY"):
     if os.environ.get("EGL_PLATFORM") == "wayland":
         os.environ.pop("EGL_PLATFORM", None)
 
-APP_ID = "io.github.reneshizzle.Emocon"
+APP_ID = "io.github.reneromero08.Emocon"
 DATA_DIR = os.path.dirname(os.path.abspath(__file__))
 CSS_PATH = os.path.join(DATA_DIR, "emocon", "style.css")
 

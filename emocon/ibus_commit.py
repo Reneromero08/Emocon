@@ -12,7 +12,7 @@ import os
 from gi.repository import GLib
 
 ENGINE_NAME = "emocon-commit"
-COMP_NAME = "io.github.reneshizzle.Emocon.IBus"
+COMP_NAME = "io.github.reneromero08.Emocon.IBus"
 
 
 _ENGINE_CLS = None

@@ -93,7 +93,7 @@ def pump(ms):
 
 class TestApp(Adw.Application):
     def __init__(self):
-        super().__init__(application_id="io.github.reneshizzle.Emocon.FuncCheck")
+        super().__init__(application_id="io.github.reneromero08.Emocon.FuncCheck")
 
 
 def with_win(fn):

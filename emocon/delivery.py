@@ -6,9 +6,9 @@ import time
 
 from gi.repository import Gio, GLib
 
-BRIDGE_BUS = "io.github.reneshizzle.Emocon.Bridge"
-BRIDGE_PATH = "/io/github/reneshizzle/Emocon/Bridge"
-BRIDGE_IFACE = "io.github.reneshizzle.Emocon.Bridge"
+BRIDGE_BUS = "io.github.reneromero08.Emocon.Bridge"
+BRIDGE_PATH = "/io/github/reneromero08/Emocon/Bridge"
+BRIDGE_IFACE = "io.github.reneromero08.Emocon.Bridge"
 
 
 class DeliveryController:

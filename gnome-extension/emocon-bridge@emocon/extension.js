@@ -8,7 +8,7 @@ import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const DBUS_IFACE = `
 <node>
-  <interface name="io.github.reneshizzle.Emocon.Bridge">
+  <interface name="io.github.reneromero08.Emocon.Bridge">
     <method name="Ping">
       <arg type="b" direction="out" name="ok"/>
     </method>
@@ -38,8 +38,8 @@ const DBUS_IFACE = `
 </node>
 `;
 
-const DBUS_NAME = 'io.github.reneshizzle.Emocon.Bridge';
-const DBUS_PATH = '/io/github/reneshizzle/Emocon/Bridge';
+const DBUS_NAME = 'io.github.reneromero08.Emocon.Bridge';
+const DBUS_PATH = '/io/github/reneromero08/Emocon/Bridge';
 
 export default class EmoconBridgeExtension extends Extension {
     constructor(metadata) {

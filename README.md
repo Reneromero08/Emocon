@@ -42,7 +42,7 @@ make build-blood
 - **Blood `0.0.21`** toolchain (`~/.blood/bin/blood`) + **Clang / lld** (for building `emocon-blood`)
 - **GTK4** (`libgtk-4-dev`), **libadwaita** (`libadwaita-1-dev`), **IBus** (`libibus-1.0-dev`), **libX11** (`libx11-dev`)
 - **Noto Color Emoji** font (for full Unicode Emoji 17.0 rendering)
-- **Recommended on GNOME Wayland:** companion hot-reloadable extension `gnome-extension/emocon-bridge@reneshizzle` (installed to `~/.local/share/gnome-shell/extensions/emocon-bridge@reneshizzle/` for `< 3ms` `InsertTextV2`, `FocusLastWindow`, `GetPointerMonitor`, and cross-monitor `move_frame`).
+- **Recommended on GNOME Wayland:** companion hot-reloadable extension `gnome-extension/emocon-bridge@emocon` (installed to `~/.local/share/gnome-shell/extensions/emocon-bridge@emocon/` for `< 3ms` `InsertTextV2`, `FocusLastWindow`, `GetPointerMonitor`, and cross-monitor `move_frame`).
 
 ## Configuration
 
@@ -76,7 +76,7 @@ c/                             Modular C11 GTK4 / libadwaita / IBus / X11 host
 emocon/
   style.css                    Pure-black dark theme & pure-white light theme (live hot-reloaded)
 gnome-extension/
-  emocon-bridge@reneshizzle/   Hot-reloadable GNOME Shell Wayland bridge (extension.js + bridge_impl.js)
+  emocon-bridge@emocon/   Hot-reloadable GNOME Shell Wayland bridge (extension.js + bridge_impl.js)
 data/
   emoji-test.txt               Unicode Emoji 17.0 source table
   windows_panels.json          Category ordering, Kaomoji (484) & Symbols (1,276) datasets
