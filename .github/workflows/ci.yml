@@ -72,3 +72,93 @@ jobs:
 
       - name: Build native binary
         run: blood build -o emocon-blood && ls -lh emocon-blood
+
+  macos:
+    name: macOS arm64 (experimental)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK4 & libadwaita via Homebrew
+        run: brew install gtk4 libadwaita pkg-config
+
+      - name: Cache Blood toolchain
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-${{ env.BLOOD_VERSION }}-macos-arm64
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-macos-arm64.tar.gz" -o /tmp/blood.tar.gz
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name blood | head -n1)"
+          ln -sf "$BLOOD_BIN" "$HOME/.blood/bin/blood"
+          rm -f /tmp/blood.tar.gz
+
+      - name: Configure environment
+        run: |
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | paste -sd: -)"
+          LIBS="$(pkg-config --libs-only-L gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-L//' | paste -sd: -)"
+          echo "C_INCLUDE_PATH=$INCS" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$LIBS" >> "$GITHUB_ENV"
+
+      - name: Generate emoji catalog
+        run: python3 tools/build_emoji.py
+
+      - name: Type-check Blood
+        run: blood check
+
+      - name: Build native binary
+        run: blood build -o emocon-blood && ls -lh emocon-blood
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-lld
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-python
+            unzip
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-windows-x86_64.zip" -o /tmp/blood.zip
+          unzip -q -o /tmp/blood.zip -d "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          BLOOD_DIR="$(dirname "$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name 'blood.exe' | head -n1)")"
+          echo "$(cygpath -w "$BLOOD_DIR")" >> "$GITHUB_PATH"
+          rm -f /tmp/blood.zip
+
+      - name: Configure GTK4/libadwaita paths
+        run: |
+          INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
+          LIBS="$(pkg-config --libs-only-L gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-L//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
+          echo "C_INCLUDE_PATH=$INCS" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$LIBS" >> "$GITHUB_ENV"
+
+      - name: Generate emoji catalog
+        run: python3 tools/build_emoji.py
+
+      - name: Type-check Blood
+        run: blood check
+
+      - name: Build native binary
+        run: blood build -o emocon-blood.exe && ls -lh emocon-blood.exe

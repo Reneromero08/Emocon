@@ -3,9 +3,11 @@
  * cached RAM state; this file owns only GTK widgets, X11/IBus delivery, and window lifecycle. */
 #include "emocon_internal.h"
 
+#ifdef __linux__
 #include <glib-unix.h>
-#include <math.h>
 #include <signal.h>
+#endif
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -139,9 +141,17 @@ void emocon_sync_cols_for_width(AppCtx *ctx, int w) {
 
 unsigned long emocon_get_window_xid(AppCtx *ctx) {
     GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(ctx->win));
+#ifdef __linux__
     if (surf && GDK_IS_X11_SURFACE(surf)) {
         return (unsigned long)gdk_x11_surface_get_xid(surf);
     }
+#elif defined(_WIN32)
+    if (surf && GDK_IS_WIN32_SURFACE(surf)) {
+        return (unsigned long)(uintptr_t)gdk_win32_surface_get_handle(surf);
+    }
+#else
+    (void)surf;
+#endif
     return ctx->xid;
 }
 
@@ -792,6 +802,7 @@ void emocon_hide_or_quit(AppCtx *ctx) {
     emocon_quit(ctx);
 }
 
+#ifdef __linux__
 static gboolean on_sigusr1_toggle(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx || !ctx->running || !ctx->win) return G_SOURCE_CONTINUE;
@@ -821,6 +832,7 @@ static gboolean on_sigusr1_toggle(gpointer data) {
     }
     return G_SOURCE_CONTINUE;
 }
+#endif
 
 static void on_close_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
@@ -1162,7 +1174,9 @@ uint64_t emocon_host_open(
     g_signal_connect(ctx->win, "map", G_CALLBACK(emocon_on_window_map), ctx);
     g_signal_connect(ctx->win, "close-request", G_CALLBACK(emocon_on_window_close_request), ctx);
     g_timeout_add(120, emocon_on_window_tick, ctx);
+#ifdef __linux__
     g_unix_signal_add(SIGUSR1, on_sigusr1_toggle, ctx);
+#endif
 
     if (ctx->initial_query && ctx->initial_query[0]) {
         gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), ctx->initial_query);

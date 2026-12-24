@@ -5,7 +5,11 @@
 #include "emocon_x11.h"
 
 #include <adwaita.h>
+#ifdef __linux__
 #include <gdk/x11/gdkx.h>
+#elif defined(_WIN32)
+#include <gdk/win32/gdkwin32.h>
+#endif
 #include <gtk/gtk.h>
 #include <stdbool.h>
 #include <stdint.h>

@@ -12,7 +12,25 @@ A fast, lightweight **emoji, kaomoji, and symbol picker for Linux** that types d
 - **Clean, resizable Dark & Light UI** — Pure-black Dark Mode, pure-white Light Mode, or automatic System theme; drag the corner grip to resize with live grid reflow (double-click to reset), hover the right edge to expand and drag the overlay scrollbar.
 - **Multi-monitor smart placement** — Choose **Near cursor**, **Last position**, or **Always center** (remembers whichever monitor you closed it on).
 - **Instant background toggle (`Super+.` / `Super+;`)** — Optional **Keep running in background** mode stays resident in RAM at 0% idle CPU and toggles open/closed via `SIGUSR1` in **< 15ms** (with `Ctrl+Q` to fully quit).
-- **Native speed** — Built in **Blood** and **C11 (GTK4/libadwaita)** with the entire catalog cached in RAM (~295ms cold start, < 15ms background toggle, < 0.2ms search, 544 KB binary).
+- **Native speed** — Built in **Blood** and **C11 (GTK4/libadwaita)** with the entire catalog cached in RAM (~364ms cold start, **6.2ms** warm `SIGUSR1` wake, < 0.2ms search, 554 KB Linux binary).
+
+## Benchmarks
+
+Measured locally on Linux (Xvfb `1920×2160` + `/proc/<pid>/smaps_rollup`):
+
+| Metric | Smile *(Python + GTK4 Flatpak, ref)* | Emocon **Blood + GTK4** (`main`) | Emocon **Blood + Rune** (`rune` branch, WIP) |
+|---|---:|---:|---:|
+| **Cold start** *(to visible window)* | ~700–1,200 ms | **363.8 ms** | **140.4 ms** *(2.6× faster)* |
+| **Warm `SIGUSR1` wake** *(5-run avg)* | N/A | **6.2 ms** *(min 3.6 ms)* | *(WIP)* |
+| **Private Dirty RAM** | ~60–90 MB | **47.5 MB** | **30.2 MB** *(default)* / **94.7 MB** *(opaque)* |
+| **PSS / RSS** | ~120–160 MB RSS | **75.2 MB** / 183.3 MB | **67.5–156.6 MB** / 155.9–256.5 MB |
+| **Linux binary size** | Flatpak runtime (~200+ MB) | **554 KB** *(0.26 MB gz)* | **37 MB** *(17.6 MB gz)* |
+
+> **Platform & Branch Notes:**
+> - **Linux (GNOME Wayland / X11):** Primary, daily-driven target (`main`).
+> - **Windows (`x86_64`):** Compiled automatically in CI (`msys2` UCRT64 GTK4 + native Win32 `SendInput` zero-clipboard backend); packaged as a pruned self-contained `.zip` on tagged releases.
+> - **macOS (`arm64`):** **Experimental / untested on real Apple hardware** — compiled automatically in CI (Homebrew GTK4 + CoreGraphics `CGEvent` backend) without interactive hardware verification.
+> - **`rune` branch (WIP):** An experimental GPU-rendered **Blood + [Rune](https://github.com/anomalyco/rune)** UI host lives on the [`rune`](https://github.com/Reneromero08/Emocon/tree/rune) branch. It is still a work in progress and does not yet have full feature parity with `main`.
 
 ## Quick Start
 

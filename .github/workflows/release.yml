@@ -12,7 +12,7 @@ env:
   BLOOD_VERSION: "0.0.21"
 
 jobs:
-  build:
+  linux:
     name: Linux x86_64
     runs-on: ubuntu-latest
     steps:
@@ -48,28 +48,150 @@ jobs:
           rm -f /tmp/blood.tar.gz
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Generate emoji catalog and verify tests
+      - name: Generate catalog, test, and build
         run: |
           python3 tools/build_emoji.py
           blood check
           blood test
           python3 tools/verify_fonts.py
+          blood build -o emocon-blood
 
-      - name: Build native binary
-        run: blood build -o emocon-blood
-
-      - name: Package release archive
+      - name: Package Linux archive
         run: |
           mkdir -p dist/emocon
           cp emocon-blood README.md DESIGN.md Makefile dist/emocon/
           cp -r assets data gnome-extension dist/emocon/
           tar -czf emocon-linux-x86_64.tar.gz -C dist emocon
-          sha256sum emocon-linux-x86_64.tar.gz > SHA256SUMS.txt
 
-      - name: Publish GitHub Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: emocon-linux-x86_64.tar.gz
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK4 & libadwaita via Homebrew
+        run: brew install gtk4 libadwaita pkg-config
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-macos-arm64.tar.gz" -o /tmp/blood.tar.gz
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name blood | head -n1)"
+          ln -sf "$BLOOD_BIN" "$HOME/.blood/bin/blood"
+          rm -f /tmp/blood.tar.gz
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | paste -sd: -)"
+          LIBS="$(pkg-config --libs-only-L gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-L//' | paste -sd: -)"
+          echo "C_INCLUDE_PATH=$INCS" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$LIBS" >> "$GITHUB_ENV"
+
+      - name: Build macOS binary
+        run: |
+          python3 tools/build_emoji.py
+          blood check
+          blood build -o emocon-blood
+
+      - name: Package macOS archive
+        run: |
+          mkdir -p dist/emocon
+          cp emocon-blood README.md DESIGN.md dist/emocon/
+          cp -r assets data dist/emocon/
+          tar -czf emocon-macos-arm64.tar.gz -C dist emocon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: emocon-macos-arm64.tar.gz
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-lld
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-python
+            unzip
+            zip
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-windows-x86_64.zip" -o /tmp/blood.zip
+          unzip -q -o /tmp/blood.zip -d "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          BLOOD_DIR="$(dirname "$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name 'blood.exe' | head -n1)")"
+          echo "$(cygpath -w "$BLOOD_DIR")" >> "$GITHUB_PATH"
+          rm -f /tmp/blood.zip
+          INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
+          LIBS="$(pkg-config --libs-only-L gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-L//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
+          echo "C_INCLUDE_PATH=$INCS" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$LIBS" >> "$GITHUB_ENV"
+
+      - name: Build Windows binary
+        run: |
+          python3 tools/build_emoji.py
+          blood check
+          blood build -o emocon-blood.exe
+
+      - name: Package pruned self-contained Windows zip
+        run: |
+          mkdir -p dist/emocon/share/glib-2.0/schemas
+          cp emocon-blood.exe README.md DESIGN.md dist/emocon/
+          cp -r assets data dist/emocon/
+          cp /ucrt64/share/glib-2.0/schemas/gschemas.compiled dist/emocon/share/glib-2.0/schemas/ || true
+          # Copy only the exact UCRT64 DLLs linked by emocon-blood.exe and strip them
+          ldd emocon-blood.exe | awk '/\/ucrt64\/bin\// {print $3}' | sort -u | while read -r dll; do
+            cp "$dll" dist/emocon/
+          done
+          strip --strip-unneeded dist/emocon/*.dll 2>/dev/null || true
+          (cd dist && zip -9 -r ../emocon-windows-x86_64.zip emocon)
+          ls -lh emocon-windows-x86_64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: emocon-windows-x86_64.zip
+
+  publish:
+    name: Publish GitHub Release
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum emocon-* > SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            emocon-linux-x86_64.tar.gz
-            SHA256SUMS.txt
+            artifacts/emocon-linux-x86_64.tar.gz
+            artifacts/emocon-macos-arm64.tar.gz
+            artifacts/emocon-windows-x86_64.zip
+            artifacts/SHA256SUMS.txt
