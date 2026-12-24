@@ -15,11 +15,15 @@ DEFAULT_CONFIG = {
     "auto_paste": False,
     "tone_index": 0,
     "recents_expanded": True,
+    "recent_limit": 24,
+    "theme": "dark",
     "placement_mode": "cursor",
     "close_on_pick": False,
     "always_on_top": True,
     "window_x": None,
     "window_y": None,
+    "window_w": None,
+    "window_h": None,
     "pinned_items": [],
     "custom_tags": {},
     "recent_items": [],
@@ -30,6 +34,8 @@ DEFAULT_CONFIG = {
 
 MAX_HISTORY = 48
 MAX_RECENTS = 48
+RECENT_LIMIT_CHOICES = (12, 24, 36, 48)
+THEME_CHOICES = ("dark", "light", "system")
 
 
 def _ensure_dir():
@@ -69,6 +75,13 @@ def load_config():
                         clean_tags[k] = tags
             base["custom_tags"] = clean_tags
         base["recents_expanded"] = bool(base.get("recents_expanded", True))
+        try:
+            rl = int(base.get("recent_limit", 24))
+        except (TypeError, ValueError):
+            rl = 24
+        base["recent_limit"] = rl if rl in RECENT_LIMIT_CHOICES else 24
+        if base.get("theme") not in THEME_CHOICES:
+            base["theme"] = "dark"
         if base.get("placement_mode") not in ("cursor", "remember", "center"):
             base["placement_mode"] = "cursor"
         base["close_on_pick"] = bool(base.get("close_on_pick", False))
@@ -80,6 +93,13 @@ def load_config():
                     base[coord] = int(val)
                 except (TypeError, ValueError):
                     base[coord] = None
+        for dim, lo, hi in (("window_w", 320, 1200), ("window_h", 320, 1000)):
+            val = base.get(dim)
+            if val is not None:
+                try:
+                    base[dim] = max(lo, min(hi, int(val)))
+                except (TypeError, ValueError):
+                    base[dim] = None
         try:
             ti = int(base.get("tone_index", 0))
         except (TypeError, ValueError):

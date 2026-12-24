@@ -13,16 +13,24 @@ PLACEMENT_MODES = [
     ("center", "Always center", "Open centered on screen"),
 ]
 
+THEME_MODES = [
+    ("dark", "Dark"),
+    ("light", "Light"),
+    ("system", "System"),
+]
+
 
 class SettingsPage:
-    """Sleek dark settings view inside the 360x400 Emocon panel."""
+    """In-panel settings view for Emocon."""
 
     def __init__(
         self,
         *,
         on_back,
+        on_theme_changed,
         on_placement_changed,
         on_recents_expanded_changed,
+        on_recent_limit_changed,
         on_close_on_pick_changed,
         on_always_on_top_changed,
         on_tone_changed,
@@ -30,14 +38,18 @@ class SettingsPage:
         on_reset_position,
     ):
         self._on_back = on_back
+        self._on_theme_changed = on_theme_changed
         self._on_placement_changed = on_placement_changed
         self._on_recents_expanded_changed = on_recents_expanded_changed
+        self._on_recent_limit_changed = on_recent_limit_changed
         self._on_close_on_pick_changed = on_close_on_pick_changed
         self._on_always_on_top_changed = on_always_on_top_changed
         self._on_tone_changed = on_tone_changed
         self._on_clear_recents = on_clear_recents
         self._on_reset_position = on_reset_position
 
+        self._theme_buttons = {}
+        self._limit_buttons = {}
         self._placement_buttons = {}
         self._syncing = False
 
@@ -65,6 +77,21 @@ class SettingsPage:
         title.set_halign(Gtk.Align.CENTER)
         hdr.set_center_widget(title)
         root.append(hdr)
+
+        # 0. Appearance (Dark / Light / System)
+        root.append(self._make_group_label("Appearance"))
+        theme_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        theme_card.add_css_class("emocon-settings-card")
+        theme_card.set_homogeneous(True)
+        for key, label_txt in THEME_MODES:
+            btn = Gtk.Button(label=label_txt)
+            btn.add_css_class("emocon-seg-pill")
+            btn.set_hexpand(True)
+            btn.set_can_focus(False)
+            btn.connect("clicked", lambda *_, m=key: self._select_theme(m))
+            theme_card.append(btn)
+            self._theme_buttons[key] = btn
+        root.append(theme_card)
 
         # 1. Window placement
         root.append(self._make_group_label("Window placement"))
@@ -108,6 +135,26 @@ class SettingsPage:
             "Show all used items instead of 1 row",
             self._handle_expand_toggle,
         )
+
+        # Recently used count selector
+        lim_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        lim_lbl = Gtk.Label(label="Recently used amount")
+        lim_lbl.add_css_class("emocon-setting-name")
+        lim_lbl.set_xalign(0)
+        lim_row.append(lim_lbl)
+        lim_pills = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        lim_pills.set_homogeneous(True)
+        for count in emocon_config.RECENT_LIMIT_CHOICES:
+            btn = Gtk.Button(label=str(count))
+            btn.add_css_class("emocon-seg-pill")
+            btn.set_hexpand(True)
+            btn.set_can_focus(False)
+            btn.connect("clicked", lambda *_, n=count: self._select_recent_limit(n))
+            lim_pills.append(btn)
+            self._limit_buttons[count] = btn
+        lim_row.append(lim_pills)
+        beh_card.append(lim_row)
+
         self.sw_close_on_pick = self._add_toggle_row(
             beh_card,
             "Close after picking",
@@ -144,7 +191,7 @@ class SettingsPage:
         self._clear_btn.connect("clicked", lambda *_: self._handle_clear_recents(self._clear_btn))
         act_row.append(self._clear_btn)
 
-        self._reset_pos_btn = Gtk.Button(label="Reset position")
+        self._reset_pos_btn = Gtk.Button(label="Reset window")
         self._reset_pos_btn.add_css_class("emocon-action-pill")
         self._reset_pos_btn.set_hexpand(True)
         self._reset_pos_btn.set_can_focus(False)
@@ -189,6 +236,18 @@ class SettingsPage:
         self._syncing = True
         try:
             cfg = emocon_config.load_config()
+            theme = cfg.get("theme", "dark")
+            for k, btn in self._theme_buttons.items():
+                if k == theme:
+                    btn.add_css_class("active")
+                else:
+                    btn.remove_css_class("active")
+            limit = int(cfg.get("recent_limit", 24) or 24)
+            for n, btn in self._limit_buttons.items():
+                if n == limit:
+                    btn.add_css_class("active")
+                else:
+                    btn.remove_css_class("active")
             mode = cfg.get("placement_mode", "cursor")
             for k, (btn, _dot) in self._placement_buttons.items():
                 if k == mode:
@@ -200,9 +259,25 @@ class SettingsPage:
             self.sw_always_on_top.set_active(bool(cfg.get("always_on_top", True)))
             refresh_tone_swatches(self.tone_bar, int(cfg.get("tone_index", 0) or 0))
             self._clear_btn.set_label("Clear recents")
-            self._reset_pos_btn.set_label("Reset position")
+            self._reset_pos_btn.set_label("Reset window")
         finally:
             self._syncing = False
+
+    def _select_theme(self, theme):
+        for k, btn in self._theme_buttons.items():
+            if k == theme:
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+        self._on_theme_changed(theme)
+
+    def _select_recent_limit(self, count):
+        for n, btn in self._limit_buttons.items():
+            if n == count:
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+        self._on_recent_limit_changed(count)
 
     def _select_placement(self, mode):
         for k, (btn, _dot) in self._placement_buttons.items():
@@ -235,5 +310,5 @@ class SettingsPage:
 
     def _handle_reset_pos(self, btn):
         self._on_reset_position()
-        btn.set_label("Centered ✓")
-        GLib.timeout_add(1500, lambda: (btn.set_label("Reset position"), False)[1])
+        btn.set_label("Reset ✓")
+        GLib.timeout_add(1500, lambda: (btn.set_label("Reset window"), False)[1])

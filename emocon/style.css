@@ -526,3 +526,273 @@ scrolledwindow.emocon-scroll > scrollbar.overlay-indicator > range > trough > sl
 .emocon-footer-label.active {
   color: #cfcfcf;
 }
+
+.emocon-resize-grip {
+  color: #777777;
+}
+
+.emocon-seg-pill {
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: none;
+  color: #bdbdbd;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 80ms ease, border-color 80ms ease, color 80ms ease;
+}
+
+.emocon-seg-pill:hover {
+  background-color: rgba(255, 255, 255, 0.10);
+  color: #ffffff;
+}
+
+.emocon-seg-pill.active {
+  background-color: rgba(76, 194, 255, 0.16);
+  border-color: rgba(76, 194, 255, 0.55);
+  color: #4cc2ff;
+}
+
+/* ----------------------------------------------------------- light theme */
+
+window.emocon-root.light {
+  color: #161616;
+}
+
+window.emocon-root.light .emocon-panel {
+  background-color: #f6f6f7;
+  color: #161616;
+  border: 1px solid #dcdce0;
+}
+
+window.emocon-root.light .emocon-title {
+  color: #161616;
+}
+
+window.emocon-root.light .emocon-closebtn {
+  color: #5a5a5e;
+}
+
+window.emocon-root.light .emocon-closebtn:hover {
+  background-color: rgba(0, 0, 0, 0.07);
+  color: #111111;
+}
+
+window.emocon-root.light .emocon-closebtn.active {
+  background-color: rgba(0, 120, 212, 0.12);
+  color: #0067b8;
+}
+
+window.emocon-root.light .emocon-tabstrip {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+window.emocon-root.light .emocon-toptab {
+  color: #606066;
+}
+
+window.emocon-root.light .emocon-toptab:hover {
+  background-color: rgba(0, 0, 0, 0.05);
+  color: #161616;
+}
+
+window.emocon-root.light .emocon-toptab.active {
+  color: #111111;
+}
+
+window.emocon-root.light .emocon-toolstrip {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.07);
+}
+
+window.emocon-root.light .emocon-tab,
+window.emocon-root.light .emocon-chipbtn,
+window.emocon-root.light .emocon-scrollbtn {
+  color: #55555a;
+}
+
+window.emocon-root.light .emocon-tab:hover,
+window.emocon-root.light .emocon-chipbtn:hover,
+window.emocon-root.light .emocon-scrollbtn:hover {
+  background-color: rgba(0, 0, 0, 0.06);
+  color: #111111;
+}
+
+window.emocon-root.light .emocon-tabindicator,
+window.emocon-root.light .emocon-chipindicator {
+  background-color: #0078d4;
+}
+
+window.emocon-root.light .emocon-tabindicator.inactive,
+window.emocon-root.light .emocon-chipindicator.inactive {
+  background-color: transparent;
+}
+
+window.emocon-root.light .emocon-search {
+  background-color: #ffffff;
+  color: #161616;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-bottom: 2px solid rgba(0, 120, 212, 0.65);
+}
+
+window.emocon-root.light .emocon-search:focus-within {
+  background-color: #ffffff;
+  border-color: rgba(0, 120, 212, 0.45);
+  border-bottom: 2px solid #0078d4;
+}
+
+window.emocon-root.light .emocon-search image {
+  color: #66666c;
+}
+
+window.emocon-root.light .emocon-search placeholder {
+  color: #888890;
+}
+
+window.emocon-root.light .emocon-section,
+window.emocon-root.light .emocon-settings-title,
+window.emocon-root.light .emocon-sheet-title {
+  color: #1c1c1e;
+}
+
+window.emocon-root.light .emocon-action-pill {
+  background-color: rgba(0, 0, 0, 0.05);
+  border: 1px solid rgba(0, 0, 0, 0.10);
+  color: #3a3a3e;
+}
+
+window.emocon-root.light .emocon-action-pill:hover {
+  background-color: rgba(0, 0, 0, 0.10);
+  color: #111111;
+}
+
+window.emocon-root.light .emocon-action-pill.pinned {
+  background-color: rgba(0, 120, 212, 0.14);
+  border-color: rgba(0, 120, 212, 0.45);
+  color: #0067b8;
+}
+
+window.emocon-root.light .emocon-section-divider {
+  background-color: rgba(0, 0, 0, 0.08);
+}
+
+window.emocon-root.light .emocon-cell:hover {
+  background-color: rgba(0, 0, 0, 0.07);
+}
+
+window.emocon-root.light .emocon-cell:focus-visible,
+window.emocon-root.light .emocon-cell.cell-selected {
+  border-color: rgba(0, 120, 212, 0.55);
+}
+
+window.emocon-root.light .emocon-kaocell,
+window.emocon-root.light .emocon-symcell {
+  background-color: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.10);
+  color: #1c1c1e;
+}
+
+window.emocon-root.light .emocon-kaocell:hover,
+window.emocon-root.light .emocon-symcell:hover {
+  background-color: #ececef;
+  border-color: rgba(0, 0, 0, 0.18);
+}
+
+window.emocon-root.light .emocon-kaocell.cell-selected,
+window.emocon-root.light .emocon-symcell.cell-selected {
+  border-color: rgba(0, 120, 212, 0.75);
+}
+
+window.emocon-root.light .emocon-cell-flash {
+  background-color: rgba(0, 120, 212, 0.22);
+}
+
+window.emocon-root.light .emocon-settings-card {
+  background-color: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.09);
+}
+
+window.emocon-root.light .emocon-choice-row:hover {
+  background-color: rgba(0, 0, 0, 0.04);
+}
+
+window.emocon-root.light .emocon-choice-row.active {
+  background-color: rgba(0, 120, 212, 0.10);
+  border-color: rgba(0, 120, 212, 0.40);
+}
+
+window.emocon-root.light .emocon-choice-dot {
+  border-color: rgba(0, 0, 0, 0.25);
+}
+
+window.emocon-root.light .emocon-choice-row.active .emocon-choice-dot {
+  border-color: #0078d4;
+  background-color: #0078d4;
+}
+
+window.emocon-root.light .emocon-setting-name {
+  color: #1c1c1e;
+}
+
+window.emocon-root.light .emocon-setting-desc {
+  color: #6b6b70;
+}
+
+window.emocon-root.light .emocon-seg-pill {
+  background-color: rgba(0, 0, 0, 0.04);
+  border: 1px solid rgba(0, 0, 0, 0.10);
+  color: #444448;
+}
+
+window.emocon-root.light .emocon-seg-pill:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+  color: #111111;
+}
+
+window.emocon-root.light .emocon-seg-pill.active {
+  background-color: rgba(0, 120, 212, 0.14);
+  border-color: rgba(0, 120, 212, 0.50);
+  color: #0067b8;
+}
+
+window.emocon-root.light .emocon-danger-pill {
+  background-color: rgba(210, 45, 45, 0.09);
+  border-color: rgba(210, 45, 45, 0.30);
+  color: #c62828;
+}
+
+window.emocon-root.light .emocon-danger-pill:hover {
+  background-color: rgba(210, 45, 45, 0.16);
+  color: #a31515;
+}
+
+window.emocon-root.light .emocon-sheet {
+  background-color: #ededf0;
+  border-top: 1px solid rgba(0, 0, 0, 0.10);
+}
+
+window.emocon-root.light .emocon-sheet-close {
+  color: #55555a;
+}
+
+window.emocon-root.light .emocon-sheet-close:hover {
+  background-color: rgba(0, 0, 0, 0.08);
+  color: #111111;
+}
+
+window.emocon-root.light .emocon-footer {
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+window.emocon-root.light .emocon-footer-label {
+  color: #77777e;
+}
+
+window.emocon-root.light .emocon-footer-label.active {
+  color: #222226;
+}
+
+window.emocon-root.light .emocon-resize-grip {
+  color: #66666c;
+}

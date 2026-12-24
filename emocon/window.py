@@ -53,16 +53,24 @@ class PickerWindow(Adw.ApplicationWindow):
         self.catalog = EmojiCatalog(emoji_data=emoji_data)
         self.panels = self.catalog.panels
         size = self.panels.get("panel_size", [360, 400])
-        self._panel_w = int(size[0])
-        self._panel_h = int(size[1])
-        self.set_default_size(self._panel_w, self._panel_h)
-        self.set_resizable(False)
-        self.set_decorated(False)
-        self.add_css_class("emocon-root")
-        self.add_css_class("dark")
-        _load_css()
+        self._default_panel_w = int(size[0])
+        self._default_panel_h = int(size[1])
 
         cfg = emocon_config.load_config()
+        self._panel_w = int(cfg.get("window_w") or self._default_panel_w)
+        self._panel_h = int(cfg.get("window_h") or self._default_panel_h)
+        self.set_default_size(self._panel_w, self._panel_h)
+        self.set_size_request(320, 340)
+        self.set_resizable(True)
+        self.set_decorated(False)
+        self.add_css_class("emocon-root")
+        _load_css()
+
+        self._theme_mode = cfg.get("theme", "dark")
+        self._style_manager = Adw.StyleManager.get_default()
+        self._style_manager.connect("notify::dark", self._on_system_dark_changed)
+        self._apply_theme(self._theme_mode)
+
         self._placement_mode = cfg.get("placement_mode", "cursor")
         self._close_on_pick = bool(cfg.get("close_on_pick", False))
         self._always_on_top = bool(cfg.get("always_on_top", True))
@@ -71,6 +79,13 @@ class PickerWindow(Adw.ApplicationWindow):
             if cfg.get("window_x") is not None and cfg.get("window_y") is not None
             else None
         )
+        self._saved_size = (
+            (cfg["window_w"], cfg["window_h"])
+            if cfg.get("window_w") is not None and cfg.get("window_h") is not None
+            else None
+        )
+        self._last_observed_size = (self._panel_w, self._panel_h)
+        self._size_stable_ticks = 0
         self._pos_applied = False
         self._initial_placed_pos = None
         self._last_observed_pos = None
@@ -394,7 +409,58 @@ class PickerWindow(Adw.ApplicationWindow):
                     self._pos_stable_ticks += 1
                     if self._pos_stable_ticks == 5:
                         self._save_window_position(pos)
+        self._sync_window_size()
         return True
+
+    def _sync_window_size(self):
+        w = self.get_width()
+        h = self.get_height()
+        if w < 300 or h < 300:
+            return
+        cur = (int(w), int(h))
+        if cur[0] != self._panel_w or cur[1] != self._panel_h:
+            self._panel_w, self._panel_h = cur
+            self._reflow_grids_for_width(cur[0])
+        if cur != self._last_observed_size:
+            self._last_observed_size = cur
+            self._size_stable_ticks = 0
+        elif cur != self._saved_size and cur != (self._default_panel_w, self._default_panel_h):
+            self._size_stable_ticks += 1
+            if self._size_stable_ticks == 5:
+                self._saved_size = cur
+                emocon_config.update_config(window_w=cur[0], window_h=cur[1])
+
+    def _reflow_grids_for_width(self, width):
+        avail = max(280, int(width) - 34)
+        emoji_cols = max(5, (avail + 5) // 55)
+        kao_cols = max(2, (avail + 6) // 110)
+        sym_cols = max(5, (avail + 5) // 54)
+        self.emoji_page.set_grid_cols(emoji_cols)
+        self.kaomoji_page.set_grid_cols(kao_cols)
+        self.symbols_page.set_grid_cols(sym_cols)
+
+    def _apply_theme(self, mode):
+        self._theme_mode = mode if mode in emocon_config.THEME_CHOICES else "dark"
+        sm = self._style_manager
+        if self._theme_mode == "dark":
+            sm.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+            is_dark = True
+        elif self._theme_mode == "light":
+            sm.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+            is_dark = False
+        else:
+            sm.set_color_scheme(Adw.ColorScheme.DEFAULT)
+            is_dark = bool(sm.get_dark())
+        if is_dark:
+            self.add_css_class("dark")
+            self.remove_css_class("light")
+        else:
+            self.add_css_class("light")
+            self.remove_css_class("dark")
+
+    def _on_system_dark_changed(self, *_args):
+        if self._theme_mode == "system":
+            self._apply_theme("system")
 
     # --------------------------------------------------------------- build UI
 
@@ -489,8 +555,10 @@ class PickerWindow(Adw.ApplicationWindow):
 
         self.settings_page = SettingsPage(
             on_back=lambda: self.toggle_settings(False),
+            on_theme_changed=self._on_theme_changed,
             on_placement_changed=self._on_placement_changed,
             on_recents_expanded_changed=self._on_recents_expanded_setting,
+            on_recent_limit_changed=self._on_recent_limit_changed,
             on_close_on_pick_changed=self._on_close_on_pick_changed,
             on_always_on_top_changed=self._on_always_on_top_changed,
             on_tone_changed=self.set_tone,
@@ -522,8 +590,8 @@ class PickerWindow(Adw.ApplicationWindow):
         )
         root.append(self.action_sheet.revealer)
 
-        # Compact 1-line hover footer
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        # Compact 1-line hover footer + subtle bottom-right resize grip
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         footer.add_css_class("emocon-footer")
         self._footer_default_hint = "Right-click to pin, tag, or pick tone"
         self.footer_label = Gtk.Label(label=self._footer_default_hint)
@@ -533,7 +601,23 @@ class PickerWindow(Adw.ApplicationWindow):
         self.footer_label.set_max_width_chars(1)
         self.footer_label.set_ellipsize(3)
         footer.append(self.footer_label)
+
+        grip = Gtk.DrawingArea()
+        grip.add_css_class("emocon-resize-grip")
+        grip.set_content_width(14)
+        grip.set_content_height(14)
+        grip.set_valign(Gtk.Align.END)
+        grip.set_cursor_from_name("se-resize")
+        grip.set_draw_func(self._draw_resize_grip)
+        grip_click = Gtk.GestureClick()
+        grip_click.set_button(1)
+        grip_click.connect("pressed", self._on_resize_grip_pressed)
+        grip.add_controller(grip_click)
+        footer.append(grip)
         root.append(footer)
+
+        if self._panel_w != self._default_panel_w:
+            self._reflow_grids_for_width(self._panel_w)
 
         keys = Gtk.EventControllerKey.new()
         keys.connect("key-pressed", self._on_key_pressed)
@@ -663,6 +747,41 @@ class PickerWindow(Adw.ApplicationWindow):
             self._release_search_focus()
         self._refresh_page_chrome()
 
+    @staticmethod
+    def _draw_resize_grip(area, cr, w, h):
+        c = area.get_color()
+        cr.set_source_rgba(c.red, c.green, c.blue, 0.45)
+        cr.set_line_width(1.2)
+        cr.set_line_cap(1)
+        for offset in (4.0, 8.0, 12.0):
+            cr.move_to(w - offset, h - 1.5)
+            cr.line_to(w - 1.5, h - offset)
+        cr.stroke()
+
+    def _on_resize_grip_pressed(self, gesture, _n_press, _x, _y):
+        try:
+            surface = self.get_surface()
+            if surface is None or not hasattr(surface, "begin_resize"):
+                return
+            ev = gesture.get_current_event()
+            device = gesture.get_device()
+            ts = int(gesture.get_current_event_time() or 0)
+            rx, ry = 0.0, 0.0
+            if ev is not None:
+                ok, ex, ey = ev.get_position()
+                if ok:
+                    rx, ry = float(ex), float(ey)
+            surface.begin_resize(Gdk.SurfaceEdge.SOUTH_EAST, device, 1, rx, ry, ts)
+        except Exception:
+            pass
+
+    def _on_theme_changed(self, mode):
+        self._apply_theme(mode)
+        emocon_config.update_config(theme=self._theme_mode)
+
+    def _on_recent_limit_changed(self, limit):
+        self.emoji_page.set_recent_limit(limit)
+
     def _on_placement_changed(self, mode):
         self._placement_mode = mode
         emocon_config.update_config(placement_mode=mode)
@@ -687,7 +806,16 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def reset_saved_position(self):
         self._saved_pos = None
-        emocon_config.update_config(window_x=None, window_y=None)
+        self._saved_size = None
+        self._panel_w = self._default_panel_w
+        self._panel_h = self._default_panel_h
+        self._last_observed_size = (self._panel_w, self._panel_h)
+        self._size_stable_ticks = 0
+        emocon_config.update_config(
+            window_x=None, window_y=None, window_w=None, window_h=None
+        )
+        self.set_default_size(self._panel_w, self._panel_h)
+        self._reflow_grids_for_width(self._panel_w)
         if self._xid:
             center = self._center_on_monitor()
             if center is not None:
@@ -881,7 +1009,11 @@ class PickerWindow(Adw.ApplicationWindow):
         return self._pages[self.page].get_buttons()
 
     def _grid_columns(self):
-        return 3 if self.page == "kaomoji" else 6
+        if self.page == "kaomoji":
+            return self.kaomoji_page.cols
+        if self.page == "symbols":
+            return self.symbols_page.cols
+        return self.emoji_page.cols
 
     def _select_grid_index(self, buttons, idx):
         if not buttons:

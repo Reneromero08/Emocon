@@ -383,19 +383,21 @@ def get_window_position(xid):
         return None
 
 
-def set_position_hint(xid, x, y, w=360, h=400):
-    """Set WM_NORMAL_HINTS USPosition/PPosition before mapping so Mutter honors (x, y)."""
+def set_position_hint(xid, x, y, w=360, h=400, min_w=320, min_h=340):
+    """Set WM_NORMAL_HINTS USPosition/PPosition + PMinSize so Mutter honors (x, y) and resizing."""
     try:
         lib, disp = _get_lib()
         if not disp or not xid:
             return False
         sh = _XSizeHints()
-        # USPosition(1) | PPosition(4) | PSize(8) | PWinGravity(512)
-        sh.flags = 1 | 4 | 8 | 512
+        # USPosition(1) | PPosition(4) | PSize(8) | PMinSize(16) | PWinGravity(512)
+        sh.flags = 1 | 4 | 8 | 16 | 512
         sh.x = int(x)
         sh.y = int(y)
         sh.width = int(w)
         sh.height = int(h)
+        sh.min_width = int(min_w)
+        sh.min_height = int(min_h)
         sh.win_gravity = 1  # NorthWestGravity
         lib.XSetWMNormalHints(disp, int(xid), ctypes.byref(sh))
         lib.XMoveWindow(disp, int(xid), int(x), int(y))

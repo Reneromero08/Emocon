@@ -75,7 +75,12 @@ class EmojiPage:
         cfg = emocon_config.load_config()
         self.tone_index = max(0, min(5, int(cfg.get("tone_index", 0) or 0)))
         self.recents_expanded = bool(cfg.get("recents_expanded", True))
+        self.recent_limit = int(cfg.get("recent_limit", 24) or 24)
         self.custom_tags = dict(cfg.get("custom_tags", {}) or {})
+        self.cols = MIXED_GRID_COLS
+        self._pinned_section_widget = None
+        self._recent_section_widget = None
+        self._category_buttons = []
 
         # Load pinned_items (emoji + kaomoji + symbol)
         self.pinned_items = []
@@ -240,6 +245,7 @@ class EmojiPage:
 
     def _build_emoji_grid(self, entries, parent, apply_tone=True, selected=False, target_list=None):
         grid = Gtk.Grid()
+        grid.set_column_homogeneous(True)
         grid.set_column_spacing(0)
         grid.set_row_spacing(4)
         grid.add_css_class("emocon-grid")
@@ -247,23 +253,32 @@ class EmojiPage:
         grid.set_margin_end(14)
         grid.set_margin_top(6)
         out = target_list if target_list is not None else self._buttons
+        cols = self.cols
         for i, base in enumerate(entries):
             shown = self.catalog.display_entry(base, self.tone_index, apply_tone=apply_tone)
             btn = self._make_emoji_button(shown, base_entry=base, selected=(selected and i == 0))
-            grid.attach(btn, i % 6, i // 6, 1, 1)
+            btn.set_hexpand(True)
+            grid.attach(btn, i % cols, i // cols, 1, 1)
             out.append(btn)
+        if 0 < len(entries) < cols:
+            for c in range(len(entries), cols):
+                sp = Gtk.Box()
+                sp.set_size_request(54, 1)
+                sp.set_hexpand(True)
+                grid.attach(sp, c, 0, 1, 1)
         parent.append(grid)
         return grid
 
     # ------------------------------------------------------------ unified recents
 
     def _visible_recent_items(self):
-        total = len(self.recent_items)
+        capped = self.recent_items[: self.recent_limit]
+        total = len(capped)
         if not self._has_user_recents:
-            return self.recent_items[:DEFAULT_STARTER_COUNT], total
+            return capped[:DEFAULT_STARTER_COUNT], total
         if self.recents_expanded:
-            return self.recent_items[: emocon_config.MAX_RECENTS], total
-        return self.recent_items[:COLLAPSED_RECENT_COUNT], total
+            return capped, total
+        return capped[:COLLAPSED_RECENT_COUNT], total
 
     def _make_recent_item_button(self, item, span=1, selected=False):
         kind = item["kind"]
@@ -358,19 +373,20 @@ class EmojiPage:
         # we only want strict 6-column width: add 6 zero-height spacers in row 0, items start row 1?
         # Even cleaner: set exact width via spacers only when total cols < 6, or pack items from row 0
         # and pad remaining cols of row 0 with invisible spacers if row == 0 and col < 6.
+        cols = self.cols
         row = 0
         col = 0
         max_col = 0
         first_rendered = True
         for item in items:
-            span = _mixed_item_span(item)
+            span = min(cols, _mixed_item_span(item))
             btn = self._make_recent_item_button(
                 item, span=span, selected=(selected_first and first_rendered)
             )
             if btn is None:
                 continue
             first_rendered = False
-            if col + span > MIXED_GRID_COLS:
+            if col + span > cols:
                 row += 1
                 col = 0
             grid.attach(btn, col, row, span, 1)
@@ -379,10 +395,10 @@ class EmojiPage:
                 max_col = col
             btns.append(btn)
 
-        # Anchor all 6 columns when fewer than 6 columns were populated so items
+        # Anchor all columns when fewer than `cols` columns were populated so items
         # never stretch wider than their systemic column width.
-        if 0 < max_col < MIXED_GRID_COLS:
-            for c in range(max_col, MIXED_GRID_COLS):
+        if 0 < max_col < cols:
+            for c in range(max_col, cols):
                 spacer = Gtk.Box()
                 spacer.set_size_request(MIXED_CELL_W, 1)
                 spacer.set_hexpand(True)
@@ -478,7 +494,31 @@ class EmojiPage:
         self.recents_expanded = bool(expanded)
         emocon_config.update_config(recents_expanded=self.recents_expanded)
         if not self.query.strip() and self.active_category == self.default_category:
-            self.render()
+            self._refresh_recents_in_place()
+
+    def set_recent_limit(self, limit):
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            return
+        if limit not in emocon_config.RECENT_LIMIT_CHOICES:
+            return
+        self.recent_limit = limit
+        emocon_config.update_config(recent_limit=limit)
+        if not self.query.strip() and self.active_category == self.default_category:
+            self._refresh_recents_in_place()
+
+    def set_grid_cols(self, cols):
+        cols = max(5, int(cols))
+        if cols == self.cols:
+            return
+        self.cols = cols
+        self._cat_cache.clear()
+        adj = self.scroll.get_vadjustment()
+        saved_v = adj.get_value() if adj is not None else 0.0
+        self.render()
+        if adj is not None and saved_v > 0:
+            GLib.idle_add(lambda v=saved_v: (adj.set_value(min(v, max(0.0, adj.get_upper() - adj.get_page_size()))), False)[1])
 
     def clear_recents(self):
         self._has_user_recents = False
@@ -489,7 +529,7 @@ class EmojiPage:
         emocon_config.update_config(recent_items=[], emoji_recent=[])
         emocon_config.clear_history()
         if not self.query.strip() and self.active_category == self.default_category:
-            self.render()
+            self._refresh_recents_in_place()
 
     def record_recent_item(self, kind, value):
         if kind == "emoji" and value not in self.catalog.by_hex:
@@ -517,10 +557,45 @@ class EmojiPage:
     def record_recent(self, hexcode):
         self.record_recent_item("emoji", hexcode)
 
-    def _idle_refresh_recents(self):
+    def _refresh_recents_in_place(self):
+        """Swap only the Recently Used section without resetting scroll position."""
         if self.query.strip() or self.active_category != self.default_category:
-            return False
-        self.render()
+            return
+        adj = self.scroll.get_vadjustment()
+        old_val = float(adj.get_value()) if adj is not None else 0.0
+        old_sec = self._recent_section_widget
+        old_h = old_sec.get_height() if old_sec is not None else 0
+
+        new_sec, recent_btns = self._build_recent_section(
+            selected_first=(not self._pinned_buttons)
+        )
+
+        if old_sec is not None and old_sec.get_parent() is self.content_box:
+            if new_sec is not None:
+                self.content_box.insert_child_after(new_sec, old_sec)
+            self.content_box.remove(old_sec)
+        elif new_sec is not None:
+            if self._pinned_section_widget is not None and self._pinned_section_widget.get_parent() is self.content_box:
+                self.content_box.insert_child_after(new_sec, self._pinned_section_widget)
+            else:
+                self.content_box.prepend(new_sec)
+
+        self._recent_section_widget = new_sec
+        self._recent_buttons = recent_btns
+        self._buttons = list(self._pinned_buttons) + list(self._recent_buttons) + list(self._category_buttons)
+
+        if adj is not None and old_val > 0.0:
+            def _restore_scroll():
+                new_h = new_sec.get_height() if new_sec is not None else 0
+                delta = (new_h - old_h) if (old_h > 0 and new_h > 0) else 0
+                max_v = max(0.0, adj.get_upper() - adj.get_page_size())
+                adj.set_value(max(0.0, min(old_val + delta, max_v)))
+                return False
+
+            GLib.idle_add(_restore_scroll)
+
+    def _idle_refresh_recents(self):
+        self._refresh_recents_in_place()
         return False
 
     # ------------------------------------------------------------ rendering
@@ -585,6 +660,9 @@ class EmojiPage:
         self._buttons = []
         self._pinned_buttons = []
         self._recent_buttons = []
+        self._category_buttons = []
+        self._pinned_section_widget = None
+        self._recent_section_widget = None
         self.filtered = []
 
         if self.query.strip():
@@ -595,12 +673,14 @@ class EmojiPage:
             psec, pinned_btns = self._build_pinned_section()
             if psec is not None:
                 self.content_box.append(psec)
+                self._pinned_section_widget = psec
                 self._pinned_buttons = pinned_btns
                 self._buttons.extend(pinned_btns)
 
             sec, recent_btns = self._build_recent_section(selected_first=(not self._buttons))
             if sec is not None:
                 self.content_box.append(sec)
+                self._recent_section_widget = sec
                 self._recent_buttons = recent_btns
                 self._buttons.extend(recent_btns)
 
@@ -608,6 +688,7 @@ class EmojiPage:
             self.active_category, selected_first=(not self._buttons)
         )
         self.tone_bar = cached["tone_bar"]
+        self._category_buttons = list(cached["buttons"])
         self._buttons.extend(cached["buttons"])
         self.content_box.append(cached["box"])
 

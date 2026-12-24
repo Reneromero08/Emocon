@@ -171,12 +171,43 @@ class IBusCommitter:
                 pass
         return False
 
+    def _get_global_engine_name(self):
+        """Read IBus GlobalEngine name via D-Bus without triggering libibus C warnings."""
+        if not (self._bus and self._bus.is_connected()):
+            return None
+        try:
+            from gi.repository import Gio
+
+            conn = self._bus.get_connection()
+            if conn is None:
+                return None
+            res = conn.call_sync(
+                "org.freedesktop.IBus",
+                "/org/freedesktop/IBus",
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                GLib.Variant("(ss)", ("org.freedesktop.IBus", "GlobalEngine")),
+                GLib.VariantType("(v)"),
+                Gio.DBusCallFlags.NONE,
+                200,
+                None,
+            )
+            if not res:
+                return None
+            val = res.unpack()[0]
+            # IBusEngineDesc serialized as (sa{sv}sssssssssssss...) where name is field 2
+            if isinstance(val, tuple) and len(val) >= 3 and isinstance(val[2], str):
+                return val[2]
+        except Exception:
+            return None
+        return None
+
     def restore_sync(self):
         if not (self._bus and self._bus.is_connected()):
             return
         try:
-            ge = self._bus.get_global_engine()
-            if ge and ge.get_name() == ENGINE_NAME and self._prev_engine:
+            name = self._get_global_engine_name()
+            if name == ENGINE_NAME and self._prev_engine:
                 self._bus.set_global_engine(self._prev_engine)
         except Exception:
             pass
@@ -195,11 +226,9 @@ class IBusCommitter:
                 self._flush_queue()
                 return True
 
-            ge = self._bus.get_global_engine()
-            if ge is not None:
-                name = ge.get_name()
-                if name and name != ENGINE_NAME:
-                    self._prev_engine = name
+            name = self._get_global_engine_name()
+            if name and name != ENGINE_NAME:
+                self._prev_engine = name
 
             self._queue.append(text)
             self._bus.set_global_engine_async(ENGINE_NAME, -1, None, None)

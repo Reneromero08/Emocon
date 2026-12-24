@@ -121,11 +121,26 @@ class TextGridPage:
         buttons = []
         for i, text in enumerate(items):
             btn = self._make_item_button(text)
+            btn.set_hexpand(True)
             if selected_first and i == 0:
                 btn.add_css_class("cell-selected")
             grid.attach(btn, i % self.cols, i // self.cols, 1, 1)
             buttons.append(btn)
+        if 0 < len(items) < self.cols:
+            for c in range(len(items), self.cols):
+                sp = Gtk.Box()
+                sp.set_size_request(self.cell_w, 1)
+                sp.set_hexpand(True)
+                grid.attach(sp, c, 0, 1, 1)
         return grid, buttons
+
+    def set_grid_cols(self, cols):
+        cols = max(2, int(cols))
+        if cols == self.cols:
+            return
+        self.cols = cols
+        if self._built:
+            self.render()
 
     def render(self):
         clear_box(self.content_box)
@@ -184,10 +199,21 @@ class TextGridPage:
     def _rebuild_recent_only(self):
         if self._recent_grid is None:
             return
+        adj = self.widget.get_vadjustment()
+        old_val = float(adj.get_value()) if adj is not None else 0.0
         clear_box(self._recent_grid)
         for i, text in enumerate(self.recent):
             btn = self._make_item_button(text)
+            btn.set_hexpand(True)
             self._recent_grid.attach(btn, i % self.cols, i // self.cols, 1, 1)
+        if 0 < len(self.recent) < self.cols:
+            for c in range(len(self.recent), self.cols):
+                sp = Gtk.Box()
+                sp.set_size_request(self.cell_w, 1)
+                sp.set_hexpand(True)
+                self._recent_grid.attach(sp, c, 0, 1, 1)
+        if adj is not None and old_val > 0.0:
+            GLib.idle_add(lambda v=old_val: (adj.set_value(min(v, max(0.0, adj.get_upper() - adj.get_page_size()))), False)[1])
 
     def select_chip(self, name):
         if name not in self.panels.get(self.order_key, []):
