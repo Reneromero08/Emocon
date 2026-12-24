@@ -1950,6 +1950,20 @@ static gboolean reinforce_initial_pos_cb(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static void write_next_pos_hint(int x, int y) {
+    const char *cfg = g_get_user_config_dir();
+    if (!cfg || !*cfg) return;
+    char dir[512], path[576];
+    snprintf(dir, sizeof(dir), "%s/emocon", cfg);
+    g_mkdir_with_parents(dir, 0755);
+    snprintf(path, sizeof(path), "%s/next_pos.json", dir);
+    FILE *fp = fopen(path, "w");
+    if (fp) {
+        fprintf(fp, "{\"x\":%d,\"y\":%d}\n", x, y);
+        fclose(fp);
+    }
+}
+
 static void on_window_realize(GtkWidget *w, gpointer data) {
     (void)w;
     AppCtx *ctx = (AppCtx *)data;
@@ -1960,6 +1974,7 @@ static void on_window_realize(GtkWidget *w, gpointer data) {
         if (compute_initial_pos(ctx, &tx, &ty)) {
             ctx->init_tx = tx; ctx->init_ty = ty;
             ctx->has_init_target = true;
+            write_next_pos_hint(tx, ty);
             emocon_x11_set_position_hint(xid, tx, ty, ctx->panel_w, ctx->panel_h, 320, 340);
         }
     }

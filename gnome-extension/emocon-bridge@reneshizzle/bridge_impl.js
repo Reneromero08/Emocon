@@ -2,6 +2,8 @@
  * Edits to this file are automatically reloaded by extension.js via
  * cache-busted dynamic import (`bridge_impl.js?v=<timestamp>`). */
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -54,18 +56,48 @@ export class EmoconBridgeImpl {
         }
     }
 
+    _readNextPos() {
+        try {
+            const path = GLib.build_filenamev([GLib.get_user_config_dir(), 'emocon', 'next_pos.json']);
+            const file = Gio.File.new_for_path(path);
+            const [ok, bytes] = file.load_contents(null);
+            if (!ok || !bytes)
+                return null;
+            const txt = new TextDecoder('utf-8').decode(bytes);
+            const obj = JSON.parse(txt);
+            if (typeof obj.x === 'number' && typeof obj.y === 'number')
+                return { x: Math.round(obj.x), y: Math.round(obj.y) };
+        } catch (_e) {
+            // ignore
+        }
+        return null;
+    }
+
     _onWindowCreated(_display, window) {
         try {
-            const actor = window.get_compositor_private();
-            if (!actor)
-                return;
-            actor.connect('realize', () => {
+            const applyPos = () => {
                 try {
-                    if (this._isEmoconWindow(window))
-                        window.make_above();
+                    if (!this._isEmoconWindow(window))
+                        return;
+                    window.make_above();
+                    const pos = this._readNextPos();
+                    if (pos)
+                        window.move_frame(false, pos.x, pos.y);
                 } catch (_e) {
                     // ignore
                 }
+            };
+            const actor = window.get_compositor_private();
+            if (actor) {
+                actor.connect('realize', applyPos);
+            }
+            GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                applyPos();
+                return GLib.SOURCE_REMOVE;
+            });
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+                applyPos();
+                return GLib.SOURCE_REMOVE;
             });
         } catch (_e) {
             // ignore
