@@ -27,6 +27,10 @@ window.emocon-root.csd {
 
 /* ------------------------------------------------------------ title row */
 
+.emocon-logo {
+  transform: translateY(3px);
+}
+
 .emocon-title {
   color: #e8e8e8;
   font-size: 13px;

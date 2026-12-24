@@ -927,7 +927,7 @@ uint64_t emocon_host_open(
     gtk_image_set_pixel_size(GTK_IMAGE(logo), 22);
     gtk_widget_set_halign(logo, GTK_ALIGN_START);
     gtk_widget_set_valign(logo, GTK_ALIGN_CENTER);
-    gtk_widget_set_margin_bottom(logo, 2);
+    gtk_widget_add_css_class(logo, "emocon-logo");
     gtk_box_append(GTK_BOX(trow), logo);
     GtkWidget *title = gtk_label_new("Emocon");
     gtk_widget_add_css_class(title, "emocon-title");
