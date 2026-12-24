@@ -25,8 +25,8 @@ Measured locally on Linux (Xvfb `1920×2160` + `/proc/<pid>/smaps_rollup`):
 |---|---:|---:|---:|
 | **Cold start** *(to visible window)* | ~700–1,200 ms | **363.8 ms** | **140.4 ms** *(2.6× faster)* |
 | **Warm `SIGUSR1` wake** *(5-run avg)* | N/A | **6.2 ms** *(min 3.6 ms)* | *(WIP)* |
-| **Private Dirty RAM** | ~60–90 MB | **47.5 MB** | **30.2 MB** *(default)* / **94.7 MB** *(opaque)* |
-| **PSS / RSS** | ~120–160 MB RSS | **75.2 MB** / 183.3 MB | **67.5–156.6 MB** / 155.9–256.5 MB |
+| **Visible RAM** *(Private Dirty / PSS / RSS)* | ~60–90 MB / — / ~120–160 MB | **47.5 MB** / **75.2 MB** / 183.3 MB | **30.2 MB** / **67.5 MB** / 155.9 MB *(default)* |
+| **Background / hidden RAM & idle CPU** | N/A *(exits on close)* | **47.5 MB** / **75.3 MB** / 183.3 MB · **0.0% CPU** | *(WIP)* |
 | **Linux binary size** | Flatpak runtime (~200+ MB) | **554 KB** *(0.26 MB gz)* | **37 MB** *(17.6 MB gz)* |
 
 > **Platform & Branch Notes:**
