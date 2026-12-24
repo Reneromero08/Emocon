@@ -29,14 +29,11 @@ jobs:
             libadwaita-1-dev \
             libibus-1.0-dev \
             ibus-data \
-            gir1.2-ibus-1.0 \
             libx11-dev \
-            fonts-noto-color-emoji \
-            python3-gi \
-            python3-gi-cairo \
-            python3-fonttools \
-            gir1.2-pango-1.0 \
-            gir1.2-pangocairo-1.0
+            xvfb \
+            xdotool \
+            imagemagick \
+            fonts-noto-color-emoji
 
       - name: Cache Blood toolchain
         id: blood-cache
@@ -58,20 +55,20 @@ jobs:
       - name: Add Blood to PATH
         run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Generate emoji catalog
-        run: python3 tools/build_emoji.py
-
       - name: Type-check Blood
         run: blood check
 
-      - name: Run Blood unit tests
-        run: blood test
-
-      - name: Verify emoji font rendering (0 tofu)
-        run: python3 tools/verify_fonts.py
-
       - name: Build native binary
         run: blood build -o emocon-blood && ls -lh emocon-blood
+
+      - name: Generate emoji catalog (Blood)
+        run: ./emocon-blood --build-data
+
+      - name: Run Blood unit & font tests
+        run: blood test
+
+      - name: Run Xvfb UI & geometry governance suite (Blood)
+        run: xvfb-run -a -s "-screen 0 1920x2160x24" ./emocon-blood --verify-ui
 
   macos:
     name: macOS arm64 (experimental)
@@ -107,14 +104,14 @@ jobs:
           echo "C_INCLUDE_PATH=$INCS" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$LIBS" >> "$GITHUB_ENV"
 
-      - name: Generate emoji catalog
-        run: python3 tools/build_emoji.py
-
       - name: Type-check Blood
         run: blood check
 
       - name: Build native binary
         run: blood build -o emocon-blood && ls -lh emocon-blood
+
+      - name: Generate emoji catalog (Blood)
+        run: ./emocon-blood --build-data
 
   windows:
     name: Windows x86_64
@@ -137,7 +134,6 @@ jobs:
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-gtk4
             mingw-w64-ucrt-x86_64-libadwaita
-            mingw-w64-ucrt-x86_64-python
             unzip
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
@@ -161,9 +157,6 @@ jobs:
           echo "LIB=${LIB};${UCRT_LIB}" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=${UCRT_LIB}" >> "$GITHUB_ENV"
 
-      - name: Generate emoji catalog
-        run: python3 tools/build_emoji.py
-
       - name: Type-check Blood
         run: |
           "$BLOOD_BIN" check
@@ -171,3 +164,6 @@ jobs:
       - name: Build native binary
         run: |
           "$BLOOD_BIN" build -o emocon-blood.exe && ls -lh emocon-blood.exe
+
+      - name: Generate emoji catalog (Blood)
+        run: ./emocon-blood.exe --build-data

@@ -86,4 +86,71 @@ test "config_recents_pins_and_snippets" {
     assert cfg.custom_kaomoji.len() == 1
     remove_custom_snippet(mut cfg, "(づ｡◕‿‿◕｡)づ")
     assert cfg.custom_kaomoji.is_empty()
+
+    // Custom text snippets (AI prompts)
+    add_text_snippet(mut cfg, "Code Review", "Review this diff for bugs and edge cases.", "AI Prompts", ["review", "prompt"])
+    assert cfg.text_snippets.len() == 1
+    assert !search_text_snippets(cfg.text_snippets, "review").is_empty()
+    assert !search_text_snippets(cfg.text_snippets, "reivew").is_empty()
+    remove_text_snippet(mut cfg, "Code Review")
+    assert cfg.text_snippets.is_empty()
+
+    // Default starter snippet seeded once on fresh config and stays deleted if removed
+    let fresh = sanitize_config(Config {})
+    assert fresh.seeded_default_snippets
+    assert fresh.text_snippets.len() == 1
+    assert fresh.text_snippets[0].text == "Lets take a step back, is there anything we're not seeing? What is the big picture?"
+    let def_title = fresh.text_snippets[0].title.clone()
+    remove_text_snippet(mut fresh, def_title)
+    let after_del = sanitize_config(move fresh)
+    assert after_del.text_snippets.is_empty()
+
+    // Per-emoji remembered skin tone
+    assert effective_tone_index(cfg, "1F44D") == 0
+    set_emoji_tone(mut cfg, "1F44D", 4)
+    assert effective_tone_index(cfg, "1F44D") == 4
+    assert effective_tone_index(cfg, "1F44F") == 0
+}
+
+test "fuzzy_and_frecency_search" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        // Fuzzy typo tolerance
+        assert fuzzy_edit1("fire", "frie")
+        assert fuzzy_edit1("laugh", "laught")
+        assert fuzzy_edit1("shrug", "shrg")
+        let empty_tags: Map<str, Vec<str>> = Map.new()
+        let frie_hits = search_emojis(cat, "frie", empty_tags)
+        assert !frie_hits.is_empty()
+        let empty_snip: Vec<CustomSnippet> = []
+        assert !search_kaomoji(cat, "shrg", empty_snip).is_empty()
+
+        // Frecency boost: pinned heart floats to #1 when searching "heart"
+        let pins: Vec<RecentItem> = [RecentItem { kind: "emoji", value: "1F49C" }]
+        let empty_rec: Vec<str> = []
+        let ranked = search_emojis_ranked(cat, "heart", empty_tags, pins, empty_rec)
+        assert !ranked.is_empty()
+        assert cat.all_emoji[ranked[0]].hexcode == "1F49C"
+    }
+}
+
+test "emoji_font_zero_tofu" {
+    provide { std.sys.Host, EmoconHost } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let bad: u64 = 0
+        for e in cat.all_emoji {
+            if EmoconHost.count_unknown_glyphs(std.bytes.of_str(e.chars)) > 0 {
+                bad += 1
+            }
+        }
+        assert bad == 0
+    }
 }

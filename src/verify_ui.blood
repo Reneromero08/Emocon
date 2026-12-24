@@ -1,0 +1,411 @@
+namespace emocon
+
+fn print_out(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(line))? } catch { std.sys.IoError { .. } => () }
+}
+
+fn print_err(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    let _ = try { std.sys.Stdio.write_err_bytes(std.bytes.of_str(line))? } catch { std.sys.IoError { .. } => () }
+}
+
+fn run_sh(script: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return "",
+    }
+    out.stdout.trim()
+}
+
+fn sleep_ms(ms: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+}
+
+struct WinGeom {
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+}
+
+fn parse_i64_simple(s: str) -> i64 {
+    let t = s.trim()
+    if t.is_empty() {
+        return 0
+    }
+    let neg = false
+    let i: u64 = 0
+    if t.byte(0) == 45 { // '-'
+        neg = true
+        i = 1
+    }
+    let acc: i64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        if b >= 48 && b <= 57 {
+            acc = acc * 10 + (b - 48).to_i64()
+        } else {
+            break
+        }
+        i += 1
+    }
+    if neg { -acc } else { acc }
+}
+
+fn get_win_geom(wid: str) -> WinGeom needs { std.sys.Process } {
+    let cmd = "xdotool getwindowgeometry --shell "
+    cmd.push(wid)
+    let out = run_sh(cmd)
+    let g = WinGeom { x: 0, y: 0, w: 0, h: 0 }
+    for line in out.lines() {
+        let parts = line.split("=")
+        if parts.len() == 2 {
+            let k = parts[0].trim()
+            let v = parse_i64_simple(parts[1])
+            if k == "X" { g.x = v }
+            else if k == "Y" { g.y = v }
+            else if k == "WIDTH" { g.w = v }
+            else if k == "HEIGHT" { g.h = v }
+        }
+    }
+    g
+}
+
+fn find_wid_for_pid(pid: str, tries: u64) -> str needs { std.sys.Process, std.sys.Clock } {
+    let i: u64 = 0
+    while i < tries {
+        let cmd = "xdotool search --onlyvisible --pid "
+        cmd.push(pid)
+        cmd.push(" 2>/dev/null | head -n1")
+        let wid = run_sh(cmd)
+        if !wid.is_empty() {
+            return wid
+        }
+        sleep_ms(50)
+        i += 1
+    }
+    ""
+}
+
+fn verify_back_arrow_ppm(ppm_path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let raw = try { std.sys.Fs.read(ppm_path)? } catch {
+        std.sys.IoError { .. } => {
+            print_err("FAIL: could not read settings PPM screenshot")
+            return false
+        },
+    }
+    // Parse P6 header: "P6\n<W> <H>\n255\n" (skipping optional # comments)
+    let pos: u64 = 0
+    let tokens: Vec<str> = []
+    while pos < raw.len() && tokens.len() < 4 {
+        while pos < raw.len() && (raw[pos] == 32 || raw[pos] == 10 || raw[pos] == 13 || raw[pos] == 9) {
+            pos += 1
+        }
+        if pos < raw.len() && raw[pos] == 35 { // '#'
+            while pos < raw.len() && raw[pos] != 10 {
+                pos += 1
+            }
+            continue
+        }
+        let start = pos
+        while pos < raw.len() && raw[pos] != 32 && raw[pos] != 10 && raw[pos] != 13 && raw[pos] != 9 {
+            pos += 1
+        }
+        if pos > start {
+            let tok = try { std.text.from_utf8_slice(raw.view_of()[start..pos])? } catch { std.Malformed { .. } => "" }
+            tokens.push(tok)
+        }
+    }
+    if tokens.len() < 4 || tokens[0] != "P6" {
+        print_err("FAIL: unexpected PPM format")
+        return false
+    }
+    if pos < raw.len() {
+        pos += 1 // single whitespace byte after maxval
+    }
+    let w = parse_i64_simple(tokens[1])
+    let h = parse_i64_simple(tokens[2])
+    if w <= 60 || h <= 110 {
+        print_err("FAIL: PPM dimensions too small")
+        return false
+    }
+
+    // Locate Back pill bounding box around x=[12..50], y=[74..106]
+    let px0: i64 = 9999
+    let px1: i64 = -1
+    let py0: i64 = 9999
+    let py1: i64 = -1
+    let y: i64 = 74
+    while y < 106 {
+        let x: i64 = 12
+        while x < 50 {
+            let off = pos + ((y * w + x) * 3).to_u64()
+            if off + 2 < raw.len() {
+                let r = raw[off]
+                let g = raw[off + 1]
+                let b = raw[off + 2]
+                let mx = if r >= g && r >= b { r } else if g >= b { g } else { b }
+                if mx > 15 {
+                    if x < px0 { px0 = x }
+                    if x > px1 { px1 = x }
+                    if y < py0 { py0 = y }
+                    if y > py1 { py1 = y }
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+    if px1 <= px0 || py1 <= py0 {
+        print_err("FAIL: could not locate Settings Back pill")
+        return false
+    }
+
+    // Locate bright arrow ink inside the pill (interior margin 3px)
+    let ax0: i64 = 9999
+    let ax1: i64 = -1
+    let ay0: i64 = 9999
+    let ay1: i64 = -1
+    let iy: i64 = py0 + 3
+    while iy <= py1 - 3 {
+        let ix: i64 = px0 + 3
+        while ix <= px1 - 3 {
+            let off = pos + ((iy * w + ix) * 3).to_u64()
+            if off + 2 < raw.len() {
+                let lum: u64 = (raw[off].to_u64() + raw[off + 1].to_u64() + raw[off + 2].to_u64()) / 3
+                if lum > 90 {
+                    if ix < ax0 { ax0 = ix }
+                    if ix > ax1 { ax1 = ix }
+                    if iy < ay0 { ay0 = iy }
+                    if iy > ay1 { ay1 = iy }
+                }
+            }
+            ix += 1
+        }
+        iy += 1
+    }
+    if ax1 <= ax0 || ay1 <= ay0 {
+        print_err("FAIL: could not locate arrow ink inside Back pill")
+        return false
+    }
+
+    // Compare doubled centers so we stay exact in integer math: |2*ac - 2*pc| <= 3 means delta <= 1.5px
+    let dx2 = (ax0 + ax1) - (px0 + px1)
+    let dy2 = (ay0 + ay1) - (py0 + py1)
+    let adx2 = if dx2 < 0 { -dx2 } else { dx2 }
+    let ady2 = if dy2 < 0 { -dy2 } else { dy2 }
+    if adx2 > 3 || ady2 > 3 {
+        print_err("FAIL: Back arrow off-center by > 1.5px")
+        return false
+    }
+    print_out("ok: Back arrow centered (within <=1.5px)")
+    true
+}
+
+fn i64_str(n: i64) -> str {
+    std.json.encode(n)
+}
+
+fn u64_str(n: u64) -> str {
+    std.json.encode(n)
+}
+
+fn check_geom_ok(name: str, g: WinGeom) -> bool needs { std.sys.Stdio } {
+    if g.w <= 0 || g.w > 360 || g.h <= 0 || g.h > 400 {
+        let msg = "FAIL: "
+        msg.push(name)
+        msg.push(" geometry overflowed: ")
+        msg.push(i64_str(g.w))
+        msg.push("x")
+        msg.push(i64_str(g.h))
+        print_err(msg)
+        return false
+    }
+    let msg = "ok: "
+    msg.push(name)
+    msg.push(" geometry=")
+    msg.push(i64_str(g.w))
+    msg.push("x")
+    msg.push(i64_str(g.h))
+    print_out(msg)
+    true
+}
+
+fn capture_png(wid: str, path: str) needs { std.sys.Process } {
+    let cmd = "import -window "
+    cmd.push(wid)
+    cmd.push(" \"")
+    cmd.push(path)
+    cmd.push("\"")
+    let _ = run_sh(cmd)
+}
+
+pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let my_pid = u64_str(std.sys.Process.pid().to_u64())
+    let tmp = "/tmp/emocon-ui-test-"
+    tmp.push(my_pid)
+    let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
+
+    let launch = "HOME=\""
+    launch.push(tmp)
+    launch.push("\" GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
+    let child_pid = run_sh(launch)
+    if child_pid.is_empty() {
+        print_err("FAIL: could not launch ./emocon-blood")
+        return 1
+    }
+
+    let ok = true
+    let wid = find_wid_for_pid(child_pid, 80)
+    if wid.is_empty() {
+        print_err("FAIL: Emocon window did not appear")
+        ok = false
+    }
+
+    if ok {
+        sleep_ms(450)
+        let tabs: Vec<(str, str)> = [
+            ("Emoji", ""),
+            ("Kaomoji", "ctrl+2"),
+            ("Symbols", "ctrl+3"),
+            ("Snippets", "ctrl+4"),
+        ]
+        for pair in tabs {
+            let name = pair.0
+            let key = pair.1
+            if !key.is_empty() {
+                let kcmd = "xdotool key "
+                kcmd.push(key)
+                let _ = run_sh(kcmd)
+                sleep_ms(250)
+            }
+            let g = get_win_geom(wid)
+            if !check_geom_ok(name, g) {
+                ok = false
+                break
+            }
+            if !snap_dir.is_empty() && (name == "Emoji" || name == "Snippets") {
+                let outp = snap_dir.clone()
+                outp.push("/ui_")
+                outp.push(ascii_lower(name))
+                outp.push(".png")
+                capture_png(wid, outp)
+            }
+        }
+    }
+
+    if ok {
+        // Ctrl+Shift+Right sub-menu switch check on Emoji
+        let _ = run_sh("xdotool key ctrl+1")
+        sleep_ms(200)
+        let _ = run_sh("xdotool key ctrl+shift+Right")
+        sleep_ms(250)
+        let gm = get_win_geom(wid)
+        if !check_geom_ok("SubMenu", gm) {
+            ok = false
+        }
+    }
+
+    if ok {
+        // Click Settings gear icon
+        let g = get_win_geom(wid)
+        let gx = i64_str(g.x + g.w - 50)
+        let gy = i64_str(g.y + 22)
+        let mcmd = "xdotool mousemove --sync "
+        mcmd.push(gx)
+        mcmd.push(" ")
+        mcmd.push(gy)
+        mcmd.push(" click 1")
+        let _ = run_sh(mcmd)
+        sleep_ms(350)
+        let gs = get_win_geom(wid)
+        if !check_geom_ok("Settings", gs) {
+            ok = false
+        } else {
+            let ppm = tmp.clone()
+            ppm.push("/ui_settings.ppm")
+            let pcmd = "import -window "
+            pcmd.push(wid)
+            pcmd.push(" -depth 8 ppm:\"")
+            pcmd.push(ppm)
+            pcmd.push("\"")
+            let _ = run_sh(pcmd)
+            if !verify_back_arrow_ppm(ppm) {
+                ok = false
+            }
+            if !snap_dir.is_empty() {
+                let sp = snap_dir.clone()
+                sp.push("/ui_settings.png")
+                capture_png(wid, sp)
+            }
+        }
+
+        // Click Shortcuts button in Settings header -> turns Settings into Shortcuts view
+        if ok {
+            let sx = i64_str(gs.x + gs.w - 46)
+            let sy = i64_str(gs.y + 88)
+            let scmd = "xdotool mousemove --sync "
+            scmd.push(sx)
+            scmd.push(" ")
+            scmd.push(sy)
+            scmd.push(" click 1")
+            let _ = run_sh(scmd)
+            sleep_ms(300)
+            let gsc = get_win_geom(wid)
+            if !check_geom_ok("Shortcuts", gsc) {
+                ok = false
+            }
+            if !snap_dir.is_empty() {
+                let scp = snap_dir.clone()
+                scp.push("/ui_shortcuts.png")
+                capture_png(wid, scp)
+            }
+            // Click Back arrow on Shortcuts view -> returns straight to main menu
+            let bx = i64_str(gsc.x + 29)
+            let by = i64_str(gsc.y + 88)
+            let bcmd = "xdotool mousemove --sync "
+            bcmd.push(bx)
+            bcmd.push(" ")
+            bcmd.push(by)
+            bcmd.push(" click 1")
+            let _ = run_sh(bcmd)
+            sleep_ms(250)
+        }
+    }
+
+    if ok {
+        // SIGUSR1 hide & re-show
+        let hcmd = "kill -USR1 "
+        hcmd.push(child_pid)
+        let _ = run_sh(hcmd)
+        sleep_ms(350)
+        if !find_wid_for_pid(child_pid, 4).is_empty() {
+            print_err("FAIL: SIGUSR1 did not hide window")
+            ok = false
+        } else {
+            let _ = run_sh(hcmd)
+            if find_wid_for_pid(child_pid, 40).is_empty() {
+                print_err("FAIL: SIGUSR1 did not re-show window")
+                ok = false
+            } else {
+                print_out("ok: SIGUSR1 background hide/re-show verified")
+            }
+        }
+    }
+
+    let kcmd = "kill "
+    kcmd.push(child_pid)
+    kcmd.push(" 2>/dev/null || true")
+    let _ = run_sh(kcmd)
+    let rcmd = "rm -rf \""
+    rcmd.push(tmp)
+    rcmd.push("\"")
+    let _ = run_sh(rcmd)
+
+    if ok { 0 } else { 1 }
+}

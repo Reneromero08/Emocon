@@ -70,6 +70,8 @@ void emocon_clear_box(GtkWidget *box) {
 
 void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     snprintf(ctx->theme, sizeof(ctx->theme), "dark");
+    snprintf(ctx->density, sizeof(ctx->density), "normal");
+    snprintf(ctx->accent, sizeof(ctx->accent), "crimson");
     snprintf(ctx->placement_mode, sizeof(ctx->placement_mode), "cursor");
     ctx->recents_expanded = true;
     ctx->close_on_pick = false;
@@ -91,6 +93,8 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         *eq = '\0';
         const char *k = line, *v = eq + 1;
         if (strcmp(k, "theme") == 0) snprintf(ctx->theme, sizeof(ctx->theme), "%s", v);
+        else if (strcmp(k, "density") == 0) snprintf(ctx->density, sizeof(ctx->density), "%s", v);
+        else if (strcmp(k, "accent") == 0) snprintf(ctx->accent, sizeof(ctx->accent), "%s", v);
         else if (strcmp(k, "placement_mode") == 0) snprintf(ctx->placement_mode, sizeof(ctx->placement_mode), "%s", v);
         else if (strcmp(k, "recents_expanded") == 0) ctx->recents_expanded = (strcmp(v, "1") == 0);
         else if (strcmp(k, "close_on_pick") == 0) ctx->close_on_pick = (strcmp(v, "1") == 0);
@@ -130,6 +134,18 @@ void emocon_apply_theme(AppCtx *ctx) {
         gtk_widget_add_css_class(ctx->win, "light");
         gtk_widget_remove_css_class(ctx->win, "dark");
     }
+    const char *dcls[3] = { "density-compact", "density-normal", "density-large" };
+    for (int i = 0; i < 3; i++) gtk_widget_remove_css_class(ctx->win, dcls[i]);
+    char dbuf[32];
+    snprintf(dbuf, sizeof(dbuf), "density-%s", ctx->density[0] ? ctx->density : "normal");
+    gtk_widget_add_css_class(ctx->win, dbuf);
+
+    const char *acls[5] = { "accent-crimson", "accent-blue", "accent-purple", "accent-green", "accent-amber" };
+    for (int i = 0; i < 5; i++) gtk_widget_remove_css_class(ctx->win, acls[i]);
+    char abuf[32];
+    snprintf(abuf, sizeof(abuf), "accent-%s", ctx->accent[0] ? ctx->accent : "crimson");
+    gtk_widget_add_css_class(ctx->win, abuf);
+    emocon_redraw_tone_swatches(ctx);
 }
 
 void emocon_sync_cols_for_width(AppCtx *ctx, int w) {
@@ -178,6 +194,7 @@ void emocon_on_entry_click_focus(GtkGestureClick *g, int n_press, double x, doub
 typedef struct {
     AppCtx *ctx;
     char *text;
+    bool should_close;
 } DeliverJob;
 
 static gboolean remap_after_search_cb(gpointer data) {
@@ -196,9 +213,10 @@ static gboolean commit_after_unmap_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
     emocon_ibus_commit(job->text);
     AppCtx *ctx = job->ctx;
+    bool should_close = job->should_close;
     g_free(job->text);
     g_free(job);
-    if (ctx->close_on_pick) {
+    if (should_close) {
         ctx->restoring_focus = false;
         emocon_hide_or_quit(ctx);
         return G_SOURCE_REMOVE;
@@ -210,17 +228,19 @@ static gboolean commit_after_unmap_cb(gpointer data) {
 static gboolean commit_after_bridge_focus_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
     AppCtx *ctx = job->ctx;
+    bool should_close = job->should_close;
     emocon_ibus_commit(job->text);
     g_free(job->text);
     g_free(job);
-    if (ctx && ctx->running && ctx->close_on_pick) {
+    if (ctx && ctx->running && should_close) {
         emocon_hide_or_quit(ctx);
     }
     return G_SOURCE_REMOVE;
 }
 
-void emocon_deliver_text(AppCtx *ctx, const char *chars) {
+void emocon_deliver_text(AppCtx *ctx, const char *chars, bool invert_close) {
     if (!chars || !*chars || getenv("EMOCON_SELFTEST")) return;
+    bool should_close = invert_close ? !ctx->close_on_pick : ctx->close_on_pick;
     if (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win))) {
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
@@ -230,6 +250,7 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars) {
             DeliverJob *job = g_new0(DeliverJob, 1);
             job->ctx = ctx;
             job->text = g_strdup(chars);
+            job->should_close = should_close;
             /* Give Wayland/Mutter ~45ms to deliver keyboard + text-input-v3 focus
              * back to the target app so the very first click never drops. */
             g_timeout_add(45, commit_after_bridge_focus_cb, job);
@@ -243,12 +264,13 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars) {
             DeliverJob *job = g_new0(DeliverJob, 1);
             job->ctx = ctx;
             job->text = g_strdup(chars);
+            job->should_close = should_close;
             g_timeout_add(75, commit_after_unmap_cb, job);
             return;
         }
     }
     emocon_ibus_commit(chars);
-    if (ctx->close_on_pick) emocon_hide_or_quit(ctx);
+    if (should_close) emocon_hide_or_quit(ctx);
 }
 
 /* ---- Grid cells & section builder ---- */
@@ -296,17 +318,75 @@ static gboolean clear_cell_flash_cb(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
-static void on_cell_clicked(GtkButton *btn, gpointer user_data) {
-    CellData *d = (CellData *)user_data;
+static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool invert_close) {
+    if (!d) return;
     if (btn) {
-        gtk_widget_add_css_class(GTK_WIDGET(btn), "emocon-cell-flash");
+        gtk_widget_add_css_class(btn, "emocon-cell-flash");
         g_timeout_add(130, clear_cell_flash_cb, g_object_ref(btn));
     }
     emocon_queue_cmdf(d->ctx, "RECENT\t%s\t%s", d->kind, d->val_id);
-    emocon_deliver_text(d->ctx, d->chars);
+    emocon_deliver_text(d->ctx, d->chars, invert_close);
     if (strcmp(d->ctx->page, "emoji") == 0 && d->ctx->query[0] == '\0'
         && strcmp(d->ctx->active_cat, EMOJI_CATS[0]) == 0) {
         emocon_request_recents(d->ctx);
+    }
+}
+
+static void on_cell_clicked(GtkButton *btn, gpointer user_data) {
+    CellData *d = (CellData *)user_data;
+    bool shift = false;
+    GdkDisplay *disp = gdk_display_get_default();
+    if (disp) {
+        GdkSeat *seat = gdk_display_get_default_seat(disp);
+        GdkDevice *kb = seat ? gdk_seat_get_keyboard(seat) : NULL;
+        if (kb && (gdk_device_get_modifier_state(kb) & GDK_SHIFT_MASK)) shift = true;
+    }
+    trigger_cell_pick(btn ? GTK_WIDGET(btn) : NULL, d, shift);
+}
+
+void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view) {
+    if (!ctx || !ctx->nav_cells || ctx->nav_cells->len == 0) {
+        if (ctx) ctx->sel_idx = -1;
+        return;
+    }
+    int n = (int)ctx->nav_cells->len;
+    if (idx < 0) idx = 0;
+    if (idx >= n) idx = n - 1;
+    if (ctx->sel_idx >= 0 && ctx->sel_idx < n) {
+        GtkWidget *prev = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, ctx->sel_idx));
+        if (prev) gtk_widget_remove_css_class(prev, "emocon-cell-selected");
+    }
+    ctx->sel_idx = idx;
+    GtkWidget *cur = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, idx));
+    if (!cur) return;
+    gtk_widget_add_css_class(cur, "emocon-cell-selected");
+    CellData *d = (CellData *)g_object_get_data(G_OBJECT(cur), "cell_data");
+    if (d && ctx->footer_label) {
+        char msg[192];
+        if (strcmp(d->kind, "snippet") == 0) {
+            snprintf(msg, sizeof(msg), "%s  (%s) · Enter to insert", d->val_id, d->hover);
+        } else {
+            snprintf(msg, sizeof(msg), "%s  %s", d->chars, d->hover);
+        }
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
+    }
+    if (scroll_into_view && ctx->scroll && ctx->content_box) {
+        graphene_point_t pt;
+        if (gtk_widget_compute_point(cur, ctx->content_box, &GRAPHENE_POINT_INIT(0.0f, 0.0f), &pt)) {
+            GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ctx->scroll));
+            if (adj) {
+                double top = gtk_adjustment_get_value(adj);
+                double page = gtk_adjustment_get_page_size(adj);
+                double h = (double)gtk_widget_get_height(cur);
+                if (h < 32.0) h = 44.0;
+                if ((double)pt.y < top + 8.0) {
+                    gtk_adjustment_set_value(adj, fmax(0.0, (double)pt.y - 8.0));
+                } else if ((double)pt.y + h > top + page - 8.0) {
+                    double max_v = fmax(0.0, gtk_adjustment_get_upper(adj) - page);
+                    gtk_adjustment_set_value(adj, fmin(max_v, (double)pt.y + h - page + 8.0));
+                }
+            }
+        }
     }
 }
 
@@ -327,7 +407,7 @@ static void on_content_motion(GtkEventControllerMotion *m, double x, double y, g
         gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
         gtk_widget_add_css_class(ctx->footer_label, "active");
     } else {
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Right-click for tones, tags & pin");
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Ctrl+Arrows to move · Enter to pick · Right-click for more");
         gtk_widget_remove_css_class(ctx->footer_label, "active");
     }
 }
@@ -335,7 +415,7 @@ static void on_content_motion(GtkEventControllerMotion *m, double x, double y, g
 static void on_content_leave(GtkEventControllerMotion *m, gpointer user_data) {
     (void)m;
     AppCtx *ctx = (AppCtx *)user_data;
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Right-click for tones, tags & pin");
+    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Ctrl+Arrows to move · Enter to pick · Right-click for more");
     gtk_widget_remove_css_class(ctx->footer_label, "active");
 }
 
@@ -350,6 +430,26 @@ static void on_toggle_recents_pill(GtkButton *btn, gpointer data) {
 static void on_add_snippet_pill(GtkButton *btn, gpointer data) {
     (void)btn;
     emocon_open_add_snippet_sheet((AppCtx *)data);
+}
+
+static void on_add_text_snippet_pill(GtkButton *btn, gpointer data) {
+    (void)btn;
+    emocon_open_add_text_snippet_sheet((AppCtx *)data);
+}
+
+static char *unescape_tsv_dup(const char *s) {
+    GString *out = g_string_new("");
+    if (s) {
+        for (const char *p = s; *p; p++) {
+            if (*p == '\\' && p[1]) {
+                if (p[1] == 'n') { g_string_append_c(out, '\n'); p++; continue; }
+                if (p[1] == 't') { g_string_append_c(out, '\t'); p++; continue; }
+                if (p[1] == '\\') { g_string_append_c(out, '\\'); p++; continue; }
+            }
+            g_string_append_c(out, *p);
+        }
+    }
+    return g_string_free(out, FALSE);
 }
 
 static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recents_target, GtkWidget *main_target) {
@@ -413,6 +513,13 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 gtk_widget_set_can_focus(add_pill, FALSE);
                 g_signal_connect(add_pill, "clicked", G_CALLBACK(on_add_snippet_pill), ctx);
                 gtk_box_append(GTK_BOX(hdr), add_pill);
+            } else if (strcmp(skind, "snippet") == 0 && strcmp(ctx->page, "snippets") == 0) {
+                GtkWidget *add_pill = gtk_button_new_with_label("+ Add");
+                gtk_widget_add_css_class(add_pill, "emocon-action-pill");
+                gtk_widget_set_valign(add_pill, GTK_ALIGN_CENTER);
+                gtk_widget_set_can_focus(add_pill, FALSE);
+                g_signal_connect(add_pill, "clicked", G_CALLBACK(on_add_text_snippet_pill), ctx);
+                gtk_box_append(GTK_BOX(hdr), add_pill);
             }
             gtk_box_append(GTK_BOX(dest), hdr);
             if (main_target && ctx->section_widgets) {
@@ -425,7 +532,12 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
             gtk_widget_set_margin_start(cur_grid, 14);
             gtk_widget_set_margin_end(cur_grid, 14);
             gtk_widget_set_margin_top(cur_grid, 2);
-            if (strcmp(skind, "kaomoji") == 0) {
+            if (strcmp(skind, "snippet") == 0) {
+                cols = 1;
+                gtk_grid_set_row_homogeneous(GTK_GRID(cur_grid), FALSE);
+                gtk_grid_set_column_spacing(GTK_GRID(cur_grid), 0);
+                gtk_grid_set_row_spacing(GTK_GRID(cur_grid), 6);
+            } else if (strcmp(skind, "kaomoji") == 0) {
                 cols = ctx->kao_cols;
                 gtk_grid_set_column_spacing(GTK_GRID(cur_grid), 6);
                 gtk_grid_set_row_spacing(GTK_GRID(cur_grid), 6);
@@ -457,48 +569,88 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 else p = NULL;
             }
             if (fi < 5) continue;
-            const char *kind = f[0], *val_id = f[1], *chars = f[2], *hover = f[3];
+            const char *kind = f[0];
+            char *val_id = unescape_tsv_dup(f[1]);
+            char *chars = unescape_tsv_dup(f[2]);
+            char *hover = unescape_tsv_dup(f[3]);
             int span = atoi(f[4]);
             bool is_mixed = (strcmp(cur_sec_kind, "recents") == 0 || strcmp(cur_sec_kind, "pinned") == 0 || strcmp(cur_sec_kind, "mixed") == 0);
             if (!is_mixed) span = 1;
             if (span > cols) span = cols;
             if (col + span > cols) { row++; col = 0; }
 
-            GtkWidget *btn = gtk_button_new_with_label(chars);
+            int base_sz = (strcmp(ctx->density, "compact") == 0) ? 38 : (strcmp(ctx->density, "large") == 0 ? 54 : 46);
+            GtkWidget *btn = NULL;
+            if (strcmp(kind, "snippet") == 0) {
+                btn = gtk_button_new();
+                gtk_widget_add_css_class(btn, "emocon-snippet-card");
+                if (is_mixed) gtk_widget_add_css_class(btn, "emocon-recent-tile");
+                GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+                GtkWidget *trow_s = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+                GtkWidget *tl = gtk_label_new(val_id);
+                gtk_widget_add_css_class(tl, "emocon-snippet-title");
+                gtk_label_set_xalign(GTK_LABEL(tl), 0.0f);
+                gtk_widget_set_hexpand(tl, TRUE);
+                gtk_label_set_ellipsize(GTK_LABEL(tl), PANGO_ELLIPSIZE_END);
+                gtk_box_append(GTK_BOX(trow_s), tl);
+                if (!is_mixed) {
+                    GtkWidget *cl = gtk_label_new(hover);
+                    gtk_widget_add_css_class(cl, "emocon-snippet-cat");
+                    gtk_box_append(GTK_BOX(trow_s), cl);
+                }
+                gtk_box_append(GTK_BOX(vbox), trow_s);
+                /* Single-line preview of prompt body */
+                char preview[128];
+                size_t pi = 0;
+                for (const char *cp = chars; *cp && pi < sizeof(preview) - 1; cp++) {
+                    preview[pi++] = (*cp == '\n' || *cp == '\t') ? ' ' : *cp;
+                }
+                preview[pi] = '\0';
+                GtkWidget *pl = gtk_label_new(preview);
+                gtk_widget_add_css_class(pl, "emocon-snippet-preview");
+                gtk_label_set_xalign(GTK_LABEL(pl), 0.0f);
+                gtk_label_set_ellipsize(GTK_LABEL(pl), PANGO_ELLIPSIZE_END);
+                gtk_box_append(GTK_BOX(vbox), pl);
+                gtk_button_set_child(GTK_BUTTON(btn), vbox);
+                gtk_widget_set_size_request(btn, -1, is_mixed ? 44 : 48);
+            } else {
+                btn = gtk_button_new_with_label(chars);
+                if (strcmp(kind, "emoji") == 0) {
+                    gtk_widget_add_css_class(btn, "emocon-cell");
+                    if (is_mixed) {
+                        gtk_widget_add_css_class(btn, "emocon-recent-emoji");
+                        gtk_widget_add_css_class(btn, "emocon-recent-tile");
+                        gtk_widget_set_size_request(btn, base_sz, base_sz - 2);
+                    } else {
+                        gtk_widget_set_size_request(btn, base_sz, base_sz);
+                    }
+                } else if (strcmp(kind, "symbol") == 0) {
+                    gtk_widget_add_css_class(btn, "emocon-symcell");
+                    if (is_mixed) gtk_widget_add_css_class(btn, "emocon-recent-tile");
+                    gtk_widget_set_size_request(btn, base_sz, base_sz - 2);
+                } else {
+                    gtk_widget_add_css_class(btn, "emocon-kaocell");
+                    if (is_mixed) {
+                        gtk_widget_add_css_class(btn, "emocon-recent-kao");
+                        gtk_widget_add_css_class(btn, "emocon-recent-tile");
+                    }
+                    gtk_widget_set_size_request(btn, span * base_sz, is_mixed ? (base_sz - 2) : (base_sz - 8));
+                }
+                GtkWidget *lbl = gtk_button_get_child(GTK_BUTTON(btn));
+                if (GTK_IS_LABEL(lbl)) {
+                    gtk_label_set_xalign(GTK_LABEL(lbl), 0.5f);
+                    gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+                    if (strcmp(kind, "kaomoji") == 0) {
+                        gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
+                        gtk_label_set_max_width_chars(GTK_LABEL(lbl), 1);
+                    }
+                }
+            }
             gtk_widget_set_can_focus(btn, FALSE);
             gtk_widget_set_hexpand(btn, TRUE);
-            if (strcmp(kind, "emoji") == 0) {
-                gtk_widget_add_css_class(btn, "emocon-cell");
-                if (is_mixed) {
-                    gtk_widget_add_css_class(btn, "emocon-recent-emoji");
-                    gtk_widget_add_css_class(btn, "emocon-recent-tile");
-                    gtk_widget_set_size_request(btn, 46, 44);
-                } else {
-                    gtk_widget_set_size_request(btn, 46, 46);
-                }
-            } else if (strcmp(kind, "symbol") == 0) {
-                gtk_widget_add_css_class(btn, "emocon-symcell");
-                if (is_mixed) gtk_widget_add_css_class(btn, "emocon-recent-tile");
-                gtk_widget_set_size_request(btn, 46, 44);
-            } else {
-                gtk_widget_add_css_class(btn, "emocon-kaocell");
-                if (is_mixed) {
-                    gtk_widget_add_css_class(btn, "emocon-recent-kao");
-                    gtk_widget_add_css_class(btn, "emocon-recent-tile");
-                }
-                gtk_widget_set_size_request(btn, span * 46, is_mixed ? 44 : 38);
-            }
-            GtkWidget *lbl = gtk_button_get_child(GTK_BUTTON(btn));
-            if (GTK_IS_LABEL(lbl)) {
-                gtk_label_set_xalign(GTK_LABEL(lbl), 0.5f);
-                gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
-                if (strcmp(kind, "kaomoji") == 0) {
-                    gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
-                    gtk_label_set_max_width_chars(GTK_LABEL(lbl), 1);
-                }
-            }
 
             CellData *cd = cell_data_new(ctx, kind, val_id, chars, hover);
+            g_free(val_id); g_free(chars); g_free(hover);
             g_object_set_data(G_OBJECT(btn), "cell_data", cd);
             g_signal_connect_data(btn, "clicked", G_CALLBACK(on_cell_clicked), cd, cell_data_free, 0);
 
@@ -547,13 +699,73 @@ static gboolean fix_recents_scroll_cb(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static void collect_nav_cells_rec(GtkWidget *w, GPtrArray *out) {
+    if (!w) return;
+    if (g_object_get_data(G_OBJECT(w), "cell_data")) {
+        g_ptr_array_add(out, w);
+        return;
+    }
+    for (GtkWidget *c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+        collect_nav_cells_rec(c, out);
+    }
+}
+
+static void rebuild_nav_cells(AppCtx *ctx, int preferred_idx) {
+    if (!ctx || !ctx->nav_cells) return;
+    g_ptr_array_set_size(ctx->nav_cells, 0);
+    ctx->sel_idx = -1;
+    collect_nav_cells_rec(ctx->recents_box, ctx->nav_cells);
+    collect_nav_cells_rec(ctx->main_box, ctx->nav_cells);
+    if (ctx->nav_cells->len > 0) {
+        int idx = preferred_idx;
+        if (idx < 0) idx = 0;
+        if (idx >= (int)ctx->nav_cells->len) idx = (int)ctx->nav_cells->len - 1;
+        emocon_select_nav_cell(ctx, idx, false);
+    }
+}
+
+static int find_vertical_neighbor(AppCtx *ctx, int cur_idx, int dir) {
+    if (!ctx || !ctx->nav_cells || cur_idx < 0 || cur_idx >= (int)ctx->nav_cells->len) return cur_idx;
+    GtkWidget *cur = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, cur_idx));
+    graphene_point_t cpt;
+    if (!gtk_widget_compute_point(cur, ctx->content_box, &GRAPHENE_POINT_INIT(0.0f, 0.0f), &cpt)) {
+        return cur_idx + dir;
+    }
+    double cx = (double)cpt.x + (double)gtk_widget_get_width(cur) * 0.5;
+    double cy = (double)cpt.y + (double)gtk_widget_get_height(cur) * 0.5;
+    int best_idx = cur_idx;
+    double best_dy = 1e9;
+    double best_dx = 1e9;
+    int n = (int)ctx->nav_cells->len;
+    for (int i = 0; i < n; i++) {
+        if (i == cur_idx) continue;
+        GtkWidget *w = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, i));
+        graphene_point_t pt;
+        if (!gtk_widget_compute_point(w, ctx->content_box, &GRAPHENE_POINT_INIT(0.0f, 0.0f), &pt)) continue;
+        double wy = (double)pt.y + (double)gtk_widget_get_height(w) * 0.5;
+        double dy = (wy - cy) * (double)dir;
+        if (dy < 14.0) continue; /* same row or wrong direction */
+        double wx = (double)pt.x + (double)gtk_widget_get_width(w) * 0.5;
+        double dx = fabs(wx - cx);
+        /* Pick the closest row first (within 18px vertical tolerance), then closest column */
+        if (dy + 18.0 < best_dy || (fabs(dy - best_dy) <= 18.0 && dx < best_dx)) {
+            best_dy = dy;
+            best_dx = dx;
+            best_idx = i;
+        }
+    }
+    return best_idx;
+}
+
 static void apply_recents_buf(AppCtx *ctx, char *buf) {
     GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ctx->scroll));
     double old_v = adj ? gtk_adjustment_get_value(adj) : 0.0;
     int old_h = gtk_widget_get_height(ctx->recents_box);
+    int prev_sel = ctx->sel_idx;
     if (old_h > 0) gtk_widget_set_size_request(ctx->recents_box, -1, old_h);
     emocon_clear_box(ctx->recents_box);
     populate_sections_from_buf(ctx, buf, ctx->recents_box, NULL);
+    rebuild_nav_cells(ctx, prev_sel >= 0 ? prev_sel : 0);
     RecentsScrollFix *fix = g_new0(RecentsScrollFix, 1);
     fix->ctx = ctx; fix->old_val = old_v; fix->old_recents_h = old_h;
     g_idle_add(fix_recents_scroll_cb, fix);
@@ -562,10 +774,12 @@ static void apply_recents_buf(AppCtx *ctx, char *buf) {
 static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
     GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ctx->scroll));
     double saved_v = (preserve_scroll && adj) ? gtk_adjustment_get_value(adj) : 0.0;
+    int prev_sel = preserve_scroll ? ctx->sel_idx : 0;
     emocon_clear_box(ctx->recents_box);
     emocon_clear_box(ctx->main_box);
     if (ctx->section_widgets) g_hash_table_remove_all(ctx->section_widgets);
     populate_sections_from_buf(ctx, buf, ctx->recents_box, ctx->main_box);
+    rebuild_nav_cells(ctx, prev_sel >= 0 ? prev_sel : 0);
     if (preserve_scroll && adj && saved_v > 0.0) {
         ScrollRestore *sr1 = g_new0(ScrollRestore, 1);
         sr1->adj = adj; sr1->val = saved_v;
@@ -585,14 +799,13 @@ static void on_chip_clicked(GtkButton *btn, gpointer data) {
     const char *cname = (const char *)g_object_get_data(G_OBJECT(btn), "chip_name");
     if (!cname) return;
     for (GtkWidget *c = gtk_widget_get_first_child(ctx->chip_box); c; c = gtk_widget_get_next_sibling(c)) {
-        GtkWidget *ind = (GtkWidget *)g_object_get_data(G_OBJECT(c), "chip_ind");
-        if (c == GTK_WIDGET(btn)) {
-            gtk_widget_add_css_class(c, "active");
-            if (ind) gtk_widget_remove_css_class(ind, "inactive");
-        } else {
-            gtk_widget_remove_css_class(c, "active");
-            if (ind) gtk_widget_add_css_class(ind, "inactive");
-        }
+        if (c == GTK_WIDGET(btn)) gtk_widget_add_css_class(c, "active");
+        else gtk_widget_remove_css_class(c, "active");
+    }
+    if (strcmp(ctx->page, "snippets") == 0) {
+        snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", cname);
+        emocon_request_view(ctx, false);
+        return;
     }
     if (!ctx->section_widgets) return;
     GtkWidget *hdr = (GtkWidget *)g_hash_table_lookup(ctx->section_widgets, cname);
@@ -604,6 +817,17 @@ static void on_chip_clicked(GtkButton *btn, gpointer data) {
             double max_v = fmax(0.0, gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj));
             double target = fmax(0.0, fmin(max_v, (double)pt.y - 4.0));
             gtk_adjustment_set_value(adj, target);
+        }
+        if (ctx->nav_cells && ctx->nav_cells->len > 0) {
+            for (guint i = 0; i < ctx->nav_cells->len; i++) {
+                GtkWidget *cw = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, i));
+                graphene_point_t cpt;
+                if (gtk_widget_compute_point(cw, ctx->content_box, &GRAPHENE_POINT_INIT(0.0f, 0.0f), &cpt)
+                    && cpt.y >= pt.y) {
+                    emocon_select_nav_cell(ctx, (int)i, false);
+                    break;
+                }
+            }
         }
     }
 }
@@ -645,25 +869,11 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
     char *sp = NULL;
     for (char *line = strtok_r(buf, "\n", &sp); line; line = strtok_r(NULL, "\n", &sp)) {
         if (!*line) continue;
-        GtkWidget *b = gtk_button_new();
+        GtkWidget *b = gtk_button_new_with_label(line);
         gtk_widget_add_css_class(b, "emocon-chipbtn");
         if (idx == 0) gtk_widget_add_css_class(b, "active");
         gtk_widget_set_can_focus(b, FALSE);
-        GtkWidget *ov = gtk_overlay_new();
-        GtkWidget *lbl = gtk_label_new(line);
-        gtk_widget_set_halign(lbl, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
-        gtk_overlay_set_child(GTK_OVERLAY(ov), lbl);
-        GtkWidget *ind = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-        gtk_widget_add_css_class(ind, "emocon-chipindicator");
-        gtk_widget_set_size_request(ind, 18, 2);
-        gtk_widget_set_halign(ind, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(ind, GTK_ALIGN_END);
-        if (idx > 0) gtk_widget_add_css_class(ind, "inactive");
-        gtk_overlay_add_overlay(GTK_OVERLAY(ov), ind);
-        gtk_button_set_child(GTK_BUTTON(b), ov);
         g_object_set_data_full(G_OBJECT(b), "chip_name", g_strdup(line), g_free);
-        g_object_set_data(G_OBJECT(b), "chip_ind", ind);
         g_signal_connect(b, "clicked", G_CALLBACK(on_chip_clicked), ctx);
         gtk_box_append(GTK_BOX(ctx->chip_box), b);
         idx++;
@@ -673,16 +883,12 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
 }
 
 void emocon_update_tab_indicators(AppCtx *ctx) {
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
+        if (!ctx->tab_btns[i]) continue;
         const char *pn = (const char *)g_object_get_data(G_OBJECT(ctx->tab_btns[i]), "page");
-        bool active = (!ctx->in_settings && strcmp(pn, ctx->page) == 0);
-        if (active) {
-            gtk_widget_add_css_class(ctx->tab_btns[i], "active");
-            if (ctx->tab_inds[i]) gtk_widget_remove_css_class(ctx->tab_inds[i], "inactive");
-        } else {
-            gtk_widget_remove_css_class(ctx->tab_btns[i], "active");
-            if (ctx->tab_inds[i]) gtk_widget_add_css_class(ctx->tab_inds[i], "inactive");
-        }
+        bool active = (!ctx->in_settings && !ctx->in_shortcuts && strcmp(pn, ctx->page) == 0);
+        if (active) gtk_widget_add_css_class(ctx->tab_btns[i], "active");
+        else gtk_widget_remove_css_class(ctx->tab_btns[i], "active");
     }
 }
 
@@ -693,10 +899,6 @@ void emocon_update_cat_indicators(AppCtx *ctx) {
             if (active) gtk_widget_add_css_class(ctx->cat_btns[i], "active");
             else gtk_widget_remove_css_class(ctx->cat_btns[i], "active");
         }
-        if (ctx->cat_inds[i]) {
-            if (active) gtk_widget_remove_css_class(ctx->cat_inds[i], "inactive");
-            else gtk_widget_add_css_class(ctx->cat_inds[i], "inactive");
-        }
     }
 }
 
@@ -704,7 +906,10 @@ static void on_tab_clicked(GtkButton *btn, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     const char *name = (const char *)g_object_get_data(G_OBJECT(btn), "page");
     snprintf(ctx->page, sizeof(ctx->page), "%s", name);
+    if (strcmp(name, "snippets") == 0) snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
+    else if (strcmp(name, "emoji") == 0) snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", EMOJI_CATS[0]);
     ctx->in_settings = false;
+    ctx->in_shortcuts = false;
     emocon_dismiss_action_sheet(ctx);
     gtk_widget_remove_css_class(ctx->settings_btn, "active");
     gtk_stack_set_visible_child_name(GTK_STACK(ctx->stack), "main");
@@ -819,6 +1024,9 @@ static gboolean on_sigusr1_toggle(gpointer data) {
         gtk_window_present(GTK_WINDOW(ctx->win));
         gtk_widget_grab_focus(ctx->search_entry);
         gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+        if (ctx->nav_cells && ctx->nav_cells->len > 0) {
+            emocon_select_nav_cell(ctx, 0, false);
+        }
         unsigned long xid = emocon_get_window_xid(ctx);
         if (xid) {
             ctx->xid = xid;
@@ -839,20 +1047,76 @@ static void on_close_clicked(GtkButton *btn, gpointer data) {
     emocon_hide_or_quit((AppCtx *)data);
 }
 
+static void step_submenu(AppCtx *ctx, int dir) {
+    if (!ctx) return;
+    if (strcmp(ctx->page, "emoji") == 0) {
+        int cur = 0;
+        for (int i = 0; i < 6; i++) {
+            if (strcmp(EMOJI_CATS[i], ctx->active_cat) == 0) { cur = i; break; }
+        }
+        int next = (cur + dir + 6) % 6;
+        if (ctx->cat_btns[next]) {
+            on_cat_clicked(GTK_BUTTON(ctx->cat_btns[next]), ctx);
+        }
+        return;
+    }
+    if (!ctx->chip_box) return;
+    GPtrArray *chips = g_ptr_array_new();
+    int cur = 0;
+    int idx = 0;
+    for (GtkWidget *c = gtk_widget_get_first_child(ctx->chip_box); c; c = gtk_widget_get_next_sibling(c)) {
+        if (gtk_widget_has_css_class(c, "active")) cur = idx;
+        g_ptr_array_add(chips, c);
+        idx++;
+    }
+    if (chips->len > 0) {
+        int next = (cur + dir + (int)chips->len) % (int)chips->len;
+        GtkWidget *target = GTK_WIDGET(g_ptr_array_index(chips, next));
+        on_chip_clicked(GTK_BUTTON(target), ctx);
+        if (ctx->chip_scroll) {
+            graphene_point_t pt;
+            if (gtk_widget_compute_point(target, ctx->chip_box, &GRAPHENE_POINT_INIT(0.0f, 0.0f), &pt)) {
+                GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll));
+                if (hadj) {
+                    double left = gtk_adjustment_get_value(hadj);
+                    double page = gtk_adjustment_get_page_size(hadj);
+                    double w = (double)gtk_widget_get_width(target);
+                    if ((double)pt.x < left + 8.0) {
+                        gtk_adjustment_set_value(hadj, fmax(0.0, (double)pt.x - 8.0));
+                    } else if ((double)pt.x + w > left + page - 8.0) {
+                        double max_v = fmax(0.0, gtk_adjustment_get_upper(hadj) - page);
+                        gtk_adjustment_set_value(hadj, fmin(max_v, (double)pt.x + w - page + 8.0));
+                    }
+                }
+            }
+        }
+    }
+    g_ptr_array_free(chips, TRUE);
+}
+
 static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
     (void)ctrl; (void)keycode;
     AppCtx *ctx = (AppCtx *)data;
-    if ((state & GDK_CONTROL_MASK) && (keyval == GDK_KEY_q || keyval == GDK_KEY_Q)) {
+    bool ctrl_held = (state & GDK_CONTROL_MASK) != 0;
+    bool shift_held = (state & GDK_SHIFT_MASK) != 0;
+    bool sheet_open = (ctx->sheet_revealer && gtk_revealer_get_reveal_child(GTK_REVEALER(ctx->sheet_revealer)));
+
+    if (ctrl_held && (keyval == GDK_KEY_q || keyval == GDK_KEY_Q)) {
         emocon_quit(ctx);
         return TRUE;
     }
+    if (ctrl_held && (keyval == GDK_KEY_slash || keyval == GDK_KEY_question)) {
+        if (ctx->in_shortcuts) emocon_close_overlays(ctx);
+        else emocon_show_shortcuts(ctx);
+        return TRUE;
+    }
     if (keyval == GDK_KEY_Escape) {
-        if (ctx->sheet_revealer && gtk_revealer_get_reveal_child(GTK_REVEALER(ctx->sheet_revealer))) {
+        if (sheet_open) {
             emocon_dismiss_action_sheet(ctx);
             return TRUE;
         }
-        if (ctx->in_settings) {
-            emocon_on_settings_toggle(NULL, ctx);
+        if (ctx->in_settings || ctx->in_shortcuts) {
+            emocon_close_overlays(ctx);
             return TRUE;
         }
         if (ctx->query[0] != '\0') {
@@ -870,6 +1134,64 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
         }
         emocon_hide_or_quit(ctx);
         return TRUE;
+    }
+
+    if (sheet_open || ctx->in_settings || ctx->in_shortcuts) return FALSE;
+
+    /* Ctrl+Shift+Left/Right switches sub-menu (emoji category or chip section) */
+    if (ctrl_held && shift_held && (keyval == GDK_KEY_Left || keyval == GDK_KEY_Right)) {
+        step_submenu(ctx, keyval == GDK_KEY_Right ? 1 : -1);
+        return TRUE;
+    }
+
+    /* Ctrl+1..4 or Ctrl+Tab / Ctrl+Shift+Tab switches top tabs */
+    if (ctrl_held) {
+        int tab_target = -1;
+        if (keyval == GDK_KEY_1) tab_target = 0;
+        else if (keyval == GDK_KEY_2) tab_target = 1;
+        else if (keyval == GDK_KEY_3) tab_target = 2;
+        else if (keyval == GDK_KEY_4) tab_target = 3;
+        else if (keyval == GDK_KEY_Tab || keyval == GDK_KEY_ISO_Left_Tab) {
+            int cur = 0;
+            const char *pnames[4] = { "emoji", "kaomoji", "symbols", "snippets" };
+            for (int i = 0; i < 4; i++) {
+                if (strcmp(ctx->page, pnames[i]) == 0) { cur = i; break; }
+            }
+            tab_target = (cur + (shift_held ? 3 : 1)) % 4;
+        }
+        if (tab_target >= 0 && tab_target < 4 && ctx->tab_btns[tab_target]) {
+            on_tab_clicked(GTK_BUTTON(ctx->tab_btns[tab_target]), ctx);
+            return TRUE;
+        }
+    }
+
+    /* Ctrl+Arrows (and plain Up/Down) move grid selection spatially across all sections */
+    bool is_arrow = (keyval == GDK_KEY_Left || keyval == GDK_KEY_Right
+                  || keyval == GDK_KEY_Up || keyval == GDK_KEY_Down);
+    if (is_arrow && (ctrl_held || keyval == GDK_KEY_Up || keyval == GDK_KEY_Down)) {
+        if (ctx->nav_cells && ctx->nav_cells->len > 0) {
+            int cur = (ctx->sel_idx >= 0) ? ctx->sel_idx : 0;
+            int next = cur;
+            if (keyval == GDK_KEY_Right) next = cur + 1;
+            else if (keyval == GDK_KEY_Left) next = cur - 1;
+            else if (keyval == GDK_KEY_Down) next = find_vertical_neighbor(ctx, cur, 1);
+            else if (keyval == GDK_KEY_Up) next = find_vertical_neighbor(ctx, cur, -1);
+            emocon_select_nav_cell(ctx, next, true);
+            return TRUE;
+        }
+    }
+
+    /* Enter / Shift+Enter inserts the currently selected cell */
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        if (ctx->nav_cells && ctx->nav_cells->len > 0) {
+            int idx = (ctx->sel_idx >= 0 && ctx->sel_idx < (int)ctx->nav_cells->len) ? ctx->sel_idx : 0;
+            GtkWidget *btn = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, idx));
+            CellData *cd = btn ? (CellData *)g_object_get_data(G_OBJECT(btn), "cell_data") : NULL;
+            if (cd) {
+                trigger_cell_pick(btn, cd, shift_held);
+                return TRUE;
+            }
+        }
     }
     return FALSE;
 }
@@ -922,6 +1244,8 @@ uint64_t emocon_host_open(
     snprintf(ctx->page, sizeof(ctx->page), "emoji");
     snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", EMOJI_CATS[0]);
     ctx->section_widgets = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    ctx->nav_cells = g_ptr_array_new();
+    ctx->sel_idx = -1;
 
     char *kv = g_strndup((const char *)config_kv, config_kv_len);
     emocon_parse_config_kv(ctx, kv);
@@ -981,46 +1305,31 @@ uint64_t emocon_host_open(
     gtk_window_handle_set_child(GTK_WINDOW_HANDLE(handle), trow);
     gtk_box_append(GTK_BOX(panel), handle);
 
-    /* Persistent top bar: Emoji | Kaomoji | Symbols */
-    GtkWidget *tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    /* Persistent top bar: Emoji | Kaomoji | Symbols | Snippets (bold red active, no underline) */
+    GtkWidget *tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_widget_add_css_class(tabs, "emocon-tabstrip");
-    gtk_widget_set_margin_start(tabs, 14);
-    gtk_widget_set_margin_end(tabs, 14);
+    gtk_widget_set_margin_start(tabs, 12);
+    gtk_widget_set_margin_end(tabs, 12);
     gtk_box_set_homogeneous(GTK_BOX(tabs), TRUE);
-    const char *pnames[3] = { "emoji", "kaomoji", "symbols" };
-    const char *plabels[3] = { "Emoji", "Kaomoji", "Symbols" };
-    for (int i = 0; i < 3; i++) {
-        GtkWidget *b = gtk_button_new();
+    const char *pnames[4] = { "emoji", "kaomoji", "symbols", "snippets" };
+    const char *plabels[4] = { "Emoji", "Kaomoji", "Symbols", "Snippets" };
+    for (int i = 0; i < 4; i++) {
+        GtkWidget *b = gtk_button_new_with_label(plabels[i]);
         gtk_widget_add_css_class(b, "emocon-toptab");
         if (i == 0) gtk_widget_add_css_class(b, "active");
         gtk_widget_set_can_focus(b, FALSE);
-        GtkWidget *ov = gtk_overlay_new();
-        GtkWidget *lbl = gtk_label_new(plabels[i]);
-        gtk_widget_add_css_class(lbl, "emocon-toptab-label");
-        gtk_widget_set_halign(lbl, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
-        gtk_overlay_set_child(GTK_OVERLAY(ov), lbl);
-        GtkWidget *ind = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-        gtk_widget_add_css_class(ind, "emocon-tabindicator");
-        gtk_widget_set_size_request(ind, 24, 2);
-        gtk_widget_set_halign(ind, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(ind, GTK_ALIGN_END);
-        if (i != 0) gtk_widget_add_css_class(ind, "inactive");
-        gtk_overlay_add_overlay(GTK_OVERLAY(ov), ind);
-        gtk_button_set_child(GTK_BUTTON(b), ov);
         g_object_set_data(G_OBJECT(b), "page", (gpointer)pnames[i]);
         g_signal_connect(b, "clicked", G_CALLBACK(on_tab_clicked), ctx);
         ctx->tab_btns[i] = b;
-        ctx->tab_inds[i] = ind;
         gtk_box_append(GTK_BOX(tabs), b);
     }
     gtk_box_append(GTK_BOX(panel), tabs);
 
-    /* Emoji category bar (16x16 Cairo vector icons) */
+    /* Emoji category bar (16x16 Cairo vector icons, crimson active, no underline) */
     ctx->cat_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_add_css_class(ctx->cat_bar, "emocon-toolstrip");
-    gtk_widget_set_margin_start(ctx->cat_bar, 14);
-    gtk_widget_set_margin_end(ctx->cat_bar, 14);
+    gtk_widget_set_margin_start(ctx->cat_bar, 12);
+    gtk_widget_set_margin_end(ctx->cat_bar, 12);
     gtk_box_set_homogeneous(GTK_BOX(ctx->cat_bar), TRUE);
     for (int i = 0; i < 6; i++) {
         GtkWidget *b = gtk_button_new();
@@ -1028,26 +1337,16 @@ uint64_t emocon_host_open(
         if (i == 0) gtk_widget_add_css_class(b, "active");
         gtk_widget_set_can_focus(b, FALSE);
         gtk_widget_set_tooltip_text(b, EMOJI_CATS[i]);
-        GtkWidget *ov = gtk_overlay_new();
         GtkWidget *icon = gtk_drawing_area_new();
         gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(icon), 16);
         gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(icon), 16);
         gtk_widget_set_halign(icon, GTK_ALIGN_CENTER);
         gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
         gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(icon), emocon_draw_cat_icon, GINT_TO_POINTER(i), NULL);
-        gtk_overlay_set_child(GTK_OVERLAY(ov), icon);
-        GtkWidget *ind = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-        gtk_widget_add_css_class(ind, "emocon-tabindicator");
-        gtk_widget_set_size_request(ind, 18, 2);
-        gtk_widget_set_halign(ind, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(ind, GTK_ALIGN_END);
-        if (i != 0) gtk_widget_add_css_class(ind, "inactive");
-        gtk_overlay_add_overlay(GTK_OVERLAY(ov), ind);
-        gtk_button_set_child(GTK_BUTTON(b), ov);
+        gtk_button_set_child(GTK_BUTTON(b), icon);
         g_object_set_data(G_OBJECT(b), "cat", (gpointer)EMOJI_CATS[i]);
         g_signal_connect(b, "clicked", G_CALLBACK(on_cat_clicked), ctx);
         ctx->cat_btns[i] = b;
-        ctx->cat_inds[i] = ind;
         gtk_box_append(GTK_BOX(ctx->cat_bar), b);
     }
     gtk_box_append(GTK_BOX(panel), ctx->cat_bar);
@@ -1081,7 +1380,7 @@ uint64_t emocon_host_open(
 
     /* Search entry */
     ctx->search_entry = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), "Search emojis, kaomoji, symbols");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), "Search emojis, kaomoji, symbols, snippets");
     gtk_entry_set_icon_from_icon_name(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_PRIMARY, "edit-find-symbolic");
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_PRIMARY, FALSE);
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, TRUE);
@@ -1130,8 +1429,10 @@ uint64_t emocon_host_open(
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ctx->scroll), ctx->content_box);
 
     ctx->settings_scroll = emocon_build_settings_view(ctx);
+    ctx->shortcuts_scroll = emocon_build_shortcuts_view(ctx);
     gtk_stack_add_named(GTK_STACK(ctx->stack), emocon_wrap_with_thin_scrollbar(ctx, ctx->scroll), "main");
     gtk_stack_add_named(GTK_STACK(ctx->stack), emocon_wrap_with_thin_scrollbar(ctx, ctx->settings_scroll), "settings");
+    gtk_stack_add_named(GTK_STACK(ctx->stack), emocon_wrap_with_thin_scrollbar(ctx, ctx->shortcuts_scroll), "shortcuts");
     gtk_box_append(GTK_BOX(panel), ctx->stack);
 
     /* Docked Action Sheet */
@@ -1146,7 +1447,7 @@ uint64_t emocon_host_open(
     /* Footer + corner resize grip */
     GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(footer, "emocon-footer");
-    ctx->footer_label = gtk_label_new("Right-click for tones, tags & pin");
+    ctx->footer_label = gtk_label_new("Ctrl+Arrows to move · Enter to pick · Right-click for more");
     gtk_widget_add_css_class(ctx->footer_label, "emocon-footer-label");
     gtk_label_set_xalign(GTK_LABEL(ctx->footer_label), 0.0f);
     gtk_widget_set_hexpand(ctx->footer_label, TRUE);
@@ -1254,6 +1555,7 @@ void emocon_host_close(uint64_t handle) {
     if (ctx->search_debounce_id) g_source_remove(ctx->search_debounce_id);
     if (ctx->css_monitor) g_object_unref(ctx->css_monitor);
     if (ctx->section_widgets) g_hash_table_destroy(ctx->section_widgets);
+    if (ctx->nav_cells) g_ptr_array_free(ctx->nav_cells, TRUE);
     g_queue_clear_full(&ctx->cmd_queue, g_free);
     if (ctx->win) gtk_window_destroy(GTK_WINDOW(ctx->win));
     g_free(ctx->css_path);

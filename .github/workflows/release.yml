@@ -29,14 +29,8 @@ jobs:
             libadwaita-1-dev \
             libibus-1.0-dev \
             ibus-data \
-            gir1.2-ibus-1.0 \
             libx11-dev \
-            fonts-noto-color-emoji \
-            python3-gi \
-            python3-gi-cairo \
-            python3-fonttools \
-            gir1.2-pango-1.0 \
-            gir1.2-pangocairo-1.0
+            fonts-noto-color-emoji
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
@@ -48,13 +42,12 @@ jobs:
           rm -f /tmp/blood.tar.gz
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Generate catalog, test, and build
+      - name: Build, generate catalog, and test (Blood)
         run: |
-          python3 tools/build_emoji.py
           blood check
-          blood test
-          python3 tools/verify_fonts.py
           blood build -o emocon-blood
+          ./emocon-blood --build-data
+          blood test
 
       - name: Package Linux archive
         run: |
@@ -93,9 +86,9 @@ jobs:
 
       - name: Build macOS binary
         run: |
-          python3 tools/build_emoji.py
           blood check
           blood build -o emocon-blood
+          ./emocon-blood --build-data
 
       - name: Package macOS archive
         run: |
@@ -130,7 +123,6 @@ jobs:
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-gtk4
             mingw-w64-ucrt-x86_64-libadwaita
-            mingw-w64-ucrt-x86_64-python
             unzip
             zip
 
@@ -154,9 +146,9 @@ jobs:
 
       - name: Build Windows binary
         run: |
-          python3 tools/build_emoji.py
           "$BLOOD_BIN" check
           "$BLOOD_BIN" build -o emocon-blood.exe
+          ./emocon-blood.exe --build-data
 
       - name: Package pruned self-contained Windows zip
         run: |

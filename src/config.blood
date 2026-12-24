@@ -14,12 +14,22 @@ pub struct CustomSnippet {
     pub tags: Vec<str> = []
 }
 
+@derive(std.Json, Eq)
+pub struct TextSnippet {
+    pub title: str
+    pub text: str
+    pub category: str = "AI Prompts"
+    pub tags: Vec<str> = []
+}
+
 @derive(std.Json)
 pub struct Config {
     pub tone_index: u64 = 0
     pub recents_expanded: bool = true
     pub recent_limit: u64 = 24
     pub theme: str = "dark"
+    pub density: str = "normal"
+    pub accent: str = "crimson"
     pub placement_mode: str = "cursor"
     pub close_on_pick: bool = false
     pub always_on_top: bool = true
@@ -30,7 +40,10 @@ pub struct Config {
     pub window_h: Option<u64> = .None
     pub pinned_items: Vec<RecentItem> = []
     pub custom_tags: Map<str, Vec<str>> = Map.new()
+    pub emoji_tones: Map<str, u64> = Map.new()
     pub custom_kaomoji: Vec<CustomSnippet> = []
+    pub text_snippets: Vec<TextSnippet> = []
+    pub seeded_default_snippets: bool = false
     pub recent_items: Vec<RecentItem> = []
     pub emoji_recent: Vec<str> = []
     pub kaomoji_recent: Vec<str> = []
@@ -47,6 +60,12 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     if cfg.theme != "dark" && cfg.theme != "light" && cfg.theme != "system" {
         cfg.theme = "dark"
     }
+    if cfg.density != "compact" && cfg.density != "normal" && cfg.density != "large" {
+        cfg.density = "normal"
+    }
+    if cfg.accent != "crimson" && cfg.accent != "blue" && cfg.accent != "purple" && cfg.accent != "green" && cfg.accent != "amber" {
+        cfg.accent = "crimson"
+    }
     if cfg.placement_mode != "cursor" && cfg.placement_mode != "remember" && cfg.placement_mode != "center" {
         cfg.placement_mode = "cursor"
     }
@@ -58,6 +77,17 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     }
     if cfg.recent_items.len() > MAX_RECENTS {
         cfg.recent_items = cfg.recent_items.slice(0, MAX_RECENTS)
+    }
+    if !cfg.seeded_default_snippets {
+        if cfg.text_snippets.is_empty() {
+            cfg.text_snippets = [TextSnippet {
+                title: "Step back",
+                text: "Lets take a step back, is there anything we're not seeing? What is the big picture?",
+                category: "Prompts",
+                tags: ["prompt", "perspective", "review", "big picture"],
+            }]
+        }
+        cfg.seeded_default_snippets = true
     }
     cfg
 }
@@ -75,11 +105,11 @@ pub fn config_path() -> str needs { std.sys.Env } {
 pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } {
     let p = config_path()
     let raw = try { std.sys.Fs.read_text(p)? } catch {
-        std.sys.IoError { .. } => return Config {},
-        std.Malformed { .. } => return Config {},
+        std.sys.IoError { .. } => return sanitize_config(Config {}),
+        std.Malformed { .. } => return sanitize_config(Config {}),
     }
     let decoded = try { std.json.decode<Config>(raw)? } catch {
-        std.json.Bad { .. } => return Config {},
+        std.json.Bad { .. } => return sanitize_config(Config {}),
     }
     sanitize_config(move decoded)
 }
@@ -206,4 +236,55 @@ pub fn remove_custom_snippet(mut cfg: Config, text: str) {
         }
     }
     cfg.custom_kaomoji = move kept
+}
+
+pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, tags: Vec<str>) {
+    let t = title.trim()
+    let body = text.trim()
+    if t.is_empty() || body.is_empty() {
+        return
+    }
+    let cat = category.trim()
+    let clean_cat = if cat.is_empty() { "AI Prompts" } else { cat }
+    let next: Vec<TextSnippet> = [TextSnippet {
+        title: t.clone(),
+        text: body.clone(),
+        category: clean_cat.clone(),
+        tags: tags.clone(),
+    }]
+    for it in cfg.text_snippets {
+        if it.title != t {
+            next.push(it.clone())
+        }
+    }
+    cfg.text_snippets = move next
+}
+
+pub fn remove_text_snippet(mut cfg: Config, title: str) {
+    let kept: Vec<TextSnippet> = []
+    for it in cfg.text_snippets {
+        if it.title != title {
+            kept.push(it.clone())
+        }
+    }
+    cfg.text_snippets = move kept
+}
+
+pub fn set_emoji_tone(mut cfg: Config, base_hex: str, tone_idx: u64) {
+    if base_hex.is_empty() {
+        return
+    }
+    if tone_idx > 5 {
+        return
+    }
+    cfg.emoji_tones.insert(base_hex.clone(), tone_idx)
+}
+
+pub fn effective_tone_index(cfg: Config, base_hex: str) -> u64 {
+    if cfg.emoji_tones.lookup(base_hex) is .Some(t) {
+        if t <= 5 {
+            return t
+        }
+    }
+    cfg.tone_index
 }

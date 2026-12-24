@@ -6,6 +6,8 @@ extern service EmoconHost {
     fn take_cmd(handle: u64, mut out: [u8]) -> u64 = "emocon_host_take_cmd";
     fn apply_response(handle: u64, kind: [u8], payload: [u8]) = "emocon_host_apply_response";
     fn close(handle: u64) = "emocon_host_close";
+    fn count_unknown_glyphs(chars: [u8]) -> u64 = "emocon_host_count_unknown_glyphs";
+    fn load_cldr_tsv(dict_path: [u8], mut out: [u8]) -> u64 = "emocon_host_load_cldr_tsv";
 }
 
 @export("emocon_blood_grid_cols")
@@ -14,15 +16,61 @@ pub fn export_grid_cols(panel_w: u64) -> u64 {
     (c.emoji * 65536) + (c.kaomoji * 256) + c.symbols
 }
 
+fn escape_tsv(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch == 92 { // '\'
+            b.push_str("\\\\")
+        } else if ch == 10 { // '\n'
+            b.push_str("\\n")
+        } else if ch == 13 { // '\r'
+            ()
+        } else if ch == 9 { // '\t'
+            b.push_str("\\t")
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+fn unescape_tsv(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s.byte(i)
+        if ch == 92 && i + 1 < s.len() {
+            let nx = s.byte(i + 1)
+            if nx == 110 { // 'n'
+                b.push_byte(10)
+                i += 2
+                continue
+            } else if nx == 116 { // 't'
+                b.push_byte(9)
+                i += 2
+                continue
+            } else if nx == 92 { // '\'
+                b.push_byte(92)
+                i += 2
+                continue
+            }
+        }
+        b.push_byte(ch)
+        i += 1
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
 fn push_item_line(mut b: std.bytes.Bytes, kind: str, val_id: str, chars: str, hover: str, span: u64, tone_cap: bool) {
     b.push_str("I\t")
     b.push_str(kind)
     b.push_str("\t")
-    b.push_str(val_id)
+    b.push_str(escape_tsv(val_id))
     b.push_str("\t")
-    b.push_str(chars)
+    b.push_str(escape_tsv(chars))
     b.push_str("\t")
-    b.push_str(hover)
+    b.push_str(escape_tsv(hover))
     b.push_str("\t")
     b.push_u64(span)
     b.push_str("\t")
@@ -32,6 +80,8 @@ fn push_item_line(mut b: std.bytes.Bytes, kind: str, val_id: str, chars: str, ho
 pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(512)
     b.push_str("theme="); b.push_str(cfg.theme); b.push_str("\n")
+    b.push_str("density="); b.push_str(cfg.density); b.push_str("\n")
+    b.push_str("accent="); b.push_str(cfg.accent); b.push_str("\n")
     b.push_str("placement_mode="); b.push_str(cfg.placement_mode); b.push_str("\n")
     b.push_str("recents_expanded="); b.push_str(if cfg.recents_expanded { "1\n" } else { "0\n" })
     b.push_str("recent_limit="); b.push_u64(cfg.recent_limit); b.push_str("\n")
@@ -48,6 +98,23 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
 
 pub fn build_chips_payload(cat: Catalog, cfg: Config, page: str) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(512)
+    if page == "snippets" {
+        let seen: Set<str> = Set.new()
+        let defaults: Vec<str> = ["All", "AI Prompts", "Code", "Work", "General"]
+        for d in defaults {
+            if seen.insert(d.clone()) {
+                b.push_str(d)
+                b.push_str("\n")
+            }
+        }
+        for sn in cfg.text_snippets {
+            if !sn.category.is_empty() && seen.insert(sn.category.clone()) {
+                b.push_str(sn.category)
+                b.push_str("\n")
+            }
+        }
+        return b
+    }
     if page == "kaomoji" && !cfg.custom_kaomoji.is_empty() {
         b.push_str("Custom\n")
     }
@@ -71,6 +138,8 @@ pub fn build_item_info_payload(cat: Catalog, cfg: Config, kind: str, val: str) -
                 break
             }
         }
+    } else if kind == "snippet" {
+        is_cust = true
     }
     b.push_str("CUSTOM\t")
     b.push_str(if is_cust { "1\n" } else { "0\n" })
@@ -119,6 +188,13 @@ fn push_recents_sections(cat: Catalog, cfg: Config, mut b: std.bytes.Bytes) {
                     let e = cat.all_emoji[eidx]
                     push_item_line(mut b, "emoji", e.hexcode, e.chars, e.name, 1, is_tone_capable(cat, e.hexcode))
                 }
+            } else if it.kind == "snippet" {
+                for sn in cfg.text_snippets {
+                    if sn.title == it.value {
+                        push_item_line(mut b, "snippet", sn.title, sn.text, sn.title, 3, false)
+                        break
+                    }
+                }
             } else {
                 let h = item_hover_label(cat, it.kind, it.value, it.kind)
                 push_item_line(mut b, it.kind, it.value, it.value, h, mixed_item_span(it.kind, it.value), false)
@@ -149,6 +225,13 @@ fn push_recents_sections(cat: Catalog, cfg: Config, mut b: std.bytes.Bytes) {
                     let e = cat.all_emoji[eidx]
                     push_item_line(mut b, "emoji", e.hexcode, e.chars, e.name, 1, is_tone_capable(cat, e.hexcode))
                 }
+            } else if it.kind == "snippet" {
+                for sn in cfg.text_snippets {
+                    if sn.title == it.value {
+                        push_item_line(mut b, "snippet", sn.title, sn.text, sn.title, 3, false)
+                        break
+                    }
+                }
             } else {
                 let h = item_hover_label(cat, it.kind, it.value, it.kind)
                 push_item_line(mut b, it.kind, it.value, it.value, h, mixed_item_span(it.kind, it.value), false)
@@ -169,7 +252,7 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
 
     if page == "emoji" {
         if !q.is_empty() {
-            let hits = search_emojis(cat, q, cfg.custom_tags)
+            let hits = search_emojis_ranked(cat, q, cfg.custom_tags, cfg.pinned_items, cfg.emoji_recent)
             let tone_vis = false
             for idx in hits {
                 if is_tone_capable(cat, cat.all_emoji[idx].hexcode) {
@@ -181,10 +264,19 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
             if !hits.is_empty() {
                 b.push_str("S\tEmoji\temoji\n")
                 for base_idx in hits {
-                    let shown_idx = display_index(cat, base_idx, cfg.tone_index)
                     let base_e = cat.all_emoji[base_idx]
+                    let eff_tone = effective_tone_index(cfg, base_e.hexcode)
+                    let shown_idx = display_index(cat, base_idx, eff_tone)
                     let shown_e = cat.all_emoji[shown_idx]
                     push_item_line(mut b, "emoji", shown_e.hexcode, shown_e.chars, base_e.name, 1, is_tone_capable(cat, base_e.hexcode))
+                }
+            }
+            let sn_hits = search_text_snippets(cfg.text_snippets, q)
+            if !sn_hits.is_empty() {
+                b.push_str("S\tSnippets\tsnippet\n")
+                for si in sn_hits {
+                    let sn = cfg.text_snippets[si]
+                    push_item_line(mut b, "snippet", sn.title, sn.text, sn.category, 6, false)
                 }
             }
             let k_hits = search_kaomoji(cat, q, cfg.custom_kaomoji)
@@ -219,8 +311,9 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
         b.push_str("S\t"); b.push_str(target_cat); b.push_str("\temoji\n")
         if cat.categories.lookup(target_cat) is .Some(indices) {
             for base_idx in indices {
-                let shown_idx = display_index(cat, base_idx, cfg.tone_index)
                 let base_e = cat.all_emoji[base_idx]
+                let eff_tone = effective_tone_index(cfg, base_e.hexcode)
+                let shown_idx = display_index(cat, base_idx, eff_tone)
                 let shown_e = cat.all_emoji[shown_idx]
                 push_item_line(mut b, "emoji", shown_e.hexcode, shown_e.chars, base_e.name, 1, is_tone_capable(cat, base_e.hexcode))
             }
@@ -290,6 +383,27 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
                 }
             }
         }
+    } else if page == "snippets" {
+        b.push_str("T\t0\n")
+        if !q.is_empty() {
+            let hits = search_text_snippets(cfg.text_snippets, q)
+            if !hits.is_empty() {
+                b.push_str("S\tSnippets\tsnippet\n")
+                for si in hits {
+                    let sn = cfg.text_snippets[si]
+                    push_item_line(mut b, "snippet", sn.title, sn.text, sn.category, 6, false)
+                }
+            }
+        } else {
+            let filter_cat = if cat_name.is_empty() || cat_name == "All" { "" } else { cat_name }
+            let hdr = if filter_cat.is_empty() { "All Snippets" } else { filter_cat }
+            b.push_str("S\t"); b.push_str(hdr); b.push_str("\tsnippet\n")
+            for sn in cfg.text_snippets {
+                if filter_cat.is_empty() || sn.category == filter_cat {
+                    push_item_line(mut b, "snippet", sn.title, sn.text, sn.category, 6, false)
+                }
+            }
+        }
     }
     b
 }
@@ -297,6 +411,10 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
 pub fn apply_setting(mut cfg: Config, key: str, val: str) {
     if key == "theme" {
         cfg.theme = val.clone()
+    } else if key == "density" {
+        cfg.density = val.clone()
+    } else if key == "accent" {
+        cfg.accent = val.clone()
     } else if key == "placement_mode" {
         cfg.placement_mode = val.clone()
     } else if key == "recents_expanded" {
@@ -402,6 +520,27 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, raw: str) n
         try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
     } else if op == "DEL" && parts.len() >= 2 {
         remove_custom_snippet(mut cfg, parts[1])
+        try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+    } else if op == "ADDSNIP" && parts.len() >= 5 {
+        let tags: Vec<str> = []
+        for p in parts[3].split(",") {
+            let t = ascii_lower(p.trim())
+            if !t.is_empty() {
+                tags.push(move t)
+            }
+        }
+        add_text_snippet(mut cfg, unescape_tsv(parts[1]), unescape_tsv(parts[4]), unescape_tsv(parts[2]), tags)
+        try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+    } else if op == "DELSNIP" && parts.len() >= 2 {
+        remove_text_snippet(mut cfg, unescape_tsv(parts[1]))
+        try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+    } else if op == "TONE" && parts.len() >= 3 {
+        let base_hex = strip_tones(parts[1])
+        let ti = try { std.num.parse_u64(parts[2])? } catch {
+            std.Malformed { .. } => 0,
+            std.Overflow { .. } => 0,
+        }
+        set_emoji_tone(mut cfg, base_hex, ti)
         try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
     } else if op == "EXPORT" && parts.len() >= 2 {
         try { export_backup(cfg, parts[1])? } catch { std.sys.IoError { .. } => () }

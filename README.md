@@ -9,10 +9,12 @@ A fast, lightweight **emoji, kaomoji, and symbol picker for Linux** that types d
 
 - **Types directly into your active app — zero clipboard** — Inserts entire emojis, kaomojis, and symbols in one instant atomic commit (< 3ms on GNOME Wayland) without overwriting your clipboard or requiring a logout.
 - **Never steals focus** — Floats above your windows as a persistent panel so you can pick multiple emojis in a row while keeping your cursor right where you're typing.
-- **Search that actually works** — Includes all **3,963 Unicode Emoji 17.0** glyphs enriched with **5,594 CLDR English keywords and everyday slang** (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.), plus custom user tags that rank #1.
-- **Full skin-tone support** — All **330/330** tone-capable emojis support all 6 skin tones globally or as a one-off pick from the right-click menu.
-- **Unified Emoji, Kaomoji & Symbols** — Mixed **Pinned** and **Recently used** grid right on the front page, 484 kaomojis across 7 categories (plus `+ Add` for your own custom kaomojis/snippets), and 1,276 symbols.
-- **Clean, resizable Dark & Light UI** — Pure-black Dark Mode, pure-white Light Mode, or automatic System theme; drag the corner grip to resize with live grid reflow (double-click to reset), hover the right edge to expand and drag the overlay scrollbar.
+- **Search that actually works** — Includes all **3,944 rendered Unicode Emoji 17.0** glyphs enriched with **5,594 CLDR English keywords and everyday slang** (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.), **fuzzy typo tolerance** (`frie` → 🔥, `shrg` → `¯\_(ツ)_/¯`), **frecency boosting** (pinned & recent items float to #1), **cross-tab unified search** (Emoji + Snippets + Kaomoji + Symbols), and custom user tags.
+- **Full keyboard flow** — Opens with the search bar focused and cell 0 selected: move with **`Ctrl+Arrows`** (or `Up`/`Down`), insert with **`Enter`** (`Shift+Enter` / `Shift+Click` to keep open or multi-pick), and switch tabs with **`Ctrl+1..4`** or **`Ctrl+Tab`**.
+- **Custom Text Snippets & AI Prompts** — Dedicated **`Snippets`** tab with categories (`AI Prompts`, `Code`, `Work`, `General`), multi-line prompt editor (`+ Add Prompt`), tags, and zero-clipboard atomic insertion.
+- **Full skin-tone support** — All **330/330** tone-capable emojis support all 6 skin tones globally or per-emoji (remembered automatically when picked from the right-click Action Sheet).
+- **Unified Emoji, Kaomoji, Symbols & Snippets** — Mixed **Pinned** and **Recently used** grid right on the front page, 470 kaomojis across 7 categories, 1,273 symbols, and unlimited custom text snippets.
+- **Clean, resizable Dark & Light UI** — Pure-black Dark Mode, pure-white Light Mode, or System theme, **Compact / Normal / Large** cell density, **5 accent colors** (default Emocon logo crimson `#C81E32`), drag corner grip to resize with live reflow, and hover-expanding overlay scrollbar.
 - **Multi-monitor smart placement** — Choose **Near cursor**, **Last position**, or **Always center** (remembers whichever monitor you closed it on).
 - **Instant background toggle (`Super+.` / `Super+;`)** — Optional **Keep running in background** mode stays resident in RAM at 0% idle CPU and toggles open/closed via `SIGUSR1` in **< 15ms** (with `Ctrl+Q` to fully quit).
 - **Native speed** — Built in **Blood** and **C11 (GTK4/libadwaita)** with the entire catalog cached in RAM (~364ms cold start, **6.2ms** warm `SIGUSR1` wake, < 0.2ms search, 554 KB Linux binary).
@@ -50,8 +52,11 @@ make install-bridge                       # Install companion GNOME Shell Waylan
 
 | Input | Action |
 |---|---|
-| `Left-click` | Insert glyph atomically without stealing focus |
-| `Right-click` | Open docked Action Sheet (Pin, one-off skin tone, custom tags, delete custom snippet) |
+| `Left-click` / `Enter` | Insert selected glyph or snippet atomically without touching your clipboard |
+| `Shift+Click` / `Shift+Enter` | Invert `Close on pick` on the fly (multi-pick in a row) |
+| `Ctrl+Arrows` / `Up` `Down` | Move grid selection immediately on open (while keeping search bar focused) |
+| `Ctrl+1..4` / `Ctrl+Tab` | Switch between **Emoji / Kaomoji / Symbols / Snippets** tabs |
+| `Right-click` | Open docked Action Sheet (Pin, per-emoji remembered skin tone, custom tags, delete custom snippet) |
 | `Scroll wheel on chip bar` | Horizontally scroll Kaomoji / Symbols category chips |
 | `Drag scrollbar` | Hover right edge to expand scrollbar; click to jump or drag 1:1 |
 | `Drag corner grip` | Resize window with responsive column reflow |

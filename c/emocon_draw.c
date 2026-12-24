@@ -3,6 +3,10 @@
 #include "emocon_internal.h"
 
 #include <math.h>
+#include <string.h>
+#ifdef __linux__
+#include <ibus.h>
+#endif
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -49,6 +53,25 @@ void emocon_draw_title_close(GtkDrawingArea *area, cairo_t *cr, int w, int h, gp
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_move_to(cr, cx - r, cy - r); cairo_line_to(cr, cx + r, cy + r);
     cairo_move_to(cr, cx + r, cy - r); cairo_line_to(cr, cx - r, cy + r);
+    cairo_stroke(cr);
+}
+
+void emocon_draw_back_arrow(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.45);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    /* Shaft */
+    cairo_move_to(cr, cx + 4.5, cy);
+    cairo_line_to(cr, cx - 4.5, cy);
+    /* Arrowhead */
+    cairo_move_to(cr, cx - 1.2, cy - 3.3);
+    cairo_line_to(cr, cx - 4.5, cy);
+    cairo_line_to(cr, cx - 1.2, cy + 3.3);
     cairo_stroke(cr);
 }
 
@@ -155,6 +178,15 @@ void emocon_draw_cat_icon(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpoin
     }
 }
 
+static void get_accent_rgb(const char *accent, double *r, double *g, double *b) {
+    if (accent && strcmp(accent, "blue") == 0)        { *r = 0.22; *g = 0.74; *b = 0.97; return; }
+    if (accent && strcmp(accent, "purple") == 0)      { *r = 0.66; *g = 0.33; *b = 0.97; return; }
+    if (accent && strcmp(accent, "green") == 0)       { *r = 0.13; *g = 0.77; *b = 0.37; return; }
+    if (accent && strcmp(accent, "amber") == 0)       { *r = 0.96; *g = 0.62; *b = 0.04; return; }
+    /* Default: exact Emocon logo crimson #C81E32 */
+    *r = 200.0 / 255.0; *g = 30.0 / 255.0; *b = 50.0 / 255.0;
+}
+
 static void draw_tone_swatch(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(area), "tone_idx"));
@@ -163,8 +195,10 @@ static void draw_tone_swatch(GtkDrawingArea *area, cairo_t *cr, int w, int h, gp
     cairo_set_source_rgb(cr, TONE_RGB[idx][0], TONE_RGB[idx][1], TONE_RGB[idx][2]);
     cairo_fill(cr);
     if (ctx->tone_index == idx) {
+        double ar, ag, ab;
+        get_accent_rgb(ctx->accent, &ar, &ag, &ab);
         cairo_arc(cr, cx, cy, 9.2, 0, 2.0 * M_PI);
-        cairo_set_source_rgb(cr, 0.0, 103.0 / 255.0, 192.0 / 255.0);
+        cairo_set_source_rgb(cr, ar, ag, ab);
         cairo_set_line_width(cr, 2.0);
         cairo_stroke(cr);
     }
@@ -389,4 +423,65 @@ GtkWidget *emocon_wrap_with_thin_scrollbar(AppCtx *ctx, GtkWidget *sw) {
     }
     gtk_overlay_add_overlay(GTK_OVERLAY(ov), bar);
     return ov;
+}
+
+uint64_t emocon_host_count_unknown_glyphs(const uint8_t *chars, size_t len) {
+    static cairo_surface_t *surf = NULL;
+    static cairo_t *cr = NULL;
+    static PangoLayout *layout = NULL;
+    if (!layout) {
+        surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 64, 64);
+        cr = cairo_create(surf);
+        layout = pango_cairo_create_layout(cr);
+        PangoFontDescription *desc = pango_font_description_from_string("Noto Color Emoji 24");
+        pango_layout_set_font_description(layout, desc);
+        pango_font_description_free(desc);
+    }
+    pango_layout_set_text(layout, (const char *)chars, (int)len);
+    int unk = pango_layout_get_unknown_glyphs_count(layout);
+    return unk > 0 ? (uint64_t)unk : 0;
+}
+
+uint64_t emocon_host_load_cldr_tsv(const uint8_t *dict_path, size_t path_len, uint8_t *out, size_t out_cap) {
+#ifdef __linux__
+    if (!dict_path || path_len == 0 || !out || out_cap == 0) return 0;
+    char *path = g_strndup((const char *)dict_path, path_len);
+    if (!g_file_test(path, G_FILE_TEST_EXISTS)) {
+        g_free(path);
+        return 0;
+    }
+    ibus_init();
+    GSList *list = ibus_emoji_data_load(path);
+    g_free(path);
+    if (!list) return 0;
+    GString *buf = g_string_sized_new(262144);
+    for (GSList *l = list; l != NULL; l = l->next) {
+        IBusEmojiData *ed = IBUS_EMOJI_DATA(l->data);
+        const char *em = ibus_emoji_data_get_emoji(ed);
+        if (!em || !*em) continue;
+        const char *desc = ibus_emoji_data_get_description(ed);
+        g_string_append(buf, em);
+        g_string_append_c(buf, '\t');
+        if (desc) g_string_append(buf, desc);
+        g_string_append_c(buf, '\t');
+        GSList *anns = ibus_emoji_data_get_annotations(ed);
+        bool first = true;
+        for (GSList *a = anns; a != NULL; a = a->next) {
+            const char *s = (const char *)a->data;
+            if (!s || !*s) continue;
+            if (!first) g_string_append_c(buf, ',');
+            g_string_append(buf, s);
+            first = false;
+        }
+        g_string_append_c(buf, '\n');
+    }
+    g_slist_free_full(list, g_object_unref);
+    size_t n = buf->len < out_cap ? buf->len : out_cap;
+    memcpy(out, buf->str, n);
+    g_string_free(buf, TRUE);
+    return (uint64_t)n;
+#else
+    (void)dict_path; (void)path_len; (void)out; (void)out_cap;
+    return 0;
+#endif
 }

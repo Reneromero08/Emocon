@@ -31,11 +31,9 @@ typedef struct {
     GtkCssProvider *css_provider;
     GFileMonitor *css_monitor;
 
-    GtkWidget *tab_btns[3];
-    GtkWidget *tab_inds[3];
+    GtkWidget *tab_btns[4];
     GtkWidget *cat_bar;
     GtkWidget *cat_btns[6];
-    GtkWidget *cat_inds[6];
     GtkWidget *chip_bar;
     GtkWidget *chip_scroll;
     GtkWidget *chip_box;
@@ -48,6 +46,8 @@ typedef struct {
     GtkWidget *recents_box;
     GtkWidget *main_box;
     GHashTable *section_widgets;
+    GPtrArray *nav_cells;
+    int sel_idx;
 
     /* Action Sheet */
     GtkWidget *sheet_revealer;
@@ -56,6 +56,9 @@ typedef struct {
     GtkWidget *sheet_tags_entry;
     GtkWidget *sheet_add_text_entry;
     GtkWidget *sheet_add_tags_entry;
+    GtkWidget *sheet_add_title_entry;
+    GtkWidget *sheet_add_cat_entry;
+    GtkWidget *sheet_add_body_view;
     char sheet_kind[32];
     char sheet_val_id[256];
     char sheet_chars[256];
@@ -64,10 +67,13 @@ typedef struct {
     GtkWidget *footer_label;
     GtkWidget *settings_btn;
 
-    /* Settings view */
+    /* Settings & Shortcuts views */
     GtkWidget *stack;
     GtkWidget *settings_scroll;
+    GtkWidget *shortcuts_scroll;
     GtkWidget *theme_btns[3];
+    GtkWidget *density_btns[3];
+    GtkWidget *accent_btns[5];
     GtkWidget *place_btns[3];
     GtkWidget *limit_btns[4];
     GtkWidget *sw_expand;
@@ -85,6 +91,8 @@ typedef struct {
     char active_cat[64];
     char query[256];
     char theme[16];
+    char density[16];
+    char accent[16];
     char placement_mode[16];
     bool is_dark;
     bool recents_expanded;
@@ -93,6 +101,7 @@ typedef struct {
     bool keep_in_background;
     bool esc_cleared_search;
     bool in_settings;
+    bool in_shortcuts;
     int recent_limit;
     int tone_index;
     int panel_w;
@@ -132,11 +141,12 @@ void emocon_clear_box(GtkWidget *box);
 void emocon_apply_theme(AppCtx *ctx);
 void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in);
 void emocon_sync_cols_for_width(AppCtx *ctx, int w);
-void emocon_deliver_text(AppCtx *ctx, const char *chars);
+void emocon_deliver_text(AppCtx *ctx, const char *chars, bool invert_close);
 void emocon_activate_window_for_typing(AppCtx *ctx, guint32 ev_time);
 void emocon_on_entry_click_focus(GtkGestureClick *g, int n_press, double x, double y, gpointer data);
 void emocon_update_tab_indicators(AppCtx *ctx);
 void emocon_update_cat_indicators(AppCtx *ctx);
+void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view);
 void emocon_on_tone_clicked(GtkButton *btn, gpointer data);
 void emocon_quit(AppCtx *ctx);
 void emocon_hide_or_quit(AppCtx *ctx);
@@ -153,6 +163,7 @@ gboolean emocon_on_window_close_request(GtkWindow *w, gpointer data);
 /* Drawing & custom widgets (emocon_draw.c) */
 void emocon_draw_title_gear(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_title_close(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_back_arrow(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_chevron(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_cat_icon(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_resize_grip(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
@@ -167,10 +178,15 @@ void emocon_request_item_sheet(AppCtx *ctx, const char *kind, const char *val_id
 void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf);
 void emocon_on_sheet_pin_result(AppCtx *ctx, bool pinned);
 void emocon_open_add_snippet_sheet(AppCtx *ctx);
+void emocon_open_add_text_snippet_sheet(AppCtx *ctx);
 
-/* Settings view (emocon_settings.c) */
+/* Settings & Shortcuts views (emocon_settings.c) */
 GtkWidget *emocon_build_settings_view(AppCtx *ctx);
+GtkWidget *emocon_build_shortcuts_view(AppCtx *ctx);
 void emocon_sync_settings_ui(AppCtx *ctx);
+void emocon_show_settings(AppCtx *ctx);
+void emocon_show_shortcuts(AppCtx *ctx);
+void emocon_close_overlays(AppCtx *ctx);
 void emocon_on_settings_toggle(GtkButton *btn, gpointer data);
 void emocon_on_reset_window(GtkButton *btn, gpointer data);
 

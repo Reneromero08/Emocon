@@ -10,6 +10,41 @@
 
 static HWND g_emocon_hwnd = NULL;
 static HWND g_last_target_hwnd = NULL;
+static bool g_hotkey_started = false;
+
+static DWORD WINAPI emocon_win32_hotkey_thread(LPVOID param) {
+    (void)param;
+    /* Register Win+Shift+. (0xBE = VK_OEM_PERIOD) as global toggle hotkey */
+    if (!RegisterHotKey(NULL, 1, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 0xBE)) {
+        return 0;
+    }
+    MSG msg;
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (msg.message == WM_HOTKEY && msg.wParam == 1 && g_emocon_hwnd && IsWindow(g_emocon_hwnd)) {
+            if (IsWindowVisible(g_emocon_hwnd)) {
+                ShowWindow(g_emocon_hwnd, SW_HIDE);
+                if (g_last_target_hwnd && IsWindow(g_last_target_hwnd)) {
+                    SetForegroundWindow(g_last_target_hwnd);
+                }
+            } else {
+                HWND fg = GetForegroundWindow();
+                if (fg && fg != g_emocon_hwnd) g_last_target_hwnd = fg;
+                ShowWindow(g_emocon_hwnd, SW_SHOW);
+                SetForegroundWindow(g_emocon_hwnd);
+            }
+        }
+    }
+    UnregisterHotKey(NULL, 1);
+    return 0;
+}
+
+static void ensure_win32_hotkey(void) {
+    if (!g_hotkey_started) {
+        g_hotkey_started = true;
+        HANDLE th = CreateThread(NULL, 0, emocon_win32_hotkey_thread, NULL, 0, NULL);
+        if (th) CloseHandle(th);
+    }
+}
 
 static void capture_last_target(void) {
     HWND fg = GetForegroundWindow();
@@ -110,6 +145,7 @@ void emocon_x11_map_no_focus(unsigned long xid, bool above, bool sticky, bool ha
 
 bool emocon_ibus_init(void) {
     capture_last_target();
+    ensure_win32_hotkey();
     return true;
 }
 

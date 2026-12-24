@@ -1,6 +1,6 @@
 namespace emocon
 
-pub const VERSION: str = "Emocon 2.0.0-blood"
+pub const VERSION: str = "Emocon 2.1.0-blood"
 
 @derive(std.Json)
 struct SelftestOut {
@@ -25,6 +25,9 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let show_version = false
         let selftest = false
+        let verify_ui = false
+        let build_data = false
+        let snap_dir = ""
         let query = ""
 
         let i: u64 = 0
@@ -34,11 +37,28 @@ pub fn main() -> u8 {
                 show_version = true
             } else if a == "--selftest" {
                 selftest = true
+            } else if a == "--verify-ui" {
+                verify_ui = true
+                if i + 1 < args.len() && !args[i + 1].starts_with("-") {
+                    i += 1
+                    snap_dir = args[i].clone()
+                }
+            } else if a == "--build-data" {
+                build_data = true
             } else if a == "--query" && i + 1 < args.len() {
                 i += 1
                 query = args[i].clone()
             }
             i += 1
+        }
+
+        if verify_ui {
+            return run_verify_ui(snap_dir)
+        }
+        if build_data {
+            provide { EmoconHost } {
+                return run_build_data()
+            }
         }
 
         if show_version {

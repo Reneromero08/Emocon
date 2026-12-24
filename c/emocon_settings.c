@@ -15,6 +15,20 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
             else gtk_widget_remove_css_class(ctx->theme_btns[i], "active");
         }
     }
+    const char *dens[3] = { "compact", "normal", "large" };
+    for (int i = 0; i < 3; i++) {
+        if (ctx->density_btns[i]) {
+            if (strcmp(ctx->density, dens[i]) == 0) gtk_widget_add_css_class(ctx->density_btns[i], "active");
+            else gtk_widget_remove_css_class(ctx->density_btns[i], "active");
+        }
+    }
+    const char *accs[5] = { "crimson", "blue", "purple", "green", "amber" };
+    for (int i = 0; i < 5; i++) {
+        if (ctx->accent_btns[i]) {
+            if (strcmp(ctx->accent, accs[i]) == 0) gtk_widget_add_css_class(ctx->accent_btns[i], "active");
+            else gtk_widget_remove_css_class(ctx->accent_btns[i], "active");
+        }
+    }
     const char *places[3] = { "cursor", "remember", "center" };
     for (int i = 0; i < 3; i++) {
         if (ctx->place_btns[i]) {
@@ -53,6 +67,24 @@ static void on_theme_btn(GtkButton *btn, gpointer data) {
     const char *t = (const char *)g_object_get_data(G_OBJECT(btn), "theme");
     snprintf(ctx->theme, sizeof(ctx->theme), "%s", t);
     emocon_set_setting(ctx, "theme", t);
+    emocon_apply_theme(ctx);
+    emocon_sync_settings_ui(ctx);
+}
+
+static void on_density_btn(GtkButton *btn, gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    const char *d = (const char *)g_object_get_data(G_OBJECT(btn), "density");
+    snprintf(ctx->density, sizeof(ctx->density), "%s", d);
+    emocon_set_setting(ctx, "density", d);
+    emocon_apply_theme(ctx);
+    emocon_sync_settings_ui(ctx);
+}
+
+static void on_accent_btn(GtkButton *btn, gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    const char *a = (const char *)g_object_get_data(G_OBJECT(btn), "accent");
+    snprintf(ctx->accent, sizeof(ctx->accent), "%s", a);
+    emocon_set_setting(ctx, "accent", a);
     emocon_apply_theme(ctx);
     emocon_sync_settings_ui(ctx);
 }
@@ -275,25 +307,88 @@ void emocon_on_reset_window(GtkButton *btn, gpointer data) {
     emocon_request_view(ctx, true);
 }
 
+void emocon_close_overlays(AppCtx *ctx) {
+    if (!ctx) return;
+    ctx->in_settings = false;
+    ctx->in_shortcuts = false;
+    emocon_dismiss_action_sheet(ctx);
+    gtk_widget_remove_css_class(ctx->settings_btn, "active");
+    emocon_update_tab_indicators(ctx);
+    gtk_stack_set_visible_child_name(GTK_STACK(ctx->stack), "main");
+    bool is_emoji = (strcmp(ctx->page, "emoji") == 0);
+    gtk_widget_set_visible(ctx->cat_bar, is_emoji);
+    gtk_widget_set_visible(ctx->chip_bar, !is_emoji);
+    gtk_widget_set_visible(ctx->search_entry, TRUE);
+    emocon_request_view(ctx, true);
+}
+
+void emocon_show_settings(AppCtx *ctx) {
+    if (!ctx) return;
+    ctx->in_settings = true;
+    ctx->in_shortcuts = false;
+    emocon_dismiss_action_sheet(ctx);
+    gtk_widget_add_css_class(ctx->settings_btn, "active");
+    emocon_sync_settings_ui(ctx);
+    emocon_update_tab_indicators(ctx);
+    gtk_stack_set_visible_child_name(GTK_STACK(ctx->stack), "settings");
+    gtk_widget_set_visible(ctx->cat_bar, FALSE);
+    gtk_widget_set_visible(ctx->chip_bar, FALSE);
+    gtk_widget_set_visible(ctx->search_entry, FALSE);
+    gtk_widget_set_visible(ctx->tone_bar, FALSE);
+}
+
+void emocon_show_shortcuts(AppCtx *ctx) {
+    if (!ctx) return;
+    ctx->in_settings = false;
+    ctx->in_shortcuts = true;
+    emocon_dismiss_action_sheet(ctx);
+    gtk_widget_add_css_class(ctx->settings_btn, "active");
+    emocon_update_tab_indicators(ctx);
+    gtk_stack_set_visible_child_name(GTK_STACK(ctx->stack), "shortcuts");
+    gtk_widget_set_visible(ctx->cat_bar, FALSE);
+    gtk_widget_set_visible(ctx->chip_bar, FALSE);
+    gtk_widget_set_visible(ctx->search_entry, FALSE);
+    gtk_widget_set_visible(ctx->tone_bar, FALSE);
+}
+
 void emocon_on_settings_toggle(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
-    ctx->in_settings = !ctx->in_settings;
-    emocon_dismiss_action_sheet(ctx);
-    if (ctx->in_settings) {
-        gtk_widget_add_css_class(ctx->settings_btn, "active");
-        emocon_sync_settings_ui(ctx);
-    } else {
-        gtk_widget_remove_css_class(ctx->settings_btn, "active");
-    }
-    emocon_update_tab_indicators(ctx);
-    gtk_stack_set_visible_child_name(GTK_STACK(ctx->stack), ctx->in_settings ? "settings" : "main");
-    bool is_emoji = (strcmp(ctx->page, "emoji") == 0);
-    gtk_widget_set_visible(ctx->cat_bar, !ctx->in_settings && is_emoji);
-    gtk_widget_set_visible(ctx->chip_bar, !ctx->in_settings && !is_emoji);
-    gtk_widget_set_visible(ctx->search_entry, !ctx->in_settings);
-    if (ctx->in_settings) gtk_widget_set_visible(ctx->tone_bar, FALSE);
-    else emocon_request_view(ctx, true);
+    if (ctx->in_settings || ctx->in_shortcuts) emocon_close_overlays(ctx);
+    else emocon_show_settings(ctx);
+}
+
+static void on_back_to_main_clicked(GtkButton *btn, gpointer data) {
+    (void)btn;
+    emocon_close_overlays((AppCtx *)data);
+}
+
+static void on_shortcuts_btn_clicked(GtkButton *btn, gpointer data) {
+    (void)btn;
+    emocon_show_shortcuts((AppCtx *)data);
+}
+
+static void on_settings_btn_from_shortcuts(GtkButton *btn, gpointer data) {
+    (void)btn;
+    emocon_show_settings((AppCtx *)data);
+}
+
+static GtkWidget *make_back_arrow_btn(AppCtx *ctx) {
+    GtkWidget *back = gtk_button_new();
+    gtk_widget_add_css_class(back, "emocon-action-pill");
+    gtk_widget_add_css_class(back, "emocon-back-pill");
+    gtk_widget_set_size_request(back, 30, 24);
+    gtk_widget_set_valign(back, GTK_ALIGN_CENTER);
+    gtk_widget_set_can_focus(back, FALSE);
+    GtkWidget *back_ico = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(back_ico), 14);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(back_ico), 14);
+    gtk_widget_set_halign(back_ico, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(back_ico, GTK_ALIGN_CENTER);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(back_ico), emocon_draw_back_arrow, NULL, NULL);
+    gtk_button_set_child(GTK_BUTTON(back), back_ico);
+    g_signal_connect(back, "clicked", G_CALLBACK(on_back_to_main_clicked), ctx);
+    return back;
 }
 
 static GtkWidget *add_toggle_row(GtkWidget *card, const char *title, const char *sub, GCallback cb, AppCtx *ctx) {
@@ -335,14 +430,15 @@ GtkWidget *emocon_build_settings_view(AppCtx *ctx) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sc), root);
 
     GtkWidget *hdr = gtk_center_box_new();
-    GtkWidget *back = gtk_button_new_with_label("← Back");
-    gtk_widget_add_css_class(back, "emocon-action-pill");
-    gtk_widget_set_can_focus(back, FALSE);
-    g_signal_connect(back, "clicked", G_CALLBACK(emocon_on_settings_toggle), ctx);
-    gtk_center_box_set_start_widget(GTK_CENTER_BOX(hdr), back);
+    gtk_center_box_set_start_widget(GTK_CENTER_BOX(hdr), make_back_arrow_btn(ctx));
     GtkWidget *stitle = gtk_label_new("Settings");
     gtk_widget_add_css_class(stitle, "emocon-settings-title");
     gtk_center_box_set_center_widget(GTK_CENTER_BOX(hdr), stitle);
+    GtkWidget *sc_btn = gtk_button_new_with_label("Shortcuts");
+    gtk_widget_add_css_class(sc_btn, "emocon-action-pill");
+    gtk_widget_set_can_focus(sc_btn, FALSE);
+    g_signal_connect(sc_btn, "clicked", G_CALLBACK(on_shortcuts_btn_clicked), ctx);
+    gtk_center_box_set_end_widget(GTK_CENTER_BOX(hdr), sc_btn);
     gtk_box_append(GTK_BOX(root), hdr);
 
     /* Appearance */
@@ -366,6 +462,41 @@ GtkWidget *emocon_build_settings_view(AppCtx *ctx) {
         gtk_box_append(GTK_BOX(tcard), b);
     }
     gtk_box_append(GTK_BOX(root), tcard);
+
+    /* Cell Density */
+    GtkWidget *dcard = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(dcard, "emocon-settings-card");
+    gtk_box_set_homogeneous(GTK_BOX(dcard), TRUE);
+    const char *dkeys[3] = { "compact", "normal", "large" };
+    const char *dlabels[3] = { "Compact", "Normal", "Large" };
+    for (int i = 0; i < 3; i++) {
+        GtkWidget *b = gtk_button_new_with_label(dlabels[i]);
+        gtk_widget_add_css_class(b, "emocon-seg-pill");
+        gtk_widget_set_can_focus(b, FALSE);
+        g_object_set_data(G_OBJECT(b), "density", (gpointer)dkeys[i]);
+        g_signal_connect(b, "clicked", G_CALLBACK(on_density_btn), ctx);
+        ctx->density_btns[i] = b;
+        gtk_box_append(GTK_BOX(dcard), b);
+    }
+    gtk_box_append(GTK_BOX(root), dcard);
+
+    /* Accent Color */
+    GtkWidget *acard = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_add_css_class(acard, "emocon-settings-card");
+    gtk_box_set_homogeneous(GTK_BOX(acard), TRUE);
+    const char *akeys[5] = { "crimson", "blue", "purple", "green", "amber" };
+    const char *alabels[5] = { "Crimson", "Blue", "Purple", "Green", "Amber" };
+    for (int i = 0; i < 5; i++) {
+        GtkWidget *b = gtk_button_new_with_label(alabels[i]);
+        gtk_widget_add_css_class(b, "emocon-seg-pill");
+        gtk_widget_add_css_class(b, "emocon-accent-pill");
+        gtk_widget_set_can_focus(b, FALSE);
+        g_object_set_data(G_OBJECT(b), "accent", (gpointer)akeys[i]);
+        g_signal_connect(b, "clicked", G_CALLBACK(on_accent_btn), ctx);
+        ctx->accent_btns[i] = b;
+        gtk_box_append(GTK_BOX(acard), b);
+    }
+    gtk_box_append(GTK_BOX(root), acard);
 
     /* Window placement */
     GtkWidget *lbl_place = gtk_label_new("Window placement");
@@ -530,11 +661,71 @@ GtkWidget *emocon_build_settings_view(AppCtx *ctx) {
     gtk_box_append(GTK_BOX(arow), rst);
     gtk_box_append(GTK_BOX(root), arow);
 
-    GtkWidget *powered = gtk_label_new("Emocon 2.0 · Powered by Blood");
+    GtkWidget *powered = gtk_label_new("Emocon 2.1 · Powered by Blood 🩸");
     gtk_widget_add_css_class(powered, "emocon-setting-desc");
     gtk_widget_set_halign(powered, GTK_ALIGN_CENTER);
     gtk_widget_set_margin_top(powered, 8);
     gtk_box_append(GTK_BOX(root), powered);
+
+    return sc;
+}
+
+GtkWidget *emocon_build_shortcuts_view(AppCtx *ctx) {
+    GtkWidget *sc = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(sc), FALSE);
+    gtk_widget_add_css_class(sc, "emocon-scroll");
+
+    GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_start(root, 14);
+    gtk_widget_set_margin_end(root, 14);
+    gtk_widget_set_margin_top(root, 6);
+    gtk_widget_set_margin_bottom(root, 16);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sc), root);
+
+    GtkWidget *hdr = gtk_center_box_new();
+    gtk_center_box_set_start_widget(GTK_CENTER_BOX(hdr), make_back_arrow_btn(ctx));
+    GtkWidget *stitle = gtk_label_new("Shortcuts");
+    gtk_widget_add_css_class(stitle, "emocon-settings-title");
+    gtk_center_box_set_center_widget(GTK_CENTER_BOX(hdr), stitle);
+    GtkWidget *set_btn = gtk_button_new_with_label("Settings");
+    gtk_widget_add_css_class(set_btn, "emocon-action-pill");
+    gtk_widget_set_can_focus(set_btn, FALSE);
+    g_signal_connect(set_btn, "clicked", G_CALLBACK(on_settings_btn_from_shortcuts), ctx);
+    gtk_center_box_set_end_widget(GTK_CENTER_BOX(hdr), set_btn);
+    gtk_box_append(GTK_BOX(root), hdr);
+
+    static const struct { const char *desc; const char *keys; } ROWS[] = {
+        { "Toggle Emocon",          "Super + . / ;" },
+        { "Move selection",         "Ctrl + Arrows" },
+        { "Insert selected",        "Enter" },
+        { "Insert (invert close)",  "Shift + Enter" },
+        { "Switch main tab",        "Ctrl + 1–4 / Tab" },
+        { "Switch sub-menu",        "Ctrl + Shift + ←/→" },
+        { "Pin, tones & tags",      "Right-click" },
+        { "Clear search / hide",    "Esc" },
+        { "Toggle shortcuts",       "Ctrl + /" },
+        { "Quit Emocon",            "Ctrl + Q" },
+    };
+
+    GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_add_css_class(card, "emocon-settings-card");
+    for (size_t i = 0; i < sizeof(ROWS) / sizeof(ROWS[0]); i++) {
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        GtkWidget *dlbl = gtk_label_new(ROWS[i].desc);
+        gtk_widget_add_css_class(dlbl, "emocon-shortcut-desc");
+        gtk_label_set_xalign(GTK_LABEL(dlbl), 0.0f);
+        gtk_widget_set_hexpand(dlbl, TRUE);
+        gtk_label_set_ellipsize(GTK_LABEL(dlbl), PANGO_ELLIPSIZE_END);
+        gtk_box_append(GTK_BOX(row), dlbl);
+
+        GtkWidget *klbl = gtk_label_new(ROWS[i].keys);
+        gtk_widget_add_css_class(klbl, "emocon-kbd");
+        gtk_widget_set_valign(klbl, GTK_ALIGN_CENTER);
+        gtk_box_append(GTK_BOX(row), klbl);
+        gtk_box_append(GTK_BOX(card), row);
+    }
+    gtk_box_append(GTK_BOX(root), card);
 
     return sc;
 }
