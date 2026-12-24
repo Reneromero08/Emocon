@@ -1,0 +1,83 @@
+namespace emocon
+
+pub const MIXED_GRID_COLS: u64 = 6
+pub const MIXED_CELL_W: u64 = 50
+pub const MIXED_CELL_H: u64 = 44
+pub const MIXED_COL_GAP: u64 = 5
+pub const MIXED_ROW_GAP: u64 = 5
+
+@derive(Copy, Eq)
+pub struct GridCols {
+    pub emoji: u64
+    pub kaomoji: u64
+    pub symbols: u64
+}
+
+@derive(Copy, Eq)
+pub struct Point {
+    pub x: i64
+    pub y: i64
+}
+
+/// Approximate visual width of a UTF-8 string in half-width char units (tenths).
+/// Wide East Asian / CJK / box / fullwidth codepoints count as 16 (1.6x), others 10 (1.0x).
+pub fn visual_width_tenths(s: str) -> u64 {
+    let total: u64 = 0
+    for c in s.chars() {
+        let wide = (c >= 0x1100 && c <= 0x115F)
+            || (c >= 0x2E80 && c <= 0xA4CF)
+            || (c >= 0xAC00 && c <= 0xD7A3)
+            || (c >= 0xF900 && c <= 0xFAFF)
+            || (c >= 0xFE10 && c <= 0xFE6F)
+            || (c >= 0xFF00 && c <= 0xFF60)
+            || (c >= 0xFFE0 && c <= 0xFFE6)
+            || (c >= 0x20000 && c <= 0x2FFFD)
+            || (c >= 0x30000 && c <= 0x3FFFD)
+        if wide {
+            total += 16
+        } else {
+            total += 10
+        }
+    }
+    total
+}
+
+/// Return systemic 6-column span (1, 2, or 3) for a mixed Recents/Pinned tile.
+pub fn mixed_item_span(kind: str, text: str) -> u64 {
+    if kind != "kaomoji" {
+        return 1
+    }
+    let vw = visual_width_tenths(text)
+    if vw <= 32 {
+        return 1
+    }
+    if vw <= 135 {
+        return 2
+    }
+    3
+}
+
+/// Return responsive column counts for Emoji, Kaomoji, and Symbols grids.
+pub fn compute_grid_cols(panel_w: u64) -> GridCols {
+    let avail: u64 = if panel_w > 314 { panel_w - 34 } else { 280 }
+    let e_cols = (avail + 5) / 55
+    let k_cols = (avail + 6) / 110
+    let s_cols = (avail + 5) / 54
+    GridCols {
+        emoji: if e_cols < 5 { 5 } else { e_cols },
+        kaomoji: if k_cols < 2 { 2 } else { k_cols },
+        symbols: if s_cols < 5 { 5 } else { s_cols },
+    }
+}
+
+/// Clamp top-left (x, y) inside a monitor rectangle with margin.
+pub fn clamp_to_rect(x: i64, y: i64, pw: i64, ph: i64, rx: i64, ry: i64, rw: i64, rh: i64, margin: i64) -> Point {
+    let min_x = rx + margin
+    let min_y = ry + margin
+    let max_x = std.num.max(min_x, rx + rw - pw - margin)
+    let max_y = std.num.max(min_y, ry + rh - ph - margin)
+    Point {
+        x: std.num.clamp(x, min_x, max_x),
+        y: std.num.clamp(y, min_y, max_y),
+    }
+}

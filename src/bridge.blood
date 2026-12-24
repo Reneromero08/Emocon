@@ -1,0 +1,376 @@
+namespace emocon
+
+extern service EmoconHost {
+    fn run(data_dir: [u8], css_path: [u8], initial_query: [u8]) -> i32 = "emocon_host_run";
+}
+
+@export("emocon_blood_span")
+pub fn export_span(kind_b: [u8], text_b: [u8]) -> u64 {
+    let kind = try { std.text.from_utf8_slice(kind_b)? } catch { std.Malformed { .. } => "emoji" }
+    let text = try { std.text.from_utf8_slice(text_b)? } catch { std.Malformed { .. } => "" }
+    mixed_item_span(kind, text)
+}
+
+@export("emocon_blood_grid_cols")
+pub fn export_grid_cols(panel_w: u64) -> u64 {
+    let c = compute_grid_cols(panel_w)
+    (c.emoji * 65536) + (c.kaomoji * 256) + c.symbols
+}
+
+@export("emocon_blood_record_recent")
+pub fn export_record_recent(kind_b: [u8], val_b: [u8]) -> i32 {
+    let kind = try { std.text.from_utf8_slice(kind_b)? } catch { std.Malformed { .. } => return 0 }
+    let val = try { std.text.from_utf8_slice(val_b)? } catch { std.Malformed { .. } => return 0 }
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        record_recent(mut cfg, kind, val)
+        try { save_config(cfg)? } catch { std.sys.IoError { .. } => return 0 }
+    }
+    1
+}
+
+@export("emocon_blood_toggle_pin")
+pub fn export_toggle_pin(kind_b: [u8], val_b: [u8]) -> i32 {
+    let kind = try { std.text.from_utf8_slice(kind_b)? } catch { std.Malformed { .. } => return 0 }
+    let val = try { std.text.from_utf8_slice(val_b)? } catch { std.Malformed { .. } => return 0 }
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        let pinned = toggle_pin(mut cfg, kind, val)
+        try { save_config(cfg)? } catch { std.sys.IoError { .. } => return 0 }
+        if pinned { return 1 }
+    }
+    0
+}
+
+@export("emocon_blood_add_snippet")
+pub fn export_add_snippet(text_b: [u8], tags_b: [u8]) -> i32 {
+    let text = try { std.text.from_utf8_slice(text_b)? } catch { std.Malformed { .. } => return 0 }
+    let tags_raw = try { std.text.from_utf8_slice(tags_b)? } catch { std.Malformed { .. } => "" }
+    let tags: Vec<str> = []
+    for part in tags_raw.split(",") {
+        let t = ascii_lower(part.trim())
+        if !t.is_empty() {
+            tags.push(move t)
+        }
+    }
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        add_custom_snippet(mut cfg, text, tags)
+        try { save_config(cfg)? } catch { std.sys.IoError { .. } => return 0 }
+    }
+    1
+}
+
+@export("emocon_blood_remove_snippet")
+pub fn export_remove_snippet(text_b: [u8]) -> i32 {
+    let text = try { std.text.from_utf8_slice(text_b)? } catch { std.Malformed { .. } => return 0 }
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        remove_custom_snippet(mut cfg, text)
+        try { save_config(cfg)? } catch { std.sys.IoError { .. } => return 0 }
+    }
+    1
+}
+
+@export("emocon_blood_export_backup")
+pub fn export_backup_ffi(path_b: [u8]) -> i32 {
+    let path = try { std.text.from_utf8_slice(path_b)? } catch { std.Malformed { .. } => return 0 }
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        try { export_backup(cfg, path)? } catch { std.sys.IoError { .. } => return 0 }
+    }
+    1
+}
+
+@export("emocon_blood_import_backup")
+pub fn import_backup_ffi(path_b: [u8]) -> i32 {
+    let path = try { std.text.from_utf8_slice(path_b)? } catch { std.Malformed { .. } => return 0 }
+    provide { std.sys.Host } {
+        let _ = try { import_backup(path)? } catch {
+            std.sys.IoError { .. } => return 0,
+            std.Malformed { .. } => return 0,
+            std.json.Bad { .. } => return 0,
+        }
+    }
+    1
+}
+
+fn copy_bytes_out(src: [u8], mut dst: [u8]) -> u64 {
+    let n = std.num.min(src.len(), dst.len())
+    for i in 0..n {
+        dst[i] = src[i]
+    }
+    n
+}
+
+fn push_item_line(mut b: std.bytes.Bytes, kind: str, val_id: str, chars: str, hover: str, span: u64, tone_cap: bool) {
+    b.push_str("I\t")
+    b.push_str(kind)
+    b.push_str("\t")
+    b.push_str(val_id)
+    b.push_str("\t")
+    b.push_str(chars)
+    b.push_str("\t")
+    b.push_str(hover)
+    b.push_str("\t")
+    b.push_u64(span)
+    b.push_str("\t")
+    b.push_str(if tone_cap { "1\n" } else { "0\n" })
+}
+
+@export("emocon_blood_get_config_kv")
+pub fn export_get_config_kv(mut out: [u8]) -> u64 {
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        let b = std.bytes.Bytes.with_capacity(512)
+        b.push_str("theme="); b.push_str(cfg.theme); b.push_str("\n")
+        b.push_str("placement_mode="); b.push_str(cfg.placement_mode); b.push_str("\n")
+        b.push_str("recents_expanded="); b.push_str(if cfg.recents_expanded { "1\n" } else { "0\n" })
+        b.push_str("recent_limit="); b.push_u64(cfg.recent_limit); b.push_str("\n")
+        b.push_str("close_on_pick="); b.push_str(if cfg.close_on_pick { "1\n" } else { "0\n" })
+        b.push_str("always_on_top="); b.push_str(if cfg.always_on_top { "1\n" } else { "0\n" })
+        b.push_str("tone_index="); b.push_u64(cfg.tone_index); b.push_str("\n")
+        if cfg.window_w is .Some(w) { b.push_str("window_w="); b.push_u64(w); b.push_str("\n") }
+        if cfg.window_h is .Some(h) { b.push_str("window_h="); b.push_u64(h); b.push_str("\n") }
+        if cfg.window_x is .Some(x) { b.push_str("window_x="); b.push_i64(x); b.push_str("\n") }
+        if cfg.window_y is .Some(y) { b.push_str("window_y="); b.push_i64(y); b.push_str("\n") }
+        return copy_bytes_out(b.view_of(), mut out)
+    }
+}
+
+@export("emocon_blood_get_view")
+pub fn export_get_view(data_dir_b: [u8], page_b: [u8], cat_b: [u8], query_b: [u8], mut out: [u8]) -> u64 {
+    let data_dir = try { std.text.from_utf8_slice(data_dir_b)? } catch { std.Malformed { .. } => "data" }
+    let page = try { std.text.from_utf8_slice(page_b)? } catch { std.Malformed { .. } => "emoji" }
+    let cat_name = try { std.text.from_utf8_slice(cat_b)? } catch { std.Malformed { .. } => "Smiley faces and animals" }
+    let query = try { std.text.from_utf8_slice(query_b)? } catch { std.Malformed { .. } => "" }
+
+    provide { std.sys.Host } {
+        let cat = try { load_catalog(data_dir)? } catch {
+            std.sys.IoError { .. } => return 0,
+            std.Malformed { .. } => return 0,
+            std.json.Bad { .. } => return 0,
+        }
+        let cfg = load_config()
+        let b = std.bytes.Bytes.with_capacity(32768)
+        let q = query.trim()
+
+        if page == "emoji" {
+            if !q.is_empty() {
+                let hits = search_emojis(cat, q, cfg.custom_tags)
+                let tone_vis = false
+                for idx in hits {
+                    if is_tone_capable(cat, cat.all_emoji[idx].hexcode) {
+                        tone_vis = true
+                        break
+                    }
+                }
+                b.push_str(if tone_vis { "T\t1\n" } else { "T\t0\n" })
+                if !hits.is_empty() {
+                    b.push_str("S\tEmoji\temoji\n")
+                    for base_idx in hits {
+                        let shown_idx = display_index(cat, base_idx, cfg.tone_index)
+                        let base_e = cat.all_emoji[base_idx]
+                        let shown_e = cat.all_emoji[shown_idx]
+                        push_item_line(mut b, "emoji", shown_e.hexcode, shown_e.chars, base_e.name, 1, is_tone_capable(cat, base_e.hexcode))
+                    }
+                }
+                let k_hits = search_kaomoji(cat, q, cfg.custom_kaomoji)
+                if !k_hits.is_empty() {
+                    b.push_str("S\tKaomoji\tmixed\n")
+                    let kmax = std.num.min(k_hits.len(), 12)
+                    for i in 0..kmax {
+                        let k = k_hits[i]
+                        push_item_line(mut b, "kaomoji", k, k, "kaomoji", mixed_item_span("kaomoji", k), false)
+                    }
+                }
+                let s_hits = search_symbols(cat, q)
+                if !s_hits.is_empty() {
+                    b.push_str("S\tSymbols\tmixed\n")
+                    let smax = std.num.min(s_hits.len(), 18)
+                    for i in 0..smax {
+                        let s = s_hits[i]
+                        push_item_line(mut b, "symbol", s, s, "symbol", 1, false)
+                    }
+                }
+                return copy_bytes_out(b.view_of(), mut out)
+            }
+
+            let is_default_cat = (cat_name == "Smiley faces and animals" || cat_name.is_empty())
+            b.push_str(if cat_name == "People" { "T\t1\n" } else { "T\t0\n" })
+
+            if is_default_cat {
+                if !cfg.pinned_items.is_empty() {
+                    b.push_str("S\tPinned\tpinned\n")
+                    for it in cfg.pinned_items {
+                        if it.kind == "emoji" {
+                            if cat.by_hex.lookup(it.value) is .Some(eidx) {
+                                let e = cat.all_emoji[eidx]
+                                push_item_line(mut b, "emoji", e.hexcode, e.chars, e.name, 1, is_tone_capable(cat, e.hexcode))
+                            }
+                        } else {
+                            push_item_line(mut b, it.kind, it.value, it.value, it.kind, mixed_item_span(it.kind, it.value), false)
+                        }
+                    }
+                }
+
+                // Recently used (mixed emojis, kaomojis, symbols)
+                let rec_items = cfg.recent_items
+                if rec_items.is_empty() {
+                    b.push_str("S\tRecently used\trecents\n")
+                    let n = std.num.min(cat.panels.emoji_recent_default_chars.len(), 6)
+                    for i in 0..n {
+                        let ch = cat.panels.emoji_recent_default_chars[i]
+                        if cat.by_chars_base.lookup(ch) is .Some(eidx) {
+                            let e = cat.all_emoji[eidx]
+                            push_item_line(mut b, "emoji", e.hexcode, e.chars, e.name, 1, is_tone_capable(cat, e.hexcode))
+                        }
+                    }
+                } else {
+                    let cap = if cfg.recents_expanded { cfg.recent_limit } else { 6 }
+                    let n = std.num.min(rec_items.len(), cap)
+                    b.push_str("S\tRecently used\trecents\n")
+                    for i in 0..n {
+                        let it = rec_items[i]
+                        if it.kind == "emoji" {
+                            if cat.by_hex.lookup(it.value) is .Some(eidx) {
+                                let e = cat.all_emoji[eidx]
+                                push_item_line(mut b, "emoji", e.hexcode, e.chars, e.name, 1, is_tone_capable(cat, e.hexcode))
+                            }
+                        } else {
+                            push_item_line(mut b, it.kind, it.value, it.value, it.kind, mixed_item_span(it.kind, it.value), false)
+                        }
+                    }
+                }
+            }
+
+            let target_cat = if cat_name.is_empty() { "Smiley faces and animals" } else { cat_name }
+            b.push_str("S\t"); b.push_str(target_cat); b.push_str("\temoji\n")
+            if cat.categories.lookup(target_cat) is .Some(indices) {
+                for base_idx in indices {
+                    let shown_idx = display_index(cat, base_idx, cfg.tone_index)
+                    let base_e = cat.all_emoji[base_idx]
+                    let shown_e = cat.all_emoji[shown_idx]
+                    push_item_line(mut b, "emoji", shown_e.hexcode, shown_e.chars, base_e.name, 1, is_tone_capable(cat, base_e.hexcode))
+                }
+            }
+        } else if page == "kaomoji" {
+            b.push_str("T\t0\n")
+            if !q.is_empty() {
+                let hits = search_kaomoji(cat, q, cfg.custom_kaomoji)
+                if !hits.is_empty() {
+                    b.push_str("S\tKaomoji\tkaomoji\n")
+                    for k in hits {
+                        push_item_line(mut b, "kaomoji", k, k, "kaomoji", 2, false)
+                    }
+                }
+            } else {
+                if !cfg.custom_kaomoji.is_empty() {
+                    b.push_str("S\tCustom\tkaomoji\n")
+                    for sn in cfg.custom_kaomoji {
+                        push_item_line(mut b, "kaomoji", sn.text, sn.text, "custom snippet", 2, false)
+                    }
+                }
+                for cname in cat.panels.kaomoji_category_order {
+                    if cname == "Recent" {
+                        b.push_str("S\tRecent\tkaomoji\n")
+                        let rlist = if cfg.kaomoji_recent.is_empty() { cat.panels.kaomoji_recent_default } else { cfg.kaomoji_recent }
+                        for k in rlist {
+                            push_item_line(mut b, "kaomoji", k, k, "kaomoji", 2, false)
+                        }
+                    } else if cat.panels.kaomoji.lookup(cname) is .Some(items) {
+                        b.push_str("S\t"); b.push_str(cname); b.push_str("\tkaomoji\n")
+                        for k in items {
+                            push_item_line(mut b, "kaomoji", k, k, cname, 2, false)
+                        }
+                    }
+                }
+            }
+        } else if page == "symbols" {
+            b.push_str("T\t0\n")
+            if !q.is_empty() {
+                let hits = search_symbols(cat, q)
+                if !hits.is_empty() {
+                    b.push_str("S\tSymbols\tsymbol\n")
+                    for s in hits {
+                        push_item_line(mut b, "symbol", s, s, "symbol", 1, false)
+                    }
+                }
+            } else {
+                for cname in cat.panels.symbols_category_order {
+                    if cname == "Recent" {
+                        b.push_str("S\tRecent\tsymbol\n")
+                        let rlist = if cfg.symbols_recent.is_empty() { cat.panels.symbols_recent_default } else { cfg.symbols_recent }
+                        for s in rlist {
+                            push_item_line(mut b, "symbol", s, s, "symbol", 1, false)
+                        }
+                    } else if cat.panels.symbols.lookup(cname) is .Some(items) {
+                        b.push_str("S\t"); b.push_str(cname); b.push_str("\tsymbol\n")
+                        for s in items {
+                            push_item_line(mut b, "symbol", s, s, cname, 1, false)
+                        }
+                    }
+                }
+            }
+        }
+        copy_bytes_out(b.view_of(), mut out)
+    }
+}
+
+@export("emocon_blood_set_setting")
+pub fn export_set_setting(key_b: [u8], val_b: [u8]) -> i32 {
+    let key = try { std.text.from_utf8_slice(key_b)? } catch { std.Malformed { .. } => return 0 }
+    let val = try { std.text.from_utf8_slice(val_b)? } catch { std.Malformed { .. } => return 0 }
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        if key == "theme" {
+            cfg.theme = val.clone()
+        } else if key == "placement_mode" {
+            cfg.placement_mode = val.clone()
+        } else if key == "recents_expanded" {
+            cfg.recents_expanded = (val == "1" || val == "true")
+        } else if key == "close_on_pick" {
+            cfg.close_on_pick = (val == "1" || val == "true")
+        } else if key == "always_on_top" {
+            cfg.always_on_top = (val == "1" || val == "true")
+        } else if key == "recent_limit" {
+            cfg.recent_limit = try { std.num.parse_u64(val)? } catch {
+                std.Malformed { .. } => 24,
+                std.Overflow { .. } => 24,
+            }
+        } else if key == "tone_index" {
+            cfg.tone_index = try { std.num.parse_u64(val)? } catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+        } else if key == "clear_recents" {
+            cfg.recent_items = []
+            cfg.emoji_recent = []
+            cfg.kaomoji_recent = []
+            cfg.symbols_recent = []
+        } else if key == "reset_window" {
+            cfg.window_x = .None
+            cfg.window_y = .None
+            cfg.window_w = .None
+            cfg.window_h = .None
+        } else if key == "window_pos" {
+            let parts = val.split(",")
+            if parts.len() == 2 {
+                let x = try { std.num.parse_i64(parts[0])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+                let y = try { std.num.parse_i64(parts[1])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+                cfg.window_x = .Some(x)
+                cfg.window_y = .Some(y)
+            }
+        } else if key == "window_size" {
+            let parts = val.split(",")
+            if parts.len() == 2 {
+                let w = try { std.num.parse_u64(parts[0])? } catch { std.Malformed { .. } => 360, std.Overflow { .. } => 360 }
+                let h = try { std.num.parse_u64(parts[1])? } catch { std.Malformed { .. } => 400, std.Overflow { .. } => 400 }
+                cfg.window_w = .Some(w)
+                cfg.window_h = .Some(h)
+            }
+        }
+        try { save_config(cfg)? } catch { std.sys.IoError { .. } => return 0 }
+    }
+    1
+}

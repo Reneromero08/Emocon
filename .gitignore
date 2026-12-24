@@ -11,3 +11,5 @@ tmp/
 .xvfb/
 .xvfb-socket/
 *.log
+.blood/
+emocon-blood

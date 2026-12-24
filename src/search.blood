@@ -1,0 +1,190 @@
+namespace emocon
+
+pub fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 65 && ch <= 90 {
+            b.push_byte(ch + 32)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+@derive(Copy, Eq)
+struct ScoredIdx {
+    rank: u64
+    order: u64
+    idx: u64
+}
+
+fn cmp_scored(a: ScoredIdx, b: ScoredIdx) -> Ordering {
+    if a.rank < b.rank { return .Less }
+    if a.rank > b.rank { return .Greater }
+    if a.order < b.order { return .Less }
+    if a.order > b.order { return .Greater }
+    .Equal
+}
+
+pub fn search_emojis(cat: Catalog, query: str, custom_tags: Map<str, Vec<str>>) -> Vec<u64> {
+    let q = ascii_lower(query.trim())
+    if q.is_empty() {
+        return []
+    }
+    let tokens = q.split(" ")
+    let scored: Vec<ScoredIdx> = []
+
+    for i in 0..cat.all_emoji.len() {
+        let e = cat.all_emoji[i]
+        if uniform_tone_index(e.hexcode) != 0 {
+            continue
+        }
+        let best: u64 = 99
+
+        // 1. User custom tags rank #1 (rank 0..1)
+        if custom_tags.lookup(e.hexcode) is .Some(utags) {
+            for t in utags {
+                let tl = ascii_lower(t)
+                if tl == q {
+                    best = 0
+                } else if tl.starts_with(q) && best > 1 {
+                    best = 1
+                } else if tl.contains(q) && best > 2 {
+                    best = 2
+                }
+            }
+        }
+
+        // 2. Emoji name & CLDR tags (rank 3..6)
+        if best > 3 {
+            let nl = ascii_lower(e.name)
+            if nl == q {
+                best = 3
+            } else if nl.starts_with(q) {
+                best = 4
+            } else if nl.contains(q) {
+                best = 5
+            } else {
+                let all_tok = true
+                for tok in tokens {
+                    if tok.is_empty() {
+                        continue
+                    }
+                    let tok_ok = nl.contains(tok)
+                    if !tok_ok {
+                        for tag in e.tags {
+                            if ascii_lower(tag).contains(tok) {
+                                tok_ok = true
+                                break
+                            }
+                        }
+                    }
+                    if !tok_ok {
+                        all_tok = false
+                        break
+                    }
+                }
+                if all_tok {
+                    best = 6
+                }
+            }
+        }
+
+        if best < 99 {
+            scored.push(ScoredIdx { rank: best, order: e.order, idx: i })
+        }
+    }
+
+    scored.sort_by(cmp_scored)
+    let out: Vec<u64> = []
+    for s in scored {
+        out.push(s.idx)
+    }
+    out
+}
+
+pub fn search_kaomoji(cat: Catalog, query: str, custom_snippets: Vec<CustomSnippet>) -> Vec<str> {
+    let q = ascii_lower(query.trim())
+    if q.is_empty() {
+        return []
+    }
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+
+    // 1. Custom snippets & their tags rank first
+    for sn in custom_snippets {
+        let hit = ascii_lower(sn.text).contains(q)
+        if !hit {
+            for t in sn.tags {
+                if ascii_lower(t).contains(q) {
+                    hit = true
+                    break
+                }
+            }
+        }
+        if hit && seen.insert(sn.text.clone()) {
+            out.push(sn.text.clone())
+        }
+    }
+
+    // 2. Built-in kaomoji categories & glyph heuristics
+    for cname in cat.panels.kaomoji_category_order {
+        if cname == "Recent" {
+            continue
+        }
+        let cl = ascii_lower(cname)
+        if cat.panels.kaomoji.lookup(cname) is .Some(items) {
+            for item in items {
+                let hit = ascii_lower(item).contains(q) || cl.contains(q)
+                if !hit && (q == "shrug" || "shrug".starts_with(q)) && (item.contains("ツ") || item.contains("¯")) {
+                    hit = true
+                }
+                if !hit && (q == "flip" || q == "table") && (item.contains("┻") || item.contains("︵")) {
+                    hit = true
+                }
+                if !hit && q == "lenny" && item.contains("ʖ") {
+                    hit = true
+                }
+                if hit && seen.insert(item.clone()) {
+                    out.push(item.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn search_symbols(cat: Catalog, query: str) -> Vec<str> {
+    let q = ascii_lower(query.trim())
+    if q.is_empty() {
+        return []
+    }
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for cname in cat.panels.symbols_category_order {
+        if cname == "Recent" {
+            continue
+        }
+        let cl = ascii_lower(cname)
+        if cat.panels.symbols.lookup(cname) is .Some(items) {
+            for sym in items {
+                let hit = ascii_lower(sym).contains(q) || cl.contains(q)
+                if !hit && q == "euro" && sym == "€" {
+                    hit = true
+                }
+                if !hit && q == "arrow" && (sym == "→" || sym == "←" || sym == "↑" || sym == "↓" || sym == "↔" || sym == "⇒") {
+                    hit = true
+                }
+                if !hit && q == "pi" && sym == "π" {
+                    hit = true
+                }
+                if hit && seen.insert(sym.clone()) {
+                    out.push(sym.clone())
+                }
+            }
+        }
+    }
+    out
+}

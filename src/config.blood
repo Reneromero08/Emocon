@@ -1,0 +1,208 @@
+namespace emocon
+
+pub const MAX_RECENTS: u64 = 48
+
+@derive(std.Json, Eq)
+pub struct RecentItem {
+    pub kind: str
+    pub value: str
+}
+
+@derive(std.Json, Eq)
+pub struct CustomSnippet {
+    pub text: str
+    pub tags: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Config {
+    pub tone_index: u64 = 0
+    pub recents_expanded: bool = true
+    pub recent_limit: u64 = 24
+    pub theme: str = "dark"
+    pub placement_mode: str = "cursor"
+    pub close_on_pick: bool = false
+    pub always_on_top: bool = true
+    pub window_x: Option<i64> = .None
+    pub window_y: Option<i64> = .None
+    pub window_w: Option<u64> = .None
+    pub window_h: Option<u64> = .None
+    pub pinned_items: Vec<RecentItem> = []
+    pub custom_tags: Map<str, Vec<str>> = Map.new()
+    pub custom_kaomoji: Vec<CustomSnippet> = []
+    pub recent_items: Vec<RecentItem> = []
+    pub emoji_recent: Vec<str> = []
+    pub kaomoji_recent: Vec<str> = []
+    pub symbols_recent: Vec<str> = []
+}
+
+pub fn sanitize_config(move cfg: Config) -> Config {
+    if cfg.tone_index > 5 {
+        cfg.tone_index = 0
+    }
+    if cfg.recent_limit != 12 && cfg.recent_limit != 24 && cfg.recent_limit != 36 && cfg.recent_limit != 48 {
+        cfg.recent_limit = 24
+    }
+    if cfg.theme != "dark" && cfg.theme != "light" && cfg.theme != "system" {
+        cfg.theme = "dark"
+    }
+    if cfg.placement_mode != "cursor" && cfg.placement_mode != "remember" && cfg.placement_mode != "center" {
+        cfg.placement_mode = "cursor"
+    }
+    if cfg.window_w is .Some(w) {
+        cfg.window_w = .Some(std.num.clamp(w, 320, 1200))
+    }
+    if cfg.window_h is .Some(h) {
+        cfg.window_h = .Some(std.num.clamp(h, 320, 1000))
+    }
+    if cfg.recent_items.len() > MAX_RECENTS {
+        cfg.recent_items = cfg.recent_items.slice(0, MAX_RECENTS)
+    }
+    cfg
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    std.path.join(xdg, "emocon")
+}
+
+pub fn config_path() -> str needs { std.sys.Env } {
+    std.path.join(config_dir(), "config.json")
+}
+
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } {
+    let p = config_path()
+    let raw = try { std.sys.Fs.read_text(p)? } catch {
+        std.sys.IoError { .. } => return Config {},
+        std.Malformed { .. } => return Config {},
+    }
+    let decoded = try { std.json.decode<Config>(raw)? } catch {
+        std.json.Bad { .. } => return Config {},
+    }
+    sanitize_config(move decoded)
+}
+
+pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = config_dir()
+    std.sys.Fs.make_dir_all(dir)?
+    let clean = sanitize_config(move cfg.clone())
+    let raw = std.json.encode(clean)
+    let pretty = try { std.json.format_pretty(raw)? } catch {
+        std.json.Bad { .. } => raw,
+    }
+    let out = pretty
+    out.push("\n")
+    std.sys.write_text(config_path(), out)?
+}
+
+pub fn export_backup(cfg: Config, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let clean = sanitize_config(move cfg.clone())
+    let raw = std.json.encode(clean)
+    let pretty = try { std.json.format_pretty(raw)? } catch {
+        std.json.Bad { .. } => raw,
+    }
+    let out = pretty
+    out.push("\n")
+    std.sys.write_text(path, out)?
+}
+
+pub fn import_backup(path: str) -> Config needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Fs.read_text(path)?
+    let decoded = std.json.decode<Config>(raw)?
+    let clean = sanitize_config(move decoded)
+    save_config(clean.clone())?
+    clean
+}
+
+pub fn record_recent(mut cfg: Config, kind: str, value: str) {
+    if value.is_empty() {
+        return
+    }
+    let next: Vec<RecentItem> = [RecentItem { kind: kind.clone(), value: value.clone() }]
+    for it in cfg.recent_items {
+        if !(it.kind == kind && it.value == value) {
+            if next.len() < MAX_RECENTS {
+                next.push(it.clone())
+            }
+        }
+    }
+    cfg.recent_items = move next
+    if kind == "emoji" {
+        let er: Vec<str> = [value.clone()]
+        for h in cfg.emoji_recent {
+            if h != value && er.len() < MAX_RECENTS {
+                er.push(h.clone())
+            }
+        }
+        cfg.emoji_recent = move er
+    } else if kind == "kaomoji" {
+        let kr: Vec<str> = [value.clone()]
+        for k in cfg.kaomoji_recent {
+            if k != value && kr.len() < 24 {
+                kr.push(k.clone())
+            }
+        }
+        cfg.kaomoji_recent = move kr
+    } else if kind == "symbol" {
+        let sr: Vec<str> = [value.clone()]
+        for s in cfg.symbols_recent {
+            if s != value && sr.len() < 24 {
+                sr.push(s.clone())
+            }
+        }
+        cfg.symbols_recent = move sr
+    }
+}
+
+pub fn is_pinned(cfg: Config, kind: str, value: str) -> bool {
+    for it in cfg.pinned_items {
+        if it.kind == kind && it.value == value {
+            return true
+        }
+    }
+    false
+}
+
+pub fn toggle_pin(mut cfg: Config, kind: str, value: str) -> bool {
+    if is_pinned(cfg, kind, value) {
+        let kept: Vec<RecentItem> = []
+        for it in cfg.pinned_items {
+            if !(it.kind == kind && it.value == value) {
+                kept.push(it.clone())
+            }
+        }
+        cfg.pinned_items = move kept
+        return false
+    }
+    let next: Vec<RecentItem> = [RecentItem { kind: kind.clone(), value: value.clone() }]
+    for it in cfg.pinned_items {
+        next.push(it.clone())
+    }
+    cfg.pinned_items = move next
+    true
+}
+
+pub fn add_custom_snippet(mut cfg: Config, text: str, tags: Vec<str>) {
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        return
+    }
+    let next: Vec<CustomSnippet> = [CustomSnippet { text: trimmed.clone(), tags: tags.clone() }]
+    for it in cfg.custom_kaomoji {
+        if it.text != trimmed {
+            next.push(it.clone())
+        }
+    }
+    cfg.custom_kaomoji = move next
+}
+
+pub fn remove_custom_snippet(mut cfg: Config, text: str) {
+    let kept: Vec<CustomSnippet> = []
+    for it in cfg.custom_kaomoji {
+        if it.text != text {
+            kept.push(it.clone())
+        }
+    }
+    cfg.custom_kaomoji = move kept
+}

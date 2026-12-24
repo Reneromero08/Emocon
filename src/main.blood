@@ -1,0 +1,92 @@
+namespace emocon
+
+pub const VERSION: str = "Emocon 2.0.0-blood"
+
+@derive(std.Json)
+struct SelftestOut {
+    page: str
+    query: str
+    result_count: u64
+    tone_bar_visible: bool
+    tone_index: u64
+    recents_expanded: bool
+}
+
+fn find_asset_dir(rel: str) -> str needs { std.sys.Fs } {
+    let ok = try { std.sys.Fs.exists(rel)? } catch { std.sys.IoError { .. } => false }
+    if ok {
+        return rel.clone()
+    }
+    rel.clone()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let show_version = false
+        let selftest = false
+        let query = ""
+
+        let i: u64 = 0
+        while i < args.len() {
+            let a = args[i]
+            if a == "--version" || a == "-V" {
+                show_version = true
+            } else if a == "--selftest" {
+                selftest = true
+            } else if a == "--query" && i + 1 < args.len() {
+                i += 1
+                query = args[i].clone()
+            }
+            i += 1
+        }
+
+        if show_version {
+            let line = VERSION.clone()
+            line.push("\n")
+            let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(line))? } catch { std.sys.IoError { .. } => () }
+            return 0
+        }
+
+        let data_dir = find_asset_dir("data")
+        let css_path = find_asset_dir("emocon/style.css")
+
+        if selftest {
+            let cat = try { load_catalog(data_dir)? } catch {
+                std.sys.IoError { .. } => return 1,
+                std.Malformed { .. } => return 1,
+                std.json.Bad { .. } => return 1,
+            }
+            let cfg = load_config()
+            let hits = search_emojis(cat, query, cfg.custom_tags)
+            let tone_vis = false
+            for idx in hits {
+                if is_tone_capable(cat, cat.all_emoji[idx].hexcode) {
+                    tone_vis = true
+                    break
+                }
+            }
+            let out = SelftestOut {
+                page: "emoji",
+                query: query.clone(),
+                result_count: hits.len(),
+                tone_bar_visible: tone_vis,
+                tone_index: cfg.tone_index,
+                recents_expanded: cfg.recents_expanded,
+            }
+            let js = std.json.encode(out)
+            js.push("\n")
+            let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(js))? } catch { std.sys.IoError { .. } => () }
+            return 0
+        }
+
+        let rc = provide { EmoconHost } {
+            EmoconHost.run(
+                std.bytes.of_str(data_dir),
+                std.bytes.of_str(css_path),
+                std.bytes.of_str(query),
+            )
+        }
+        if rc == 0 { 0 } else { 1 }
+    }
+}

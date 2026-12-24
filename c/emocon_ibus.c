@@ -1,0 +1,267 @@
+#include "emocon_ibus.h"
+
+#include <gio/gio.h>
+#include <glob.h>
+#include <ibus.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define EMOCON_ENGINE_NAME "emocon-commit"
+#define EMOCON_COMP_NAME "io.github.reneshizzle.Emocon.IBus"
+#define BRIDGE_BUS "io.github.reneshizzle.Emocon.Bridge"
+#define BRIDGE_PATH "/io/github/reneshizzle/Emocon/Bridge"
+#define BRIDGE_IFACE "io.github.reneshizzle.Emocon.Bridge"
+
+static IBusBus *g_bus = NULL;
+static IBusFactory *g_factory = NULL;
+static IBusEngine *g_active_engine = NULL;
+static GQueue g_queue = G_QUEUE_INIT;
+static char g_prev_engine[128] = "xkb:us::eng";
+static guint g_restore_id = 0;
+
+static void ensure_wayland_ibus_address(bool force) {
+    if (!force && getenv("IBUS_ADDRESS")) return;
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    const char *home = getenv("HOME");
+    if (!wl || !home) return;
+
+    char pat[512];
+    const char *fmts[2] = {
+        "%s/.config/ibus/bus/*-unix-%s",
+        "%s/.config/ibus/bus/*-unix-wayland-%s"
+    };
+    for (int f = 0; f < 2; f++) {
+        snprintf(pat, sizeof(pat), fmts[f], home, wl);
+        glob_t gl;
+        if (glob(pat, 0, NULL, &gl) == 0) {
+            for (size_t i = 0; i < gl.gl_pathc; i++) {
+                FILE *fp = fopen(gl.gl_pathv[i], "r");
+                if (!fp) continue;
+                char line[1024];
+                while (fgets(line, sizeof(line), fp)) {
+                    if (strncmp(line, "IBUS_ADDRESS=", 13) == 0) {
+                        char *val = line + 13;
+                        size_t len = strlen(val);
+                        while (len > 0 && (val[len - 1] == '\n' || val[len - 1] == '\r' || val[len - 1] == '\'' || val[len - 1] == '"')) {
+                            val[--len] = '\0';
+                        }
+                        if (*val == '\'' || *val == '"') val++;
+                        if (*val) {
+                            setenv("IBUS_ADDRESS", val, 1);
+                            fclose(fp);
+                            globfree(&gl);
+                            return;
+                        }
+                    }
+                }
+                fclose(fp);
+            }
+            globfree(&gl);
+        }
+    }
+}
+
+static gboolean restore_prev_cb(gpointer user_data) {
+    (void)user_data;
+    g_restore_id = 0;
+    if (!g_queue_is_empty(&g_queue)) return G_SOURCE_REMOVE;
+    if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine[0]) {
+        ibus_bus_set_global_engine_async(g_bus, g_prev_engine, -1, NULL, NULL, NULL);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void flush_queue(void) {
+    if (!g_active_engine || g_queue_is_empty(&g_queue)) return;
+    while (!g_queue_is_empty(&g_queue)) {
+        char *txt = (char *)g_queue_pop_head(&g_queue);
+        if (txt) {
+            IBusText *it = ibus_text_new_from_string(txt);
+            ibus_engine_commit_text(g_active_engine, it);
+            g_free(txt);
+        }
+    }
+    if (g_restore_id) {
+        g_source_remove(g_restore_id);
+        g_restore_id = 0;
+    }
+    g_restore_id = g_timeout_add(80, restore_prev_cb, NULL);
+}
+
+static void on_engine_enable(IBusEngine *engine) {
+    g_active_engine = engine;
+    flush_queue();
+}
+
+static void on_engine_focus_in(IBusEngine *engine) {
+    g_active_engine = engine;
+    flush_queue();
+}
+
+static void on_engine_disable(IBusEngine *engine) {
+    if (g_active_engine == engine) g_active_engine = NULL;
+}
+
+static IBusEngine *on_create_engine(IBusFactory *factory, const gchar *name, gpointer user_data) {
+    (void)factory;
+    (void)user_data;
+    if (g_strcmp0(name, EMOCON_ENGINE_NAME) != 0) return NULL;
+    static int seq = 0;
+    char path[128];
+    snprintf(path, sizeof(path), "/org/freedesktop/IBus/Engine/emocon_%d", ++seq);
+    IBusEngine *eng = ibus_engine_new(name, path, ibus_bus_get_connection(g_bus));
+    g_signal_connect(eng, "enable", G_CALLBACK(on_engine_enable), NULL);
+    g_signal_connect(eng, "focus-in", G_CALLBACK(on_engine_focus_in), NULL);
+    g_signal_connect(eng, "disable", G_CALLBACK(on_engine_disable), NULL);
+    return eng;
+}
+
+static void read_prev_engine_silent(void) {
+    if (!g_bus || !ibus_bus_is_connected(g_bus)) return;
+    GDBusConnection *conn = ibus_bus_get_connection(g_bus);
+    if (!conn) return;
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        conn,
+        "org.freedesktop.IBus",
+        "/org/freedesktop/IBus",
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        g_variant_new("(ss)", "org.freedesktop.IBus", "GlobalEngine"),
+        G_VARIANT_TYPE("(v)"),
+        G_DBUS_CALL_FLAGS_NONE,
+        200,
+        NULL,
+        &err);
+    if (err) {
+        g_error_free(err);
+        return;
+    }
+    if (res) {
+        GVariant *inner = NULL;
+        g_variant_get(res, "(v)", &inner);
+        if (inner && g_variant_is_container(inner) && g_variant_n_children(inner) >= 3) {
+            GVariant *name_v = g_variant_get_child_value(inner, 2);
+            if (name_v && g_variant_is_of_type(name_v, G_VARIANT_TYPE_STRING)) {
+                const char *nm = g_variant_get_string(name_v, NULL);
+                if (nm && *nm && strcmp(nm, EMOCON_ENGINE_NAME) != 0) {
+                    snprintf(g_prev_engine, sizeof(g_prev_engine), "%s", nm);
+                }
+            }
+            if (name_v) g_variant_unref(name_v);
+        }
+        if (inner) g_variant_unref(inner);
+        g_variant_unref(res);
+    }
+}
+
+bool emocon_ibus_init(void) {
+    if (g_bus && ibus_bus_is_connected(g_bus)) return true;
+    ensure_wayland_ibus_address(false);
+    ibus_init();
+    g_bus = ibus_bus_new();
+    if (!g_bus || !ibus_bus_is_connected(g_bus)) {
+        if (g_bus) { g_object_unref(g_bus); g_bus = NULL; }
+        ensure_wayland_ibus_address(true);
+        g_bus = ibus_bus_new();
+    }
+    if (!g_bus || !ibus_bus_is_connected(g_bus)) {
+        if (g_bus) { g_object_unref(g_bus); g_bus = NULL; }
+        return false;
+    }
+
+    g_factory = ibus_factory_new(ibus_bus_get_connection(g_bus));
+    g_signal_connect(g_factory, "create-engine", G_CALLBACK(on_create_engine), NULL);
+
+    IBusComponent *comp = ibus_component_new(
+        EMOCON_COMP_NAME, "Emocon", "2.0", "MIT", "Emocon", "", "", "emocon");
+    IBusEngineDesc *desc = ibus_engine_desc_new(
+        EMOCON_ENGINE_NAME, "Emocon Atomic Commit", "Emocon", "en", "MIT", "Emocon", "", "us");
+    ibus_component_add_engine(comp, desc);
+    ibus_bus_register_component(g_bus, comp);
+    ibus_bus_request_name(g_bus, EMOCON_COMP_NAME, 0);
+    return true;
+}
+
+bool emocon_ibus_commit(const char *utf8_text) {
+    if (!utf8_text || !*utf8_text) return false;
+    if (!emocon_ibus_init()) return false;
+    if (g_restore_id) {
+        g_source_remove(g_restore_id);
+        g_restore_id = 0;
+    }
+    if (g_active_engine) {
+        g_queue_push_tail(&g_queue, g_strdup(utf8_text));
+        flush_queue();
+        return true;
+    }
+    read_prev_engine_silent();
+    g_queue_push_tail(&g_queue, g_strdup(utf8_text));
+    ibus_bus_set_global_engine_async(g_bus, EMOCON_ENGINE_NAME, -1, NULL, NULL, NULL);
+    return true;
+}
+
+void emocon_ibus_restore_sync(void) {
+    if (!g_bus || !ibus_bus_is_connected(g_bus)) return;
+    if (g_prev_engine[0]) {
+        ibus_bus_set_global_engine(g_bus, g_prev_engine);
+    }
+}
+
+bool emocon_bridge_focus_last(void) {
+    if (!getenv("WAYLAND_DISPLAY")) return false;
+    GError *err = NULL;
+    GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
+    if (!conn) {
+        if (err) g_error_free(err);
+        return false;
+    }
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "FocusLastWindow",
+        NULL, G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 250, NULL, &err);
+    g_object_unref(conn);
+    if (err) {
+        g_error_free(err);
+        return false;
+    }
+    gboolean ok = FALSE;
+    if (res) {
+        g_variant_get(res, "(b)", &ok);
+        g_variant_unref(res);
+    }
+    return ok ? true : false;
+}
+
+bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {
+    if (!getenv("WAYLAND_DISPLAY")) return false;
+    GError *err = NULL;
+    GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
+    if (!conn) {
+        if (err) g_error_free(err);
+        return false;
+    }
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "GetPointerMonitor",
+        NULL, G_VARIANT_TYPE("(iiiiii)"), G_DBUS_CALL_FLAGS_NONE, 250, NULL, &err);
+    g_object_unref(conn);
+    if (err) {
+        g_error_free(err);
+        return false;
+    }
+    if (res) {
+        gint32 a = 0, b = 0, c = 0, d = 0, e = 0, f = 0;
+        g_variant_get(res, "(iiiiii)", &a, &b, &c, &d, &e, &f);
+        g_variant_unref(res);
+        if (e > 0 && f > 0) {
+            if (px) *px = a;
+            if (py) *py = b;
+            if (mx) *mx = c;
+            if (my) *my = d;
+            if (mw) *mw = e;
+            if (mh) *mh = f;
+            return true;
+        }
+    }
+    return false;
+}

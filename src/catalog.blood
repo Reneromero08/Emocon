@@ -1,0 +1,192 @@
+namespace emocon
+
+@derive(std.Json)
+pub struct EmojiEntry {
+    pub hexcode: str
+    pub chars: str
+    pub name: str
+    pub group: str
+    pub subgroup: str
+    pub tags: Vec<str> = []
+    pub order: u64 = 0
+}
+
+@derive(std.Json)
+pub struct PanelsData {
+    pub panel_size: Vec<u64> = [360, 400]
+    pub emoji_recent_default_chars: Vec<str> = []
+    pub kaomoji_category_order: Vec<str> = []
+    pub kaomoji_recent_default: Vec<str> = []
+    pub kaomoji: Map<str, Vec<str>> = Map.new()
+    pub symbols_category_order: Vec<str> = []
+    pub symbols_recent_default: Vec<str> = []
+    pub symbols: Map<str, Vec<str>> = Map.new()
+}
+
+pub struct Catalog {
+    pub all_emoji: Vec<EmojiEntry>
+    pub base_emoji: Vec<EmojiEntry>
+    pub by_hex: Map<str, u64>
+    pub by_chars_base: Map<str, u64>
+    pub tone_variants: Map<str, Vec<u64>>
+    pub categories: Map<str, Vec<u64>>
+    pub category_order: Vec<str>
+    pub panels: PanelsData
+}
+
+pub fn tone_token_index(tok: str) -> u64 {
+    if tok == "1F3FB" { return 1 }
+    if tok == "1F3FC" { return 2 }
+    if tok == "1F3FD" { return 3 }
+    if tok == "1F3FE" { return 4 }
+    if tok == "1F3FF" { return 5 }
+    0
+}
+
+pub fn is_tone_token(tok: str) -> bool {
+    tone_token_index(tok) > 0
+}
+
+pub fn strip_fe0f(hexcode: str) -> str {
+    let parts = hexcode.split(" ")
+    let out: Vec<str> = []
+    for p in parts {
+        if p != "FE0F" && !p.is_empty() {
+            out.push(p.clone())
+        }
+    }
+    std.text.join(out, " ")
+}
+
+pub fn strip_tones(hexcode: str) -> str {
+    let parts = hexcode.split(" ")
+    let out: Vec<str> = []
+    for p in parts {
+        if !is_tone_token(p) && !p.is_empty() {
+            out.push(p.clone())
+        }
+    }
+    std.text.join(out, " ")
+}
+
+pub fn uniform_tone_index(hexcode: str) -> u64 {
+    let parts = hexcode.split(" ")
+    let found: u64 = 0
+    for p in parts {
+        let ti = tone_token_index(p)
+        if ti > 0 {
+            if found == 0 {
+                found = ti
+            } else if found != ti {
+                // Multi-person mixed tone: skip for uniform 1..5 mapping
+                return 99
+            }
+        }
+    }
+    found
+}
+
+pub fn map_group_to_category(group: str) -> str {
+    if group == "Smileys & Emotion" || group == "Animals & Nature" {
+        return "Smiley faces and animals"
+    }
+    if group == "People & Body" {
+        return "People"
+    }
+    if group == "Activities" || group == "Objects" {
+        return "Celebrations and objects"
+    }
+    if group == "Food & Drink" {
+        return "Food and plants"
+    }
+    if group == "Travel & Places" {
+        return "Transportation and places"
+    }
+    "Symbols"
+}
+
+pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -> Catalog {
+    let by_hex: Map<str, u64> = Map.new()
+    let by_chars_base: Map<str, u64> = Map.new()
+    let base_by_norm: Map<str, str> = Map.new()
+    let base_emoji: Vec<EmojiEntry> = []
+    let categories: Map<str, Vec<u64>> = Map.new()
+    let category_order: Vec<str> = [
+        "Smiley faces and animals",
+        "People",
+        "Celebrations and objects",
+        "Food and plants",
+        "Transportation and places",
+        "Symbols",
+    ]
+    for cname in category_order {
+        categories.insert(cname.clone(), [])
+    }
+
+    for i in 0..all_emoji.len() {
+        let e = all_emoji[i]
+        by_hex.insert(e.hexcode.clone(), i)
+        let ti = uniform_tone_index(e.hexcode)
+        if ti == 0 {
+            base_emoji.push(e.clone())
+            by_chars_base.insert(e.chars.clone(), i)
+            base_by_norm.insert(strip_fe0f(e.hexcode), e.hexcode.clone())
+            let cname = map_group_to_category(e.group)
+            let list = categories.lookup(cname) ?? []
+            list.push(i)
+            categories.insert(cname, move list)
+        }
+    }
+
+    // Build tone_variants[base_hex] = [base_idx, t1_idx, t2_idx, t3_idx, t4_idx, t5_idx]
+    let tone_variants: Map<str, Vec<u64>> = Map.new()
+    for i in 0..all_emoji.len() {
+        let e = all_emoji[i]
+        let ti = uniform_tone_index(e.hexcode)
+        if ti >= 1 && ti <= 5 {
+            let norm = strip_fe0f(strip_tones(e.hexcode))
+            if base_by_norm.lookup(norm) is .Some(base_hex) {
+                let base_idx = by_hex.lookup(base_hex) ?? i
+                let slots = tone_variants.lookup(base_hex) ?? [base_idx, base_idx, base_idx, base_idx, base_idx, base_idx]
+                slots[ti] = i
+                tone_variants.insert(base_hex, move slots)
+            }
+        }
+    }
+
+    Catalog {
+        all_emoji: move all_emoji,
+        base_emoji: move base_emoji,
+        by_hex: move by_hex,
+        by_chars_base: move by_chars_base,
+        tone_variants: move tone_variants,
+        categories: move categories,
+        category_order: move category_order,
+        panels: move panels,
+    }
+}
+
+pub fn load_catalog(data_dir: str) -> Catalog needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let emoji_raw = std.sys.Fs.read_text(std.path.join(data_dir, "emoji.json"))?
+    let all_emoji = std.json.decode<Vec<EmojiEntry>>(emoji_raw)?
+    let panels_raw = std.sys.Fs.read_text(std.path.join(data_dir, "windows_panels.json"))?
+    let panels = std.json.decode<PanelsData>(panels_raw)?
+    build_catalog(move all_emoji, move panels)
+}
+
+pub fn display_index(cat: Catalog, base_idx: u64, tone_index: u64) -> u64 {
+    if tone_index == 0 || tone_index > 5 || base_idx >= cat.all_emoji.len() {
+        return base_idx
+    }
+    let hex = cat.all_emoji[base_idx].hexcode
+    if cat.tone_variants.lookup(hex) is .Some(slots) {
+        if tone_index < slots.len() {
+            return slots[tone_index]
+        }
+    }
+    base_idx
+}
+
+pub fn is_tone_capable(cat: Catalog, hexcode: str) -> bool {
+    cat.tone_variants.contains(hexcode)
+}
