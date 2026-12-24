@@ -163,7 +163,10 @@ pub fn export_get_recents_view(data_dir_b: [u8], mut out: [u8]) -> u64 {
             }
         }
         let rec_items = cfg.recent_items
-        b.push_str("S\tRecently used\trecents\n")
+        let total_avail = std.num.min(rec_items.len(), cfg.recent_limit)
+        b.push_str("S\tRecently used\trecents\t")
+        b.push_u64(total_avail)
+        b.push_str("\n")
         if rec_items.is_empty() {
             let n = std.num.min(cat.panels.emoji_recent_default_chars.len(), 6)
             for i in 0..n {
@@ -270,8 +273,9 @@ pub fn export_get_view(data_dir_b: [u8], page_b: [u8], cat_b: [u8], query_b: [u8
 
                 // Recently used (mixed emojis, kaomojis, symbols)
                 let rec_items = cfg.recent_items
+                let total_avail = std.num.min(rec_items.len(), cfg.recent_limit)
                 if rec_items.is_empty() {
-                    b.push_str("S\tRecently used\trecents\n")
+                    b.push_str("S\tRecently used\trecents\t0\n")
                     let n = std.num.min(cat.panels.emoji_recent_default_chars.len(), 6)
                     for i in 0..n {
                         let ch = cat.panels.emoji_recent_default_chars[i]
@@ -283,7 +287,9 @@ pub fn export_get_view(data_dir_b: [u8], page_b: [u8], cat_b: [u8], query_b: [u8
                 } else {
                     let cap = if cfg.recents_expanded { cfg.recent_limit } else { 6 }
                     let n = std.num.min(rec_items.len(), cap)
-                    b.push_str("S\tRecently used\trecents\n")
+                    b.push_str("S\tRecently used\trecents\t")
+                    b.push_u64(total_avail)
+                    b.push_str("\n")
                     for i in 0..n {
                         let it = rec_items[i]
                         if it.kind == "emoji" {
