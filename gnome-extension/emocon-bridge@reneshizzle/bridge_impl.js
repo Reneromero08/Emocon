@@ -38,8 +38,10 @@ export class EmoconBridgeImpl {
     _isEmoconWindow(win) {
         if (!win)
             return false;
+        const appId = win.get_gtk_application_id();
         return win.get_title() === 'Emocon'
-            || win.get_gtk_application_id() === 'io.github.reneshizzle.Emocon';
+            || appId === 'io.github.reneshizzle.Emocon'
+            || appId === 'io.github.reneshizzle.Emocon.Blood';
     }
 
     _onFocusWindowChanged() {
@@ -89,7 +91,15 @@ export class EmoconBridgeImpl {
     GetPointerMonitor() {
         try {
             const [px, py] = global.get_pointer();
-            const monIdx = global.display.get_current_monitor();
+            let monIdx = global.display.get_current_monitor();
+            const mons = Main.layoutManager.monitors || [];
+            for (let i = 0; i < mons.length; i++) {
+                const m = mons[i];
+                if (px >= m.x && px < m.x + m.width && py >= m.y && py < m.y + m.height) {
+                    monIdx = i;
+                    break;
+                }
+            }
             const area = Main.layoutManager.getWorkAreaForMonitor(monIdx);
             return [
                 Math.round(px),

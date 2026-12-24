@@ -63,21 +63,21 @@ window.emocon-root.csd {
 
 .emocon-toptab {
   min-width: 0;
-  min-height: 34px;
-  padding: 4px 8px 0 8px;
+  min-height: 36px;
+  padding: 6px 8px 0 8px;
   margin: 0;
   border-radius: 6px 6px 0 0;
   background: none;
   border: none;
   box-shadow: none;
-  color: #9a9a9a;
-  font-size: 12px;
+  color: #8c8c8c;
+  font-size: 12.5px;
   font-weight: 500;
   transition: background-color 80ms ease, color 80ms ease;
 }
 
 .emocon-toptab:hover {
-  background-color: rgba(255, 255, 255, 0.06);
+  background-color: rgba(255, 255, 255, 0.05);
   color: #e8e8e8;
 }
 
@@ -86,7 +86,7 @@ window.emocon-root.csd {
 }
 
 .emocon-toptab-label {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
 }
 
@@ -94,35 +94,39 @@ window.emocon-root.csd {
 
 .emocon-toolstrip {
   background: none;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   padding: 0;
-  min-height: 34px;
+  min-height: 36px;
 }
 
 .emocon-tab {
   min-width: 34px;
-  min-height: 32px;
-  padding: 4px 0 0 0;
+  min-height: 34px;
+  padding: 6px 0 0 0;
   margin: 0;
   border-radius: 6px 6px 0 0;
   background: none;
   border: none;
   box-shadow: none;
-  color: #a8a8a8;
+  color: #8c8c8c;
   font-size: 14px;
   font-weight: 400;
   transition: background-color 80ms ease, color 80ms ease;
 }
 
 .emocon-tab:hover {
-  background-color: rgba(255, 255, 255, 0.07);
+  background-color: rgba(255, 255, 255, 0.06);
+  color: #f0f0f0;
+}
+
+.emocon-tab.active {
   color: #ffffff;
 }
 
 .emocon-tabindicator,
 .emocon-chipindicator {
   min-width: 18px;
-  min-height: 3px;
+  min-height: 2px;
   background-color: #4cc2ff;
   border-radius: 2px;
 }
@@ -133,39 +137,44 @@ window.emocon-root.csd {
 }
 
 .emocon-chipbtn {
-  min-height: 30px;
-  padding: 4px 10px 0 10px;
+  min-height: 34px;
+  padding: 6px 10px 0 10px;
   margin: 0;
   border-radius: 6px 6px 0 0;
   background: none;
   border: none;
   box-shadow: none;
-  color: #b8b8b8;
+  color: #969696;
   font-size: 12px;
   font-weight: 500;
   transition: background-color 80ms ease, color 80ms ease;
 }
 
 .emocon-chipbtn:hover {
-  background-color: rgba(255, 255, 255, 0.07);
+  background-color: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.emocon-chipbtn.active {
   color: #ffffff;
 }
 
 .emocon-scrollbtn {
-  min-width: 22px;
-  min-height: 26px;
+  min-width: 24px;
+  min-height: 28px;
   padding: 0;
   margin: 0 2px;
   border-radius: 6px;
   background: none;
   border: none;
   box-shadow: none;
-  color: #a8a8a8;
-  transition: background-color 80ms ease;
+  color: #8c8c8c;
+  font-size: 16px;
+  transition: background-color 80ms ease, color 80ms ease;
 }
 
 .emocon-scrollbtn:hover {
-  background-color: rgba(255, 255, 255, 0.09);
+  background-color: rgba(255, 255, 255, 0.08);
   color: #ffffff;
 }
 
@@ -175,21 +184,19 @@ window.emocon-root.csd {
   background-color: #111111;
   color: #ffffff;
   border: 1px solid rgba(255, 255, 255, 0.10);
-  border-bottom: 2px solid rgba(76, 194, 255, 0.65);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 0 10px 0 12px;
   font-size: 13px;
   font-weight: 400;
   min-height: 0;
   box-shadow: none;
   outline: none;
-  transition: border-color 80ms ease, background-color 80ms ease;
+  transition: border-color 100ms ease, background-color 100ms ease;
 }
 
 .emocon-search:focus-within {
-  background-color: #161616;
-  border-color: rgba(76, 194, 255, 0.45);
-  border-bottom: 2px solid #4cc2ff;
+  background-color: #151515;
+  border-color: #4cc2ff;
   box-shadow: none;
 }
 
@@ -204,10 +211,10 @@ window.emocon-root.csd {
 /* ------------------------------------------------------- section headers */
 
 .emocon-section {
-  color: #d8d8d8;
-  font-size: 12px;
+  color: #b8b8b8;
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.3px;
   min-width: 0;
 }
 
@@ -246,15 +253,16 @@ window.emocon-root.csd {
   padding: 0;
   border-radius: 8px;
   background: transparent;
-  border: 1.5px solid transparent;
+  border: 1px solid transparent;
   box-shadow: none;
-  font-size: 29px;
+  font-size: 26px;
   font-weight: 400;
   transition: background-color 80ms ease, border-color 80ms ease;
 }
 
 .emocon-cell:hover {
   background-color: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
 .emocon-cell:focus-visible,
@@ -287,12 +295,12 @@ window.emocon-root.csd {
 .emocon-kaocell {
   min-width: 0;
   min-height: 0;
-  padding: 0 6px;
-  border-radius: 6px;
+  padding: 0 8px;
+  border-radius: 8px;
   background-color: #111111;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.07);
   box-shadow: none;
-  color: #f0f0f0;
+  color: #efefef;
   font-size: 12px;
   font-weight: 400;
   transition: background-color 80ms ease, border-color 80ms ease;
@@ -308,8 +316,14 @@ window.emocon-root.csd {
 }
 
 .emocon-recent-tile {
-  border-radius: 7px;
-  border-width: 1px;
+  border-radius: 8px;
+  background-color: #111111;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.emocon-recent-tile:hover {
+  background-color: #1c1c1c;
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 .emocon-recent-kao {
@@ -318,9 +332,15 @@ window.emocon-root.csd {
 }
 
 .emocon-recent-emoji {
-  font-size: 26px;
-  border-radius: 7px;
-  border-width: 1px;
+  font-size: 24px;
+  border-radius: 8px;
+  background-color: #111111;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.emocon-recent-emoji:hover {
+  background-color: #1c1c1c;
+  border-color: rgba(255, 255, 255, 0.16);
 }
 
 .emocon-recent-grid .emocon-kaocell.cell-selected,
@@ -333,12 +353,12 @@ window.emocon-root.csd {
   min-width: 0;
   min-height: 0;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background-color: #111111;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.07);
   box-shadow: none;
-  color: #f0f0f0;
-  font-size: 18px;
+  color: #efefef;
+  font-size: 17px;
   font-weight: 400;
   transition: background-color 80ms ease, border-color 80ms ease;
 }
@@ -512,8 +532,8 @@ scrolledwindow.emocon-scroll > scrollbar.overlay-indicator > range > trough > sl
 
 .emocon-footer {
   border-top: 1px solid rgba(255, 255, 255, 0.06);
-  padding: 5px 16px 3px 16px;
-  min-height: 20px;
+  padding: 6px 14px 4px 14px;
+  min-height: 22px;
 }
 
 .emocon-footer-label {
@@ -629,17 +649,20 @@ window.emocon-root.light .emocon-chipindicator.inactive {
   background-color: transparent;
 }
 
+window.emocon-root.light .emocon-tab.active,
+window.emocon-root.light .emocon-chipbtn.active {
+  color: #111111;
+}
+
 window.emocon-root.light .emocon-search {
   background-color: #f0f0f0;
   color: #111111;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-bottom: 2px solid rgba(0, 120, 212, 0.65);
+  border: 1px solid rgba(0, 0, 0, 0.10);
 }
 
 window.emocon-root.light .emocon-search:focus-within {
   background-color: #ebebeb;
-  border-color: rgba(0, 120, 212, 0.45);
-  border-bottom: 2px solid #0078d4;
+  border-color: #0078d4;
 }
 
 window.emocon-root.light .emocon-search image {
@@ -687,14 +710,18 @@ window.emocon-root.light .emocon-cell.cell-selected {
 }
 
 window.emocon-root.light .emocon-kaocell,
-window.emocon-root.light .emocon-symcell {
+window.emocon-root.light .emocon-symcell,
+window.emocon-root.light .emocon-recent-tile,
+window.emocon-root.light .emocon-recent-emoji {
   background-color: #f2f2f2;
   border: 1px solid rgba(0, 0, 0, 0.08);
   color: #181818;
 }
 
 window.emocon-root.light .emocon-kaocell:hover,
-window.emocon-root.light .emocon-symcell:hover {
+window.emocon-root.light .emocon-symcell:hover,
+window.emocon-root.light .emocon-recent-tile:hover,
+window.emocon-root.light .emocon-recent-emoji:hover {
   background-color: #e6e6e6;
   border-color: rgba(0, 0, 0, 0.15);
 }
