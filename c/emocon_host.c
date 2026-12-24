@@ -761,6 +761,8 @@ void emocon_hide_or_quit(AppCtx *ctx) {
         ctx->search_active = false;
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
         gtk_widget_set_visible(ctx->win, FALSE);
+        /* GTK4 destroys and recreates the GdkX11Surface across hide/show; clear stale XID */
+        ctx->xid = 0;
         ctx->pos_applied = false;
         ctx->pos_settled = false;
         ctx->has_init_target = false;
@@ -776,11 +778,22 @@ static gboolean on_sigusr1_toggle(gpointer data) {
     if (gtk_widget_get_visible(ctx->win)) {
         emocon_hide_or_quit(ctx);
     } else {
+        /* Re-enable WM_HINTS.input BEFORE mapping so Mutter focuses the window on re-show */
+        unsigned long pre_xid = emocon_get_window_xid(ctx);
+        if (pre_xid) emocon_x11_set_accept_input(pre_xid, true);
         emocon_prepare_show_pos(ctx);
         gtk_widget_set_visible(ctx->win, TRUE);
         gtk_window_present(GTK_WINDOW(ctx->win));
-        if (ctx->xid && ctx->has_init_target) {
-            emocon_x11_move_window(ctx->xid, ctx->init_tx, ctx->init_ty);
+        gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+        unsigned long xid = emocon_get_window_xid(ctx);
+        if (xid) {
+            ctx->xid = xid;
+            emocon_x11_set_accept_input(xid, true);
+            emocon_x11_set_window_states(xid, ctx->always_on_top, true);
+            if (ctx->has_init_target) {
+                emocon_x11_move_window(xid, ctx->init_tx, ctx->init_ty);
+            }
+            emocon_x11_activate_window(xid, 0);
         }
     }
     return G_SOURCE_CONTINUE;
@@ -914,7 +927,7 @@ uint64_t emocon_host_open(
     gtk_image_set_pixel_size(GTK_IMAGE(logo), 22);
     gtk_widget_set_halign(logo, GTK_ALIGN_START);
     gtk_widget_set_valign(logo, GTK_ALIGN_CENTER);
-    gtk_widget_set_margin_top(logo, 2);
+    gtk_widget_set_margin_bottom(logo, 2);
     gtk_box_append(GTK_BOX(trow), logo);
     GtkWidget *title = gtk_label_new("Emocon");
     gtk_widget_add_css_class(title, "emocon-title");

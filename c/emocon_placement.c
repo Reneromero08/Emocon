@@ -188,12 +188,30 @@ static void write_next_pos_hint(int x, int y) {
     }
 }
 
+static gboolean activate_after_map_cb(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->running && ctx->win && gtk_widget_get_visible(ctx->win)) {
+        unsigned long xid = emocon_get_window_xid(ctx);
+        if (xid) {
+            ctx->xid = xid;
+            emocon_x11_set_accept_input(xid, true);
+            emocon_x11_activate_window(xid, 0);
+        }
+    }
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean reinforce_initial_pos_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
-    if (ctx->xid && ctx->has_init_target) {
-        emocon_x11_move_window(ctx->xid, ctx->init_tx, ctx->init_ty);
-        ctx->last_x = ctx->init_tx;
-        ctx->last_y = ctx->init_ty;
+    if (ctx->xid) {
+        if (ctx->has_init_target) {
+            emocon_x11_move_window(ctx->xid, ctx->init_tx, ctx->init_ty);
+            ctx->last_x = ctx->init_tx;
+            ctx->last_y = ctx->init_ty;
+        }
+        if (!ctx->search_active && gtk_widget_get_visible(ctx->win)) {
+            emocon_x11_set_accept_input(ctx->xid, false);
+        }
     }
     ctx->pos_settled = true;
     return G_SOURCE_REMOVE;
@@ -238,8 +256,8 @@ void emocon_on_window_map(GtkWidget *w, gpointer data) {
     unsigned long xid = emocon_get_window_xid(ctx);
     if (xid) {
         ctx->xid = xid;
+        emocon_x11_set_accept_input(xid, true);
         emocon_x11_set_window_states(xid, ctx->always_on_top, true);
-        emocon_x11_set_accept_input(xid, ctx->search_active);
         if (!ctx->pos_applied) {
             ctx->pos_applied = true;
             if (!ctx->has_init_target) {
@@ -254,10 +272,11 @@ void emocon_on_window_map(GtkWidget *w, gpointer data) {
                 emocon_x11_set_position_hint(xid, ctx->init_tx, ctx->init_ty, ctx->panel_w, ctx->panel_h, 320, 340);
                 emocon_x11_move_window(xid, ctx->init_tx, ctx->init_ty);
                 ctx->last_x = ctx->init_tx; ctx->last_y = ctx->init_ty;
-                g_timeout_add(70, reinforce_initial_pos_cb, ctx);
-            } else {
-                ctx->pos_settled = true;
             }
+            emocon_x11_activate_window(xid, 0);
+            gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+            g_timeout_add(25, activate_after_map_cb, ctx);
+            g_timeout_add(120, reinforce_initial_pos_cb, ctx);
         }
     }
 }

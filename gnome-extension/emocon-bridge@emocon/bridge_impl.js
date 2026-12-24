@@ -83,6 +83,7 @@ export class EmoconBridgeImpl {
                     const pos = this._readNextPos();
                     if (pos)
                         window.move_frame(false, pos.x, pos.y);
+                    window.activate(global.get_current_time());
                 } catch (_e) {
                     // ignore
                 }
@@ -90,6 +91,7 @@ export class EmoconBridgeImpl {
             const actor = window.get_compositor_private();
             if (actor) {
                 actor.connect('realize', applyPos);
+                actor.connect('show', applyPos);
             }
             GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
                 applyPos();
