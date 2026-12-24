@@ -125,6 +125,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: ilammy/msvc-dev-cmd@v1
+
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -149,15 +151,11 @@ jobs:
 
       - name: Configure GTK4/libadwaita paths
         run: |
-          UCRT_INC="$(cygpath -w /ucrt64/include)"
           UCRT_LIB="$(cygpath -w /ucrt64/lib)"
           PKG_INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
-          ALL_INCS="${UCRT_INC};${PKG_INCS}"
-          echo "C_INCLUDE_PATH=${ALL_INCS}" >> "$GITHUB_ENV"
-          echo "CPATH=${ALL_INCS}" >> "$GITHUB_ENV"
-          echo "INCLUDE=${ALL_INCS}" >> "$GITHUB_ENV"
+          echo "INCLUDE=${INCLUDE};${PKG_INCS}" >> "$GITHUB_ENV"
+          echo "LIB=${LIB};${UCRT_LIB}" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=${UCRT_LIB}" >> "$GITHUB_ENV"
-          echo "LIB=${UCRT_LIB}" >> "$GITHUB_ENV"
 
       - name: Generate emoji catalog
         run: python3 tools/build_emoji.py

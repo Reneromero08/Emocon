@@ -118,6 +118,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: ilammy/msvc-dev-cmd@v1
+
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -140,15 +142,11 @@ jobs:
           BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name 'blood.exe' | head -n1)"
           echo "BLOOD_BIN=$BLOOD_BIN" >> "$GITHUB_ENV"
           rm -f /tmp/blood.zip
-          UCRT_INC="$(cygpath -w /ucrt64/include)"
           UCRT_LIB="$(cygpath -w /ucrt64/lib)"
           PKG_INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
-          ALL_INCS="${UCRT_INC};${PKG_INCS}"
-          echo "C_INCLUDE_PATH=${ALL_INCS}" >> "$GITHUB_ENV"
-          echo "CPATH=${ALL_INCS}" >> "$GITHUB_ENV"
-          echo "INCLUDE=${ALL_INCS}" >> "$GITHUB_ENV"
+          echo "INCLUDE=${INCLUDE};${PKG_INCS}" >> "$GITHUB_ENV"
+          echo "LIB=${LIB};${UCRT_LIB}" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=${UCRT_LIB}" >> "$GITHUB_ENV"
-          echo "LIB=${UCRT_LIB}" >> "$GITHUB_ENV"
 
       - name: Build Windows binary
         run: |
