@@ -28,9 +28,12 @@ jobs:
             libgtk-4-dev \
             libadwaita-1-dev \
             libibus-1.0-dev \
+            ibus-data \
+            gir1.2-ibus-1.0 \
             libx11-dev \
             fonts-noto-color-emoji \
             python3-gi \
+            python3-fonttools \
             gir1.2-pango-1.0 \
             gir1.2-pangocairo-1.0
 
@@ -44,8 +47,9 @@ jobs:
           rm -f /tmp/blood.tar.gz
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Verify tests and fonts
+      - name: Generate emoji catalog and verify tests
         run: |
+          python3 tools/build_emoji.py
           blood check
           blood test
           python3 tools/verify_fonts.py
