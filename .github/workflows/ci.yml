@@ -158,7 +158,9 @@ jobs:
         run: python3 tools/build_emoji.py
 
       - name: Type-check Blood
-        run: "$BLOOD_BIN" check
+        run: |
+          "$BLOOD_BIN" check
 
       - name: Build native binary
-        run: "$BLOOD_BIN" build -o emocon-blood.exe && ls -lh emocon-blood.exe
+        run: |
+          "$BLOOD_BIN" build -o emocon-blood.exe && ls -lh emocon-blood.exe
