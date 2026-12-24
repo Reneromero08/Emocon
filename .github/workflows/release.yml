@@ -140,10 +140,12 @@ jobs:
           BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name 'blood.exe' | head -n1)"
           echo "BLOOD_BIN=$BLOOD_BIN" >> "$GITHUB_ENV"
           rm -f /tmp/blood.zip
-          INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
-          LIBS="$(pkg-config --libs-only-L gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-L//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
-          echo "C_INCLUDE_PATH=$INCS" >> "$GITHUB_ENV"
-          echo "LIBRARY_PATH=$LIBS" >> "$GITHUB_ENV"
+          UCRT_INC="$(cygpath -w /ucrt64/include)"
+          UCRT_LIB="$(cygpath -w /ucrt64/lib)"
+          PKG_INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
+          echo "C_INCLUDE_PATH=${UCRT_INC};${PKG_INCS}" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=${UCRT_LIB}" >> "$GITHUB_ENV"
+          echo "LIB=${UCRT_LIB}" >> "$GITHUB_ENV"
 
       - name: Build Windows binary
         run: |
