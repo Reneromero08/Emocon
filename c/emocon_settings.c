@@ -1,6 +1,7 @@
 /* Settings view and preference handlers for Emocon. */
 #include "emocon_internal.h"
 
+#include <glib/gstdio.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,17 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     if (ctx->sw_expand) gtk_switch_set_active(GTK_SWITCH(ctx->sw_expand), ctx->recents_expanded);
     if (ctx->sw_close_on_pick) gtk_switch_set_active(GTK_SWITCH(ctx->sw_close_on_pick), ctx->close_on_pick);
     if (ctx->sw_always_on_top) gtk_switch_set_active(GTK_SWITCH(ctx->sw_always_on_top), ctx->always_on_top);
+    if (ctx->sw_hotkey) {
+        char *out = NULL;
+        bool bound = false;
+        if (g_spawn_command_line_sync(
+                "gsettings get org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-period/ command",
+                &out, NULL, NULL, NULL) && out) {
+            bound = (strstr(out, "emocon-toggle") != NULL);
+            g_free(out);
+        }
+        gtk_switch_set_active(GTK_SWITCH(ctx->sw_hotkey), bound);
+    }
     emocon_redraw_tone_swatches(ctx);
     ctx->syncing_settings = false;
 }
@@ -85,6 +97,102 @@ static void on_sw_ontop(GObject *obj, GParamSpec *pspec, gpointer data) {
     ctx->always_on_top = gtk_switch_get_active(GTK_SWITCH(obj));
     emocon_set_setting(ctx, "always_on_top", ctx->always_on_top ? "1" : "0");
     if (ctx->xid) emocon_x11_set_window_states(ctx->xid, ctx->always_on_top, true);
+}
+
+static void install_launcher_and_shortcut(AppCtx *ctx, bool enable) {
+    char *cwd = g_get_current_dir();
+    const char *home = g_get_home_dir();
+    char bin_dir[512], toggle_path[576], icon_dir[512], icon_dst[576], desk_dir[512], desk_path[576];
+    snprintf(bin_dir, sizeof(bin_dir), "%s/.local/bin", home);
+    snprintf(toggle_path, sizeof(toggle_path), "%s/emocon-toggle", bin_dir);
+    snprintf(icon_dir, sizeof(icon_dir), "%s/.local/share/icons/hicolor/scalable/apps", home);
+    snprintf(icon_dst, sizeof(icon_dst), "%s/emocon.svg", icon_dir);
+    snprintf(desk_dir, sizeof(desk_dir), "%s/.local/share/applications", home);
+    snprintf(desk_path, sizeof(desk_path), "%s/emocon.desktop", desk_dir);
+
+    if (enable) {
+        g_mkdir_with_parents(bin_dir, 0755);
+        g_mkdir_with_parents(icon_dir, 0755);
+        g_mkdir_with_parents(desk_dir, 0755);
+
+        char *script = g_strdup_printf(
+            "#!/usr/bin/env bash\nset -e\n"
+            "if pgrep -x emocon-blood >/dev/null 2>&1; then\n"
+            "    pkill -x emocon-blood\n    exit 0\nfi\n"
+            "cd \"%s\"\nexec ./emocon-blood \"$@\"\n", cwd);
+        g_file_set_contents(toggle_path, script, -1, NULL);
+        g_chmod(toggle_path, 0755);
+        g_free(script);
+
+        char *svg_data = NULL;
+        gsize svg_len = 0;
+        if (ctx->logo_path && g_file_get_contents(ctx->logo_path, &svg_data, &svg_len, NULL)) {
+            g_file_set_contents(icon_dst, svg_data, (gssize)svg_len, NULL);
+            g_free(svg_data);
+        }
+
+        char *desk = g_strdup_printf(
+            "[Desktop Entry]\nType=Application\nName=Emocon\n"
+            "Comment=Fast, non-focus-stealing emoji, kaomoji, and symbol picker\n"
+            "Exec=%s\nIcon=emocon\nTerminal=false\nCategories=Utility;\nStartupWMClass=Emocon\n",
+            toggle_path);
+        g_file_set_contents(desk_path, desk, -1, NULL);
+        g_free(desk);
+
+        char *cmd = g_strdup_printf(
+            "bash -c '"
+            "P1=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-period/; "
+            "P2=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-semicolon/; "
+            "gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings \"[\x27$P1\x27, \x27$P2\x27]\"; "
+            "gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P1 name \"Emocon\"; "
+            "gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P1 binding \"<Super>period\"; "
+            "gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P1 command \"%s\"; "
+            "gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P2 name \"Emocon (alternate)\"; "
+            "gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P2 binding \"<Super>semicolon\"; "
+            "gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P2 command \"%s\"'",
+            toggle_path, toggle_path);
+        g_spawn_command_line_sync(cmd, NULL, NULL, NULL, NULL);
+        g_free(cmd);
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Super+. / Super+; shortcut enabled ✓");
+    } else {
+        g_spawn_command_line_sync(
+            "bash -c '"
+            "P1=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-period/; "
+            "P2=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-semicolon/; "
+            "gsettings reset org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P1 binding; "
+            "gsettings reset org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P1 command; "
+            "gsettings reset org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P2 binding; "
+            "gsettings reset org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$P2 command'",
+            NULL, NULL, NULL, NULL);
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Global shortcut disabled");
+    }
+    g_free(cwd);
+}
+
+static void on_sw_hotkey(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->syncing_settings) return;
+    bool active = gtk_switch_get_active(GTK_SWITCH(obj));
+    install_launcher_and_shortcut(ctx, active);
+}
+
+static void on_reinstall_shortcut(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    install_launcher_and_shortcut(ctx, true);
+    emocon_sync_settings_ui(ctx);
+}
+
+static void on_install_bridge(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    g_spawn_command_line_sync(
+        "bash -c 'mkdir -p \"$HOME/.local/share/gnome-shell/extensions/emocon-bridge@emocon\" && "
+        "cp -r gnome-extension/emocon-bridge@emocon/* \"$HOME/.local/share/gnome-shell/extensions/emocon-bridge@emocon/\" && "
+        "(gnome-extensions enable emocon-bridge@emocon || true)'",
+        NULL, NULL, NULL, NULL);
+    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "GNOME Shell bridge installed ✓");
 }
 
 static void on_export_saved(GObject *source, GAsyncResult *res, gpointer data) {
@@ -338,6 +446,37 @@ GtkWidget *emocon_build_settings_view(AppCtx *ctx) {
     gtk_widget_add_css_class(tone_card, "emocon-settings-card");
     gtk_box_append(GTK_BOX(tone_card), emocon_make_tone_strip(ctx, ctx->settings_tone_areas));
     gtk_box_append(GTK_BOX(root), tone_card);
+
+    /* Shortcut & Launcher */
+    GtkWidget *lbl_sc = gtk_label_new("Shortcut & Launcher");
+    gtk_widget_add_css_class(lbl_sc, "emocon-section");
+    gtk_label_set_xalign(GTK_LABEL(lbl_sc), 0.0f);
+    gtk_box_append(GTK_BOX(root), lbl_sc);
+
+    GtkWidget *sc_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_add_css_class(sc_card, "emocon-settings-card");
+    ctx->sw_hotkey = add_toggle_row(
+        sc_card,
+        "Global toggle shortcut",
+        "Super+. and Super+; toggle Emocon",
+        G_CALLBACK(on_sw_hotkey),
+        ctx);
+
+    GtkWidget *srow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_set_homogeneous(GTK_BOX(srow), TRUE);
+    GtkWidget *re_btn = gtk_button_new_with_label("Reinstall launcher");
+    gtk_widget_add_css_class(re_btn, "emocon-settings-btn");
+    gtk_widget_set_can_focus(re_btn, FALSE);
+    g_signal_connect(re_btn, "clicked", G_CALLBACK(on_reinstall_shortcut), ctx);
+    gtk_box_append(GTK_BOX(srow), re_btn);
+
+    GtkWidget *br_btn = gtk_button_new_with_label("Install GNOME bridge");
+    gtk_widget_add_css_class(br_btn, "emocon-settings-btn");
+    gtk_widget_set_can_focus(br_btn, FALSE);
+    g_signal_connect(br_btn, "clicked", G_CALLBACK(on_install_bridge), ctx);
+    gtk_box_append(GTK_BOX(srow), br_btn);
+    gtk_box_append(GTK_BOX(sc_card), srow);
+    gtk_box_append(GTK_BOX(root), sc_card);
 
     /* Data & Backup */
     GtkWidget *lbl_data = gtk_label_new("Data");

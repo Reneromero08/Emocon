@@ -65,6 +65,7 @@ typedef struct {
     GtkWidget *sw_expand;
     GtkWidget *sw_close_on_pick;
     GtkWidget *sw_always_on_top;
+    GtkWidget *sw_hotkey;
     bool syncing_settings;
 
     /* Runtime state */
