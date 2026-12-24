@@ -138,6 +138,107 @@ pub fn export_get_config_kv(mut out: [u8]) -> u64 {
     }
 }
 
+@export("emocon_blood_get_chips")
+pub fn export_get_chips(data_dir_b: [u8], page_b: [u8], mut out: [u8]) -> u64 {
+    let data_dir = try { std.text.from_utf8_slice(data_dir_b)? } catch { std.Malformed { .. } => "data" }
+    let page = try { std.text.from_utf8_slice(page_b)? } catch { std.Malformed { .. } => "kaomoji" }
+    provide { std.sys.Host } {
+        let cat = try { load_catalog(data_dir)? } catch {
+            std.sys.IoError { .. } => return 0,
+            std.Malformed { .. } => return 0,
+            std.json.Bad { .. } => return 0,
+        }
+        let cfg = load_config()
+        let b = std.bytes.Bytes.with_capacity(512)
+        if page == "kaomoji" && !cfg.custom_kaomoji.is_empty() {
+            b.push_str("Custom\n")
+        }
+        let order = if page == "kaomoji" { cat.panels.kaomoji_category_order } else { cat.panels.symbols_category_order }
+        for cname in order {
+            b.push_str(cname)
+            b.push_str("\n")
+        }
+        copy_bytes_out(b.view_of(), mut out)
+    }
+}
+
+@export("emocon_blood_set_custom_tags")
+pub fn export_set_custom_tags(hex_b: [u8], tags_b: [u8]) -> i32 {
+    let hex = try { std.text.from_utf8_slice(hex_b)? } catch { std.Malformed { .. } => return 0 }
+    let raw = try { std.text.from_utf8_slice(tags_b)? } catch { std.Malformed { .. } => "" }
+    let base_hex = strip_tones(hex)
+    let tags: Vec<str> = []
+    for part in raw.split(",") {
+        let t = ascii_lower(part.trim())
+        if !t.is_empty() {
+            tags.push(move t)
+        }
+    }
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        if tags.is_empty() {
+            let _ = cfg.custom_tags.remove(base_hex)
+        } else {
+            cfg.custom_tags.insert(base_hex, move tags)
+        }
+        try { save_config(cfg)? } catch { std.sys.IoError { .. } => return 0 }
+    }
+    1
+}
+
+@export("emocon_blood_get_item_info")
+pub fn export_get_item_info(data_dir_b: [u8], kind_b: [u8], val_b: [u8], mut out: [u8]) -> u64 {
+    let data_dir = try { std.text.from_utf8_slice(data_dir_b)? } catch { std.Malformed { .. } => "data" }
+    let kind = try { std.text.from_utf8_slice(kind_b)? } catch { std.Malformed { .. } => return 0 }
+    let val = try { std.text.from_utf8_slice(val_b)? } catch { std.Malformed { .. } => return 0 }
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        let b = std.bytes.Bytes.with_capacity(512)
+        b.push_str("PIN\t")
+        b.push_str(if is_pinned(cfg, kind, val) { "1\n" } else { "0\n" })
+        let is_cust = false
+        if kind == "kaomoji" {
+            for sn in cfg.custom_kaomoji {
+                if sn.text == val {
+                    is_cust = true
+                    break
+                }
+            }
+        }
+        b.push_str("CUSTOM\t")
+        b.push_str(if is_cust { "1\n" } else { "0\n" })
+        if kind == "emoji" {
+            let cat = try { load_catalog(data_dir)? } catch {
+                std.sys.IoError { .. } => return copy_bytes_out(b.view_of(), mut out),
+                std.Malformed { .. } => return copy_bytes_out(b.view_of(), mut out),
+                std.json.Bad { .. } => return copy_bytes_out(b.view_of(), mut out),
+            }
+            let base_hex = strip_tones(val)
+            if !cat.tone_variants.contains(base_hex) {
+                let fe = base_hex.clone()
+                fe.push(" FE0F")
+                if cat.tone_variants.contains(fe) {
+                    base_hex = move fe
+                }
+            }
+            b.push_str("TAGS\t")
+            if cfg.custom_tags.lookup(base_hex) is .Some(utags) {
+                b.push_str(std.text.join(utags, ", "))
+            }
+            b.push_str("\n")
+            if cat.tone_variants.lookup(base_hex) is .Some(slots) {
+                for idx in slots {
+                    if idx < cat.all_emoji.len() {
+                        let e = cat.all_emoji[idx]
+                        b.push_str("V\t"); b.push_str(e.hexcode); b.push_str("\t"); b.push_str(e.chars); b.push_str("\n")
+                    }
+                }
+            }
+        }
+        copy_bytes_out(b.view_of(), mut out)
+    }
+}
+
 @export("emocon_blood_get_recents_view")
 pub fn export_get_recents_view(data_dir_b: [u8], mut out: [u8]) -> u64 {
     let data_dir = try { std.text.from_utf8_slice(data_dir_b)? } catch { std.Malformed { .. } => "data" }
