@@ -57,37 +57,52 @@ pub fn search_emojis(cat: Catalog, query: str, custom_tags: Map<str, Vec<str>>) 
             }
         }
 
-        // 2. Emoji name & CLDR tags (rank 3..6)
+        // 2. Emoji name & CLDR keyword annotations (rank 3..7)
         if best > 3 {
             let nl = ascii_lower(e.name)
             if nl == q {
                 best = 3
-            } else if nl.starts_with(q) {
-                best = 4
-            } else if nl.contains(q) {
-                best = 5
             } else {
-                let all_tok = true
-                for tok in tokens {
-                    if tok.is_empty() {
-                        continue
-                    }
-                    let tok_ok = nl.contains(tok)
-                    if !tok_ok {
-                        for tag in e.tags {
-                            if ascii_lower(tag).contains(tok) {
-                                tok_ok = true
-                                break
-                            }
-                        }
-                    }
-                    if !tok_ok {
-                        all_tok = false
+                let exact_tag = false
+                let prefix_tag = false
+                for tag in e.tags {
+                    let tl = ascii_lower(tag)
+                    if tl == q {
+                        exact_tag = true
                         break
+                    } else if tl.starts_with(q) {
+                        prefix_tag = true
                     }
                 }
-                if all_tok {
+                if exact_tag {
+                    best = 4
+                } else if nl.starts_with(q) {
+                    best = 5
+                } else if nl.contains(q) || prefix_tag {
                     best = 6
+                } else {
+                    let all_tok = true
+                    for tok in tokens {
+                        if tok.is_empty() {
+                            continue
+                        }
+                        let tok_ok = nl.contains(tok)
+                        if !tok_ok {
+                            for tag in e.tags {
+                                if ascii_lower(tag).contains(tok) {
+                                    tok_ok = true
+                                    break
+                                }
+                            }
+                        }
+                        if !tok_ok {
+                            all_tok = false
+                            break
+                        }
+                    }
+                    if all_tok {
+                        best = 7
+                    }
                 }
             }
         }

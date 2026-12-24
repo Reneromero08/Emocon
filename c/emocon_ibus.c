@@ -16,9 +16,49 @@
 static IBusBus *g_bus = NULL;
 static IBusFactory *g_factory = NULL;
 static IBusEngine *g_active_engine = NULL;
+static GDBusConnection *g_session_bus = NULL;
 static GQueue g_queue = G_QUEUE_INIT;
 static char g_prev_engine[128] = "xkb:us::eng";
+static bool g_prev_engine_loaded = false;
 static guint g_restore_id = 0;
+
+static GDBusConnection *get_session_bus(void) {
+    if (g_session_bus && !g_dbus_connection_is_closed(g_session_bus)) {
+        return g_session_bus;
+    }
+    if (g_session_bus) {
+        g_object_unref(g_session_bus);
+        g_session_bus = NULL;
+    }
+    GError *err = NULL;
+    g_session_bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
+    if (err) {
+        g_error_free(err);
+        g_session_bus = NULL;
+    }
+    return g_session_bus;
+}
+
+static bool bridge_insert_text_fast(const char *utf8_text) {
+    if (!getenv("WAYLAND_DISPLAY")) return false;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return false;
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "InsertTextV2",
+        g_variant_new("(s)", utf8_text), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NONE, 120, NULL, &err);
+    if (err) {
+        g_error_free(err);
+        return false;
+    }
+    gboolean ok = FALSE;
+    if (res) {
+        g_variant_get(res, "(b)", &ok);
+        g_variant_unref(res);
+    }
+    return ok ? true : false;
+}
 
 static void ensure_wayland_ibus_address(bool force) {
     if (!force && getenv("IBUS_ADDRESS")) return;
@@ -86,7 +126,7 @@ static void flush_queue(void) {
         g_source_remove(g_restore_id);
         g_restore_id = 0;
     }
-    g_restore_id = g_timeout_add(80, restore_prev_cb, NULL);
+    g_restore_id = g_timeout_add(400, restore_prev_cb, NULL);
 }
 
 static void on_engine_enable(IBusEngine *engine) {
@@ -181,11 +221,19 @@ bool emocon_ibus_init(void) {
     ibus_component_add_engine(comp, desc);
     ibus_bus_register_component(g_bus, comp);
     ibus_bus_request_name(g_bus, EMOCON_COMP_NAME, 0);
+    if (!g_prev_engine_loaded) {
+        read_prev_engine_silent();
+        g_prev_engine_loaded = true;
+    }
     return true;
 }
 
 bool emocon_ibus_commit(const char *utf8_text) {
     if (!utf8_text || !*utf8_text) return false;
+    /* Fast path on GNOME Wayland: Mutter Clutter.InputMethod.commit (< 3ms, zero engine switch) */
+    if (bridge_insert_text_fast(utf8_text)) {
+        return true;
+    }
     if (!emocon_ibus_init()) return false;
     if (g_restore_id) {
         g_source_remove(g_restore_id);
@@ -196,7 +244,10 @@ bool emocon_ibus_commit(const char *utf8_text) {
         flush_queue();
         return true;
     }
-    read_prev_engine_silent();
+    if (!g_prev_engine_loaded) {
+        read_prev_engine_silent();
+        g_prev_engine_loaded = true;
+    }
     g_queue_push_tail(&g_queue, g_strdup(utf8_text));
     ibus_bus_set_global_engine_async(g_bus, EMOCON_ENGINE_NAME, -1, NULL, NULL, NULL);
     return true;
@@ -211,16 +262,12 @@ void emocon_ibus_restore_sync(void) {
 
 bool emocon_bridge_focus_last(void) {
     if (!getenv("WAYLAND_DISPLAY")) return false;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return false;
     GError *err = NULL;
-    GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
-    if (!conn) {
-        if (err) g_error_free(err);
-        return false;
-    }
     GVariant *res = g_dbus_connection_call_sync(
         conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "FocusLastWindow",
-        NULL, G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 250, NULL, &err);
-    g_object_unref(conn);
+        NULL, G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 150, NULL, &err);
     if (err) {
         g_error_free(err);
         return false;
@@ -235,16 +282,12 @@ bool emocon_bridge_focus_last(void) {
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {
     if (!getenv("WAYLAND_DISPLAY")) return false;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return false;
     GError *err = NULL;
-    GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
-    if (!conn) {
-        if (err) g_error_free(err);
-        return false;
-    }
     GVariant *res = g_dbus_connection_call_sync(
         conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "GetPointerMonitor",
-        NULL, G_VARIANT_TYPE("(iiiiii)"), G_DBUS_CALL_FLAGS_NONE, 250, NULL, &err);
-    g_object_unref(conn);
+        NULL, G_VARIANT_TYPE("(iiiiii)"), G_DBUS_CALL_FLAGS_NONE, 150, NULL, &err);
     if (err) {
         g_error_free(err);
         return false;

@@ -31,9 +31,45 @@ def split_tags(text: str):
     words = re.findall(r"[a-z0-9']+", text.lower())
     return [w for w in words if len(w) > 1]
 
+def load_cldr_annotations():
+    """Load official Unicode CLDR English annotations from system IBus dict if present."""
+    dict_path = "/usr/share/ibus/dicts/emoji-en.dict"
+    ann = {}
+    if not os.path.exists(dict_path):
+        return ann
+    try:
+        import gi
+        gi.require_version("IBus", "1.0")
+        from gi.repository import IBus
+        for it in IBus.EmojiData.load(dict_path):
+            em = it.get_emoji()
+            if not em:
+                continue
+            words = []
+            desc = it.get_description() or ""
+            if desc:
+                words.extend(split_tags(desc))
+            for a in (it.get_annotations() or []):
+                a = a.strip().lower()
+                if a:
+                    words.append(a)
+                    words.extend(split_tags(a))
+            # Index both with and without FE0F so lookups always hit
+            ann[em] = words
+            stripped = em.replace("\ufe0f", "")
+            if stripped not in ann:
+                ann[stripped] = words
+    except Exception as e:
+        print(f"note: skipping IBus CLDR dict ({e})")
+    return ann
+
 def main():
     if not os.path.exists(SRC):
         raise SystemExit(f"missing dataset: {SRC}")
+
+    cldr_ann = load_cldr_annotations()
+    if cldr_ann:
+        print(f"loaded CLDR annotations for {len(cldr_ann)} emoji forms")
 
     group = ""
     subgroup = ""
@@ -59,14 +95,17 @@ def main():
                 continue
             if m.group("status") not in STATUS_KEEP:
                 continue
+            if group == "Component":
+                continue
 
             codepoints = m.group("codepoints").split()
             hexcode = " ".join(cp.upper() for cp in codepoints)
             chars = m.group("glyph")
             name = m.group("name").strip()
-            # Names sometimes look like "waving hand: light skin tone" — keep the
-            # full name as-is (it is the official CLDR short name), but split tags.
             tags = split_tags(name)
+            extra = cldr_ann.get(chars) or cldr_ann.get(chars.replace("\ufe0f", ""))
+            if extra:
+                tags += extra
             if group:
                 tags += split_tags(group)
             if subgroup:

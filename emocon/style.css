@@ -255,6 +255,7 @@ window.emocon-root.csd {
   background: transparent;
   border: 1px solid transparent;
   box-shadow: none;
+  font-family: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", sans-serif;
   font-size: 26px;
   font-weight: 400;
   transition: background-color 80ms ease, border-color 80ms ease;
