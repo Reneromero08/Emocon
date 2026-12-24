@@ -125,11 +125,6 @@ def _get_index(emojis: List[dict]) -> _EmojiSearchIndex:
     return idx
 
 
-def rank_emojis(query: str, emojis: List[dict], category: str = "") -> List[dict]:
-    """Return a ranked subset of emojis matching the query."""
-    return _get_index(emojis).rank(query, category=category)
-
-
 def search_emojis(query: str, emojis: List[dict], search_cases=None, custom_tags=None) -> List[dict]:
     """Search base emojis; user custom tags rank first, then measured cases / indexed ranking."""
     q = query.strip().lower()

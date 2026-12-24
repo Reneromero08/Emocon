@@ -6,7 +6,6 @@ from gi.repository import GLib, Gtk
 
 from emocon.icons import (
     TONE_COLORS,
-    TONE_NAMES,
     draw_swatch,
     make_tab_icon,
     make_tool_icon,

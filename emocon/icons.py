@@ -190,42 +190,6 @@ def draw_swatch(area, cr, w, h, data):
         cr.stroke()
 
 
-def draw_clipboard_icon(area, cr, w, h, dark):
-    fg = (0.85, 0.85, 0.85) if dark else (0.25, 0.25, 0.25)
-    cr.set_source_rgb(*fg)
-    cr.set_line_width(1.5)
-    cr.set_line_join(1)
-    rrect(cr, 3.0, 8.0, 32.0, 42.0, 4.0)
-    cr.stroke()
-    rrect(cr, 12.0, 3.0, 14.0, 9.0, 2.0)
-    cr.set_source_rgb(0.18, 0.18, 0.18) if dark else cr.set_source_rgb(0.92, 0.92, 0.92)
-    cr.fill_preserve()
-    cr.set_source_rgb(*fg)
-    cr.stroke()
-    cr.arc(14.0, 25.0, 1.7, 0, 2 * math.pi); cr.fill()
-    cr.arc(24.0, 25.0, 1.7, 0, 2 * math.pi); cr.fill()
-    cr.arc(19.0, 27.0, 6.5, 0.15 * math.pi, 0.85 * math.pi); cr.stroke()
-
-
-def draw_title_grid(area, cr, w, h):
-    c = area.get_color()
-    cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
-    for gy in (1.0, 7.0):
-        for gx in (1.0, 7.0):
-            rrect(cr, gx, gy, 4.0, 4.0, 0.8)
-            cr.fill()
-
-
-def draw_title_dot(area, cr, w, h):
-    c = area.get_color()
-    cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)
-    cr.set_line_width(1.0)
-    rrect(cr, 1.0, 1.0, 10.5, 10.5, 2.0)
-    cr.stroke()
-    cr.arc(9.6, 9.6, 1.4, 0, 2 * math.pi)
-    cr.stroke()
-
-
 def draw_title_close(area, cr, w, h):
     c = area.get_color()
     cr.set_source_rgba(c.red, c.green, c.blue, c.alpha)

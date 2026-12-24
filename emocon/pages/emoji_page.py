@@ -290,9 +290,20 @@ class EmojiPage:
             entry = self.catalog.by_hex.get(val)
             if entry is None:
                 return None
+            # Resolve true base entry so right-clicking a toned recent/pinned emoji
+            # still shows its 6-tone quick picker and custom tags.
+            base_entry = entry
+            toks = val.split()
+            stripped = [t for t in toks if t not in ("1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF")]
+            if len(stripped) != len(toks):
+                cand = self.catalog.by_hex.get(" ".join(stripped))
+                if cand is None:
+                    cand = self.catalog.by_hex.get(" ".join(stripped + ["FE0F"]))
+                if cand is not None:
+                    base_entry = cand
             btn = self._make_emoji_button(
                 entry,
-                base_entry=entry,
+                base_entry=base_entry,
                 selected=selected,
                 width=width,
                 height=MIXED_CELL_H,
@@ -490,7 +501,7 @@ class EmojiPage:
         self.recents_expanded = not self.recents_expanded
         emocon_config.update_config(recents_expanded=self.recents_expanded)
         if not self.query.strip() and self.active_category == self.default_category:
-            self.render()
+            self._refresh_recents_in_place()
 
     def set_recents_expanded(self, expanded):
         self.recents_expanded = bool(expanded)

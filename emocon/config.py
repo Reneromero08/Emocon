@@ -12,7 +12,6 @@ CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 HISTORY_PATH = os.path.join(CONFIG_DIR, "history.json")
 
 DEFAULT_CONFIG = {
-    "auto_paste": False,
     "tone_index": 0,
     "recents_expanded": True,
     "recent_limit": 24,
@@ -164,17 +163,3 @@ def clear_history():
             os.remove(HISTORY_PATH)
     except OSError:
         pass
-
-
-def get_recent_emojis(emoji_data, limit=20):
-    """Resolve history hexcodes against emoji data, most recent first."""
-    history = load_history()
-    by_hex = {e["hexcode"]: e for e in emoji_data}
-    result = []
-    for h in history:
-        hexcode = h.get("hexcode")
-        if hexcode in by_hex:
-            result.append(by_hex[hexcode])
-            if len(result) >= limit:
-                break
-    return result

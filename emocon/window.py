@@ -15,7 +15,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 from emocon import config as emocon_config
 from emocon import x11util
 from emocon.action_sheet import ActionSheet
-from emocon.data import EmojiCatalog, load_emoji_data
+from emocon.data import EmojiCatalog
 from emocon.delivery import DeliveryController
 from emocon.hot_reload import HotReloader
 from emocon.icons import draw_title_close, draw_title_gear
@@ -101,7 +101,6 @@ class PickerWindow(Adw.ApplicationWindow):
         self.page = "emoji"
         self.current_tab = 0
         self.query = ""
-        self._auto_paste = False
         self._debounce_id = None
         self._grid_focus_idx = 0
         self._xid = 0
@@ -871,8 +870,14 @@ class PickerWindow(Adw.ApplicationWindow):
         self._in_settings = False
         self.action_sheet.hide()
         if name != self.page:
+            if self._debounce_id:
+                GLib.source_remove(self._debounce_id)
+                self._debounce_id = None
             if self.search_entry.get_text():
                 self.search_entry.set_text("")
+                if self._debounce_id:
+                    GLib.source_remove(self._debounce_id)
+                    self._debounce_id = None
                 self.query = ""
                 self._pages[self.page].set_query("")
             self._release_search_focus()
@@ -1153,9 +1158,7 @@ class PickerWindow(Adw.ApplicationWindow):
         if self.action_sheet.is_open and self.action_sheet.tags_has_focus():
             return False
         if keyval in (Gdk.KEY_q, Gdk.KEY_Q) and state & Gdk.ModifierType.CONTROL_MASK:
-            app = self.get_application()
-            if app is not None:
-                app.quit()
+            self._close_panel()
             return True
         if self.search_entry.get_visible() and self._search_has_focus():
             if keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
