@@ -191,6 +191,44 @@ static void draw_title_close(GtkDrawingArea *area, cairo_t *cr, int w, int h, gp
     cairo_stroke(cr);
 }
 
+static void draw_chevron(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    int dir = GPOINTER_TO_INT(data); /* -1 = left, +1 = right */
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.4);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    if (dir < 0) {
+        cairo_move_to(cr, cx + 2.0, cy - 4.0);
+        cairo_line_to(cr, cx - 2.0, cy);
+        cairo_line_to(cr, cx + 2.0, cy + 4.0);
+    } else {
+        cairo_move_to(cr, cx - 2.0, cy - 4.0);
+        cairo_line_to(cr, cx + 2.0, cy);
+        cairo_line_to(cr, cx - 2.0, cy + 4.0);
+    }
+    cairo_stroke(cr);
+}
+
+static GtkWidget *make_vector_btn(const char *css_class, int btn_sz, int icon_sz, GtkDrawingAreaDrawFunc fn, gpointer fn_data) {
+    GtkWidget *b = gtk_button_new();
+    gtk_widget_add_css_class(b, css_class);
+    gtk_widget_set_size_request(b, btn_sz, btn_sz);
+    gtk_widget_set_halign(b, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
+    gtk_widget_set_can_focus(b, FALSE);
+    GtkWidget *area = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), icon_sz);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), icon_sz);
+    gtk_widget_set_halign(area, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), fn, fn_data, NULL);
+    gtk_button_set_child(GTK_BUTTON(b), area);
+    return b;
+}
+
 /* Uniform 16x16 monochrome Cairo vector icons for the 6 emoji categories */
 static void draw_cat_icon(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     int idx = GPOINTER_TO_INT(data);
@@ -611,9 +649,19 @@ static void cell_data_free(gpointer p, GClosure *c) {
     g_free(d);
 }
 
+static gboolean clear_cell_flash_cb(gpointer data) {
+    GtkWidget *w = GTK_WIDGET(data);
+    gtk_widget_remove_css_class(w, "emocon-cell-flash");
+    g_object_unref(w);
+    return G_SOURCE_REMOVE;
+}
+
 static void on_cell_clicked(GtkButton *btn, gpointer user_data) {
-    (void)btn;
     CellData *d = (CellData *)user_data;
+    if (btn) {
+        gtk_widget_add_css_class(GTK_WIDGET(btn), "emocon-cell-flash");
+        g_timeout_add(130, clear_cell_flash_cb, g_object_ref(btn));
+    }
     emocon_blood_record_recent(
         (const uint8_t *)d->kind, strlen(d->kind),
         (const uint8_t *)d->val_id, strlen(d->val_id));
@@ -894,9 +942,7 @@ static void open_action_sheet_for_item(AppCtx *ctx, const char *kind, const char
         gtk_box_append(GTK_BOX(hdr), del_btn);
     }
 
-    GtkWidget *xbtn = gtk_button_new_with_label("×");
-    gtk_widget_add_css_class(xbtn, "emocon-sheet-close");
-    gtk_widget_set_can_focus(xbtn, FALSE);
+    GtkWidget *xbtn = make_vector_btn("emocon-sheet-close", 24, 14, draw_title_close, NULL);
     g_signal_connect(xbtn, "clicked", G_CALLBACK(on_sheet_close_clicked), ctx);
     gtk_box_append(GTK_BOX(hdr), xbtn);
     gtk_box_append(GTK_BOX(ctx->sheet_card), hdr);
@@ -961,9 +1007,7 @@ static void open_action_sheet_add_snippet(AppCtx *ctx) {
     gtk_widget_set_hexpand(tlbl, TRUE);
     gtk_box_append(GTK_BOX(hdr), tlbl);
 
-    GtkWidget *xbtn = gtk_button_new_with_label("×");
-    gtk_widget_add_css_class(xbtn, "emocon-sheet-close");
-    gtk_widget_set_can_focus(xbtn, FALSE);
+    GtkWidget *xbtn = make_vector_btn("emocon-sheet-close", 24, 14, draw_title_close, NULL);
     g_signal_connect(xbtn, "clicked", G_CALLBACK(on_sheet_close_clicked), ctx);
     gtk_box_append(GTK_BOX(hdr), xbtn);
     gtk_box_append(GTK_BOX(ctx->sheet_card), hdr);
@@ -1312,18 +1356,19 @@ static void rebuild_chip_bar(AppCtx *ctx, const char *page) {
         gtk_widget_add_css_class(b, "emocon-chipbtn");
         if (idx == 0) gtk_widget_add_css_class(b, "active");
         gtk_widget_set_can_focus(b, FALSE);
-        GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
-        gtk_widget_set_halign(col, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(col, GTK_ALIGN_END);
+        GtkWidget *ov = gtk_overlay_new();
         GtkWidget *lbl = gtk_label_new(line);
-        gtk_box_append(GTK_BOX(col), lbl);
+        gtk_widget_set_halign(lbl, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+        gtk_overlay_set_child(GTK_OVERLAY(ov), lbl);
         GtkWidget *ind = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         gtk_widget_add_css_class(ind, "emocon-chipindicator");
         gtk_widget_set_size_request(ind, 18, 2);
         gtk_widget_set_halign(ind, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(ind, GTK_ALIGN_END);
         if (idx > 0) gtk_widget_add_css_class(ind, "inactive");
-        gtk_box_append(GTK_BOX(col), ind);
-        gtk_button_set_child(GTK_BUTTON(b), col);
+        gtk_overlay_add_overlay(GTK_OVERLAY(ov), ind);
+        gtk_button_set_child(GTK_BUTTON(b), ov);
         g_object_set_data_full(G_OBJECT(b), "chip_name", g_strdup(line), g_free);
         g_object_set_data(G_OBJECT(b), "chip_ind", ind);
         g_signal_connect(b, "clicked", G_CALLBACK(on_chip_clicked), ctx);
@@ -1956,8 +2001,8 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     gtk_widget_add_css_class(sc, "emocon-scroll");
 
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-    gtk_widget_set_margin_start(root, 16);
-    gtk_widget_set_margin_end(root, 16);
+    gtk_widget_set_margin_start(root, 14);
+    gtk_widget_set_margin_end(root, 14);
     gtk_widget_set_margin_top(root, 6);
     gtk_widget_set_margin_bottom(root, 24);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sc), root);
@@ -2094,13 +2139,13 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     GtkWidget *brow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_set_homogeneous(GTK_BOX(brow), TRUE);
     GtkWidget *exp_btn = gtk_button_new_with_label("Export backup");
-    gtk_widget_add_css_class(exp_btn, "emocon-action-pill");
+    gtk_widget_add_css_class(exp_btn, "emocon-settings-btn");
     gtk_widget_set_can_focus(exp_btn, FALSE);
     g_signal_connect(exp_btn, "clicked", G_CALLBACK(on_export_clicked), ctx);
     gtk_box_append(GTK_BOX(brow), exp_btn);
 
     GtkWidget *imp_btn = gtk_button_new_with_label("Import backup");
-    gtk_widget_add_css_class(imp_btn, "emocon-action-pill");
+    gtk_widget_add_css_class(imp_btn, "emocon-settings-btn");
     gtk_widget_set_can_focus(imp_btn, FALSE);
     g_signal_connect(imp_btn, "clicked", G_CALLBACK(on_import_clicked), ctx);
     gtk_box_append(GTK_BOX(brow), imp_btn);
@@ -2109,13 +2154,14 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     GtkWidget *arow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_set_homogeneous(GTK_BOX(arow), TRUE);
     GtkWidget *clr = gtk_button_new_with_label("Clear recents");
-    gtk_widget_add_css_class(clr, "emocon-danger-pill");
+    gtk_widget_add_css_class(clr, "emocon-settings-btn");
+    gtk_widget_add_css_class(clr, "danger");
     gtk_widget_set_can_focus(clr, FALSE);
     g_signal_connect(clr, "clicked", G_CALLBACK(on_clear_recents), ctx);
     gtk_box_append(GTK_BOX(arow), clr);
 
     GtkWidget *rst = gtk_button_new_with_label("Reset window");
-    gtk_widget_add_css_class(rst, "emocon-action-pill");
+    gtk_widget_add_css_class(rst, "emocon-settings-btn");
     gtk_widget_set_can_focus(rst, FALSE);
     g_signal_connect(rst, "clicked", G_CALLBACK(on_reset_window), ctx);
     gtk_box_append(GTK_BOX(arow), rst);
@@ -2221,19 +2267,20 @@ static void on_activate(AdwApplication *app, gpointer data) {
         gtk_widget_add_css_class(b, "emocon-toptab");
         if (i == 0) gtk_widget_add_css_class(b, "active");
         gtk_widget_set_can_focus(b, FALSE);
-        GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-        gtk_widget_set_halign(col, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(col, GTK_ALIGN_END);
+        GtkWidget *ov = gtk_overlay_new();
         GtkWidget *lbl = gtk_label_new(plabels[i]);
         gtk_widget_add_css_class(lbl, "emocon-toptab-label");
-        gtk_box_append(GTK_BOX(col), lbl);
+        gtk_widget_set_halign(lbl, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+        gtk_overlay_set_child(GTK_OVERLAY(ov), lbl);
         GtkWidget *ind = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         gtk_widget_add_css_class(ind, "emocon-tabindicator");
         gtk_widget_set_size_request(ind, 24, 2);
         gtk_widget_set_halign(ind, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(ind, GTK_ALIGN_END);
         if (i != 0) gtk_widget_add_css_class(ind, "inactive");
-        gtk_box_append(GTK_BOX(col), ind);
-        gtk_button_set_child(GTK_BUTTON(b), col);
+        gtk_overlay_add_overlay(GTK_OVERLAY(ov), ind);
+        gtk_button_set_child(GTK_BUTTON(b), ov);
         g_object_set_data(G_OBJECT(b), "page", (gpointer)pnames[i]);
         g_signal_connect(b, "clicked", G_CALLBACK(on_tab_clicked), ctx);
         ctx->tab_btns[i] = b;
@@ -2254,23 +2301,22 @@ static void on_activate(AdwApplication *app, gpointer data) {
         if (i == 0) gtk_widget_add_css_class(b, "active");
         gtk_widget_set_can_focus(b, FALSE);
         gtk_widget_set_tooltip_text(b, EMOJI_CATS[i]);
-        GtkWidget *col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
-        gtk_widget_set_halign(col, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(col, GTK_ALIGN_END);
+        GtkWidget *ov = gtk_overlay_new();
         GtkWidget *icon = gtk_drawing_area_new();
         gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(icon), 16);
         gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(icon), 16);
         gtk_widget_set_halign(icon, GTK_ALIGN_CENTER);
         gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
         gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(icon), draw_cat_icon, GINT_TO_POINTER(i), NULL);
-        gtk_box_append(GTK_BOX(col), icon);
+        gtk_overlay_set_child(GTK_OVERLAY(ov), icon);
         GtkWidget *ind = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         gtk_widget_add_css_class(ind, "emocon-tabindicator");
         gtk_widget_set_size_request(ind, 18, 2);
         gtk_widget_set_halign(ind, GTK_ALIGN_CENTER);
+        gtk_widget_set_valign(ind, GTK_ALIGN_END);
         if (i != 0) gtk_widget_add_css_class(ind, "inactive");
-        gtk_box_append(GTK_BOX(col), ind);
-        gtk_button_set_child(GTK_BUTTON(b), col);
+        gtk_overlay_add_overlay(GTK_OVERLAY(ov), ind);
+        gtk_button_set_child(GTK_BUTTON(b), ov);
         g_object_set_data(G_OBJECT(b), "cat", (gpointer)EMOJI_CATS[i]);
         g_signal_connect(b, "clicked", G_CALLBACK(on_cat_clicked), ctx);
         ctx->cat_btns[i] = b;
@@ -2284,10 +2330,7 @@ static void on_activate(AdwApplication *app, gpointer data) {
     gtk_widget_add_css_class(ctx->chip_bar, "emocon-toolstrip");
     gtk_widget_set_margin_start(ctx->chip_bar, 10);
     gtk_widget_set_margin_end(ctx->chip_bar, 10);
-    GtkWidget *c_left = gtk_button_new_with_label("‹");
-    gtk_widget_add_css_class(c_left, "emocon-scrollbtn");
-    gtk_widget_set_valign(c_left, GTK_ALIGN_CENTER);
-    gtk_widget_set_can_focus(c_left, FALSE);
+    GtkWidget *c_left = make_vector_btn("emocon-scrollbtn", 24, 12, draw_chevron, GINT_TO_POINTER(-1));
     g_signal_connect(c_left, "clicked", G_CALLBACK(on_chip_scroll_left), ctx);
     gtk_box_append(GTK_BOX(ctx->chip_bar), c_left);
 
@@ -2299,10 +2342,7 @@ static void on_activate(AdwApplication *app, gpointer data) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ctx->chip_scroll), ctx->chip_box);
     gtk_box_append(GTK_BOX(ctx->chip_bar), ctx->chip_scroll);
 
-    GtkWidget *c_right = gtk_button_new_with_label("›");
-    gtk_widget_add_css_class(c_right, "emocon-scrollbtn");
-    gtk_widget_set_valign(c_right, GTK_ALIGN_CENTER);
-    gtk_widget_set_can_focus(c_right, FALSE);
+    GtkWidget *c_right = make_vector_btn("emocon-scrollbtn", 24, 12, draw_chevron, GINT_TO_POINTER(1));
     g_signal_connect(c_right, "clicked", G_CALLBACK(on_chip_scroll_right), ctx);
     gtk_box_append(GTK_BOX(ctx->chip_bar), c_right);
     gtk_widget_set_visible(ctx->chip_bar, FALSE);

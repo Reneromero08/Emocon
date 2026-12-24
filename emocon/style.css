@@ -64,7 +64,7 @@ window.emocon-root.csd {
 .emocon-toptab {
   min-width: 0;
   min-height: 36px;
-  padding: 6px 8px 0 8px;
+  padding: 0 8px;
   margin: 0;
   border-radius: 6px 6px 0 0;
   background: none;
@@ -101,8 +101,8 @@ window.emocon-root.csd {
 
 .emocon-tab {
   min-width: 34px;
-  min-height: 34px;
-  padding: 6px 0 0 0;
+  min-height: 36px;
+  padding: 0;
   margin: 0;
   border-radius: 6px 6px 0 0;
   background: none;
@@ -137,8 +137,8 @@ window.emocon-root.csd {
 }
 
 .emocon-chipbtn {
-  min-height: 34px;
-  padding: 6px 10px 0 10px;
+  min-height: 36px;
+  padding: 0 10px;
   margin: 0;
   border-radius: 6px 6px 0 0;
   background: none;
@@ -461,7 +461,7 @@ scrolledwindow.emocon-scroll > scrollbar.overlay-indicator > range > trough > sl
 }
 
 .emocon-danger-pill {
-  min-height: 28px;
+  min-height: 24px;
   padding: 0 10px;
   border-radius: 999px;
   background-color: rgba(255, 85, 85, 0.12);
@@ -475,6 +475,38 @@ scrolledwindow.emocon-scroll > scrollbar.overlay-indicator > range > trough > sl
 
 .emocon-danger-pill:hover {
   background-color: rgba(255, 85, 85, 0.22);
+  color: #ffb0b0;
+}
+
+/* Unified Settings action buttons (all 32px tall, 8px radius) */
+.emocon-settings-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background-color: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: none;
+  color: #d4d4d4;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 80ms ease, border-color 80ms ease, color 80ms ease;
+}
+
+.emocon-settings-btn:hover {
+  background-color: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.emocon-settings-btn.danger {
+  background-color: rgba(255, 85, 85, 0.12);
+  border-color: rgba(255, 85, 85, 0.30);
+  color: #ff8080;
+}
+
+.emocon-settings-btn.danger:hover {
+  background-color: rgba(255, 85, 85, 0.22);
+  border-color: rgba(255, 85, 85, 0.45);
   color: #ffb0b0;
 }
 
@@ -552,9 +584,9 @@ scrolledwindow.emocon-scroll > scrollbar.overlay-indicator > range > trough > sl
 }
 
 .emocon-seg-pill {
-  min-height: 28px;
+  min-height: 32px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: 8px;
   background-color: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: none;
@@ -790,6 +822,29 @@ window.emocon-root.light .emocon-danger-pill {
 }
 
 window.emocon-root.light .emocon-danger-pill:hover {
+  background-color: rgba(210, 45, 45, 0.16);
+  color: #a31515;
+}
+
+window.emocon-root.light .emocon-settings-btn {
+  background-color: #efefef;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  color: #262626;
+}
+
+window.emocon-root.light .emocon-settings-btn:hover {
+  background-color: #e4e4e4;
+  border-color: rgba(0, 0, 0, 0.14);
+  color: #111111;
+}
+
+window.emocon-root.light .emocon-settings-btn.danger {
+  background-color: rgba(210, 45, 45, 0.09);
+  border-color: rgba(210, 45, 45, 0.28);
+  color: #c62828;
+}
+
+window.emocon-root.light .emocon-settings-btn.danger:hover {
   background-color: rgba(210, 45, 45, 0.16);
   color: #a31515;
 }
