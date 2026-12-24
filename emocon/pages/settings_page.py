@@ -36,6 +36,8 @@ class SettingsPage:
         on_tone_changed,
         on_clear_recents,
         on_reset_position,
+        on_export_config=None,
+        on_import_config=None,
     ):
         self._on_back = on_back
         self._on_theme_changed = on_theme_changed
@@ -47,6 +49,8 @@ class SettingsPage:
         self._on_tone_changed = on_tone_changed
         self._on_clear_recents = on_clear_recents
         self._on_reset_position = on_reset_position
+        self._on_export_config = on_export_config
+        self._on_import_config = on_import_config
 
         self._theme_buttons = {}
         self._limit_buttons = {}
@@ -183,8 +187,24 @@ class SettingsPage:
         tone_card.append(self.tone_bar)
         root.append(tone_card)
 
-        # 4. Data & Reset actions
+        # 4. Data & Backup actions
         root.append(self._make_group_label("Data"))
+        backup_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._export_btn = Gtk.Button(label="Export backup")
+        self._export_btn.add_css_class("emocon-action-pill")
+        self._export_btn.set_hexpand(True)
+        self._export_btn.set_can_focus(False)
+        self._export_btn.connect("clicked", lambda *_: self._handle_export(self._export_btn))
+        backup_row.append(self._export_btn)
+
+        self._import_btn = Gtk.Button(label="Import backup")
+        self._import_btn.add_css_class("emocon-action-pill")
+        self._import_btn.set_hexpand(True)
+        self._import_btn.set_can_focus(False)
+        self._import_btn.connect("clicked", lambda *_: self._handle_import(self._import_btn))
+        backup_row.append(self._import_btn)
+        root.append(backup_row)
+
         act_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._clear_btn = Gtk.Button(label="Clear recents")
         self._clear_btn.add_css_class("emocon-danger-pill")
@@ -262,6 +282,8 @@ class SettingsPage:
             refresh_tone_swatches(self.tone_bar, int(cfg.get("tone_index", 0) or 0))
             self._clear_btn.set_label("Clear recents")
             self._reset_pos_btn.set_label("Reset window")
+            self._export_btn.set_label("Export backup")
+            self._import_btn.set_label("Import backup")
         finally:
             self._syncing = False
 
@@ -314,3 +336,25 @@ class SettingsPage:
         self._on_reset_position()
         btn.set_label("Reset ✓")
         GLib.timeout_add(1500, lambda: (btn.set_label("Reset window"), False)[1])
+
+    def _handle_export(self, btn):
+        if self._on_export_config is None:
+            return
+
+        def done(ok):
+            btn.set_label("Exported ✓" if ok else "Export failed")
+            GLib.timeout_add(1800, lambda: (btn.set_label("Export backup"), False)[1])
+
+        self._on_export_config(done)
+
+    def _handle_import(self, btn):
+        if self._on_import_config is None:
+            return
+
+        def done(ok):
+            if ok:
+                self.sync_from_config()
+            btn.set_label("Imported ✓" if ok else "Import failed")
+            GLib.timeout_add(1800, lambda: (btn.set_label("Import backup"), False)[1])
+
+        self._on_import_config(done)

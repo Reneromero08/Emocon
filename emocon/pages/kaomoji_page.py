@@ -5,7 +5,14 @@ from emocon.pages.text_page import TextGridPage
 class KaomojiPage(TextGridPage):
     """Kaomoji picker page with scrollable category chip inner bar."""
 
-    def __init__(self, panels, on_activate_text, on_hover=None, on_context_text=None):
+    def __init__(
+        self,
+        panels,
+        on_activate_text,
+        on_hover=None,
+        on_context_text=None,
+        on_add_custom=None,
+    ):
         super().__init__(
             kind="kaomoji",
             panels=panels,
@@ -24,4 +31,5 @@ class KaomojiPage(TextGridPage):
             on_activate_text=on_activate_text,
             on_hover=on_hover,
             on_context_text=on_context_text,
+            on_add_custom=on_add_custom,
         )

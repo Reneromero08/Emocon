@@ -9,7 +9,7 @@ from gi.repository import GLib, Gtk, Pango
 from emocon import config as emocon_config
 from emocon.action_sheet import describe_symbol
 from emocon.icons import CATEGORY_TOOL_ICONS
-from emocon.search import search_emojis
+from emocon.search import search_emojis, search_kaomoji, search_symbols
 from emocon.widgets import (
     attach_hover,
     attach_right_click,
@@ -136,6 +136,7 @@ class EmojiPage:
         self.query = ""
         self.filtered = []
         self._buttons = []
+        self._extra_search_buttons = []
         self._pinned_buttons = []
         self._recent_buttons = []
         self._cat_cache = {}
@@ -655,22 +656,67 @@ class EmojiPage:
         )
         self.filtered = results
         self._buttons = []
+        self._extra_search_buttons = []
         self._pinned_buttons = []
         self._recent_buttons = []
-        if not results:
-            self.tone_bar = make_tone_bar(self.tone_index, self.set_tone, show=False)
-            return
-        header, _ = make_section_row("Emoji")
-        self.content_box.append(header)
-        tone_show = any(self.catalog.is_tone_capable(e) for e in results)
+
+        tone_show = bool(results and any(self.catalog.is_tone_capable(e) for e in results))
         self.tone_bar = make_tone_bar(self.tone_index, self.set_tone, show=tone_show)
-        if tone_show:
-            self.content_box.append(self.tone_bar)
-        self._build_emoji_grid(results, self.content_box, apply_tone=True, selected=False)
+
+        has_any_section = False
+        if results:
+            header, _ = make_section_row("Emoji")
+            self.content_box.append(header)
+            if tone_show:
+                self.content_box.append(self.tone_bar)
+            self._build_emoji_grid(results, self.content_box, apply_tone=True, selected=False)
+            has_any_section = True
+
+        # Cross-tab unified search: surface matching Kaomoji (incl. custom snippets) & Symbols
+        cfg = emocon_config.load_config()
+        kao_hits = search_kaomoji(
+            self.query,
+            self.catalog.panels,
+            custom_kaomoji=cfg.get("custom_kaomoji", []),
+        )[:12]
+        if kao_hits:
+            if has_any_section:
+                div = Gtk.Box()
+                div.add_css_class("emocon-section-divider")
+                div.set_margin_start(16)
+                div.set_margin_end(16)
+                div.set_margin_top(10)
+                self.content_box.append(div)
+            k_hdr, _ = make_section_row("Kaomoji")
+            self.content_box.append(k_hdr)
+            k_items = [{"kind": "kaomoji", "value": k} for k in kao_hits]
+            k_btns = self._build_mixed_items_container(
+                k_items, self.content_box, selected_first=False
+            )
+            self._extra_search_buttons.extend(k_btns)
+            has_any_section = True
+
+        sym_hits = search_symbols(self.query, self.catalog.panels)[:18]
+        if sym_hits:
+            if has_any_section:
+                div = Gtk.Box()
+                div.add_css_class("emocon-section-divider")
+                div.set_margin_start(16)
+                div.set_margin_end(16)
+                div.set_margin_top(10)
+                self.content_box.append(div)
+            s_hdr, _ = make_section_row("Symbols")
+            self.content_box.append(s_hdr)
+            s_items = [{"kind": "symbol", "value": s} for s in sym_hits]
+            s_btns = self._build_mixed_items_container(
+                s_items, self.content_box, selected_first=False
+            )
+            self._extra_search_buttons.extend(s_btns)
 
     def render(self):
         clear_box(self.content_box)
         self._buttons = []
+        self._extra_search_buttons = []
         self._pinned_buttons = []
         self._recent_buttons = []
         self._category_buttons = []
@@ -750,8 +796,52 @@ class EmojiPage:
         if self._on_tone_changed is not None:
             self._on_tone_changed(index)
 
+    def reload_from_config(self):
+        """Reload user preferences, pins, recents, and custom tags after backup import."""
+        cfg = emocon_config.load_config()
+        self.tone_index = max(0, min(5, int(cfg.get("tone_index", 0) or 0)))
+        self.recents_expanded = bool(cfg.get("recents_expanded", True))
+        self.recent_limit = int(cfg.get("recent_limit", 24) or 24)
+        self.custom_tags = dict(cfg.get("custom_tags", {}) or {})
+        self.pinned_items = []
+        for it in cfg.get("pinned_items", []):
+            if not isinstance(it, dict):
+                continue
+            kind, val = it.get("kind"), it.get("value")
+            if not isinstance(val, str) or not val:
+                continue
+            if kind == "emoji" and val in self.catalog.by_hex:
+                self.pinned_items.append({"kind": "emoji", "value": val})
+            elif kind in ("kaomoji", "symbol"):
+                self.pinned_items.append({"kind": kind, "value": val})
+        valid_items = []
+        for it in cfg.get("recent_items", []):
+            if not isinstance(it, dict):
+                continue
+            kind, val = it.get("kind"), it.get("value")
+            if not isinstance(val, str) or not val:
+                continue
+            if kind == "emoji" and val in self.catalog.by_hex:
+                valid_items.append({"kind": "emoji", "value": val})
+            elif kind in ("kaomoji", "symbol"):
+                valid_items.append({"kind": kind, "value": val})
+        if valid_items:
+            self._has_user_recents = True
+            self.recent_items = valid_items[: emocon_config.MAX_RECENTS]
+        else:
+            self._has_user_recents = False
+            self.recent_items = [
+                {"kind": "emoji", "value": h}
+                for h in self.catalog.emoji_recent_default[:DEFAULT_STARTER_COUNT]
+            ]
+        self._cat_cache.clear()
+        self.render()
+
     def get_buttons(self):
         return list(self._buttons)
+
+    def get_nav_buttons(self):
+        return list(self._buttons) + list(self._extra_search_buttons)
 
     def get_pinned_buttons(self):
         return list(self._pinned_buttons)

@@ -40,6 +40,7 @@ class TextGridPage:
         on_activate_text,
         on_hover=None,
         on_context_text=None,
+        on_add_custom=None,
     ):
         self.kind = kind
         self.panels = panels
@@ -57,11 +58,13 @@ class TextGridPage:
         self._on_activate_text = on_activate_text
         self._on_hover = on_hover
         self._on_context_text = on_context_text
+        self._on_add_custom = on_add_custom
 
         cfg = emocon_config.load_config()
         default_recent = list(panels.get(recent_default_key, []))
         saved = list(cfg.get(config_key, []) or [])
         self.recent = saved if saved else default_recent
+        self.custom_items = list(cfg.get("custom_kaomoji", [])) if kind == "kaomoji" else []
 
         self.active_chip = "Recent"
         self.query = ""
@@ -154,7 +157,7 @@ class TextGridPage:
 
         if self.query.strip():
             results = (
-                search_kaomoji(self.query, self.panels)
+                search_kaomoji(self.query, self.panels, custom_kaomoji=self.custom_items)
                 if self.kind == "kaomoji"
                 else search_symbols(self.query, self.panels)
             )
@@ -177,7 +180,12 @@ class TextGridPage:
             sec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             if sec_index > 0:
                 sec.set_margin_top(self.section_gap)
-            header, _ = make_section_row(name)
+            add_lbl = "+ Add" if (name == "Recent" and self._on_add_custom is not None) else None
+            header, _ = make_section_row(
+                name,
+                action_label=add_lbl,
+                action_callback=self._on_add_custom if add_lbl else None,
+            )
             sec.append(header)
             grid, buttons = self._make_grid(items, selected_first=(name == "Recent"))
             if name == "Recent":
@@ -189,6 +197,21 @@ class TextGridPage:
             self._offsets[name] = y
             rows = max(1, (len(items) + self.cols - 1) // self.cols)
             y += 27 + rows * (self.cell_h + self.row_space)
+
+            if name == "Recent" and self.kind == "kaomoji" and self.custom_items:
+                c_sec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+                c_sec.set_margin_top(self.section_gap)
+                c_hdr, _ = make_section_row("Custom")
+                c_sec.append(c_hdr)
+                c_texts = [it["text"] for it in self.custom_items]
+                c_grid, c_btns = self._make_grid(c_texts, selected_first=False)
+                self._buttons.extend(c_btns)
+                c_sec.append(c_grid)
+                self.content_box.append(c_sec)
+                self._sections["Custom"] = c_sec
+                self._offsets["Custom"] = y
+                c_rows = max(1, (len(c_texts) + self.cols - 1) // self.cols)
+                y += 27 + c_rows * (self.cell_h + self.row_space)
         self._built = True
 
     def _handle_click(self, text):
@@ -261,6 +284,37 @@ class TextGridPage:
         emocon_config.update_config(**{self.config_key: []})
         if self._built:
             self._rebuild_recent_only()
+
+    def is_custom_item(self, text):
+        return any(it["text"] == text for it in self.custom_items)
+
+    def add_custom_item(self, text, tags=None):
+        txt = str(text or "").strip()
+        if not txt:
+            return
+        clean_tags = [str(t).strip().lower() for t in (tags or []) if str(t).strip()]
+        self.custom_items = [{"text": txt, "tags": clean_tags}] + [
+            it for it in self.custom_items if it["text"] != txt
+        ]
+        emocon_config.update_config(custom_kaomoji=self.custom_items)
+        if self._built:
+            self.render()
+
+    def remove_custom_item(self, text):
+        self.custom_items = [it for it in self.custom_items if it["text"] != text]
+        emocon_config.update_config(custom_kaomoji=self.custom_items)
+        if self._built:
+            self.render()
+
+    def reload_from_config(self):
+        cfg = emocon_config.load_config()
+        saved = list(cfg.get(self.config_key, []) or [])
+        default_recent = list(self.panels.get(f"{self.kind}_recent_default", []))
+        self.recent = saved if saved else default_recent
+        if self.kind == "kaomoji":
+            self.custom_items = list(cfg.get("custom_kaomoji", []))
+        if self._built:
+            self.render()
 
     def get_buttons(self):
         return list(self._buttons)

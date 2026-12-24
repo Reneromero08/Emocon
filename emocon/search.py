@@ -295,14 +295,47 @@ def _get_kaomoji_index(panels: dict) -> List[Tuple[str, str, Tuple[str, ...]]]:
     return records
 
 
-def search_kaomoji(query: str, panels: dict) -> List[str]:
-    """Search kaomoji by category, mood keywords, or literal substring."""
+def search_kaomoji(query: str, panels: dict, custom_kaomoji=None) -> List[str]:
+    """Search kaomoji by custom snippets/tags, category, mood keywords, or literal substring."""
     q = query.strip().lower()
     if not q:
         return []
     tokens = [t for t in q.split() if t]
+
+    custom_hits = []
+    seen = set()
+    if isinstance(custom_kaomoji, list):
+        scored_custom = []
+        for idx, entry in enumerate(custom_kaomoji):
+            if isinstance(entry, str):
+                txt, tags = entry, []
+            elif isinstance(entry, dict):
+                txt = str(entry.get("text", "")).strip()
+                tags = [str(t).strip().lower() for t in entry.get("tags", []) if str(t).strip()]
+            else:
+                continue
+            if not txt:
+                continue
+            txt_l = txt.lower()
+            if q in txt_l or q in tags:
+                r = 0
+            elif any(t.startswith(q) for t in tags):
+                r = 1
+            elif tokens and all(any(tok in t for t in tags) or tok in txt_l for tok in tokens):
+                r = 2
+            else:
+                continue
+            scored_custom.append((r, idx, txt))
+        scored_custom.sort(key=lambda t: (t[0], t[1]))
+        for _, _, txt in scored_custom:
+            if txt not in seen:
+                seen.add(txt)
+                custom_hits.append(txt)
+
     scored = []
     for idx, (item, joined, words) in enumerate(_get_kaomoji_index(panels)):
+        if item in seen:
+            continue
         item_l = item.lower()
         if q in item_l:
             rank = 0
@@ -316,4 +349,4 @@ def search_kaomoji(query: str, panels: dict) -> List[str]:
             continue
         scored.append((rank, idx, item))
     scored.sort(key=lambda t: (t[0], t[1]))
-    return [t[2] for t in scored]
+    return custom_hits + [t[2] for t in scored]

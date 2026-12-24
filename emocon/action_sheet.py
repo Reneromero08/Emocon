@@ -33,6 +33,9 @@ class ActionSheet:
         on_save_custom_tags,
         on_request_focus,
         on_dismissed,
+        is_custom_snippet=None,
+        on_add_snippet=None,
+        on_delete_snippet=None,
     ):
         self.catalog = catalog
         self._is_pinned = is_pinned
@@ -42,6 +45,9 @@ class ActionSheet:
         self._on_save_custom_tags = on_save_custom_tags
         self._on_request_focus = on_request_focus
         self._on_dismissed = on_dismissed
+        self._is_custom_snippet = is_custom_snippet
+        self._on_add_snippet = on_add_snippet
+        self._on_delete_snippet = on_delete_snippet
 
         self._current = None
 
@@ -70,6 +76,13 @@ class ActionSheet:
         self._pin_btn.set_can_focus(False)
         self._pin_btn.connect("clicked", lambda *_: self._handle_pin())
         hdr.append(self._pin_btn)
+
+        self._del_btn = Gtk.Button(label="Delete")
+        self._del_btn.add_css_class("emocon-danger-pill")
+        self._del_btn.set_can_focus(False)
+        self._del_btn.set_visible(False)
+        self._del_btn.connect("clicked", lambda *_: self._handle_delete_snippet())
+        hdr.append(self._del_btn)
 
         close_btn = Gtk.Button(label="×")
         close_btn.add_css_class("emocon-sheet-close")
@@ -116,28 +129,73 @@ class ActionSheet:
         self._tags_row.append(save_btn)
         card.append(self._tags_row)
 
+        # Add custom kaomoji / snippet form (shown via show_add_snippet)
+        self._snippet_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._snippet_box.set_visible(False)
+
+        self.snippet_entry = Gtk.Entry()
+        self.snippet_entry.add_css_class("emocon-search")
+        self.snippet_entry.add_css_class("emocon-tags-entry")
+        self.snippet_entry.set_placeholder_text("Kaomoji or text snippet (e.g. (╯°□°)╯︵ ┻━┻)")
+        self.snippet_entry.set_hexpand(True)
+        self.snippet_entry.set_width_chars(1)
+        self.snippet_entry.set_size_request(-1, 28)
+        self.snippet_entry.connect("activate", lambda *_: self._handle_save_snippet())
+        s_click = Gtk.GestureClick()
+        s_click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        s_click.connect("pressed", lambda g, *_: self._request_entry_focus(g, self.snippet_entry))
+        self.snippet_entry.add_controller(s_click)
+        self._snippet_box.append(self.snippet_entry)
+
+        s_tag_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.snippet_tags_entry = Gtk.Entry()
+        self.snippet_tags_entry.add_css_class("emocon-search")
+        self.snippet_tags_entry.add_css_class("emocon-tags-entry")
+        self.snippet_tags_entry.set_placeholder_text("Optional tags (e.g. flip, sig)")
+        self.snippet_tags_entry.set_hexpand(True)
+        self.snippet_tags_entry.set_width_chars(1)
+        self.snippet_tags_entry.set_size_request(-1, 28)
+        self.snippet_tags_entry.connect("activate", lambda *_: self._handle_save_snippet())
+        st_click = Gtk.GestureClick()
+        st_click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        st_click.connect("pressed", lambda g, *_: self._request_entry_focus(g, self.snippet_tags_entry))
+        self.snippet_tags_entry.add_controller(st_click)
+        s_tag_row.append(self.snippet_tags_entry)
+
+        add_save_btn = Gtk.Button(label="Add")
+        add_save_btn.add_css_class("emocon-action-pill")
+        add_save_btn.set_can_focus(False)
+        add_save_btn.connect("clicked", lambda *_: self._handle_save_snippet())
+        s_tag_row.append(add_save_btn)
+        self._snippet_box.append(s_tag_row)
+        card.append(self._snippet_box)
+
     @property
     def is_open(self):
         return bool(self.revealer.get_reveal_child())
 
     def tags_has_focus(self):
-        if self.tags_entry.has_focus():
-            return True
-        try:
-            d = self.tags_entry.get_delegate()
-            if d is not None and d.has_focus():
+        for entry in (self.tags_entry, self.snippet_entry, self.snippet_tags_entry):
+            if entry.has_focus():
                 return True
-        except Exception:
-            pass
+            try:
+                d = entry.get_delegate()
+                if d is not None and d.has_focus():
+                    return True
+            except Exception:
+                pass
         return False
 
-    def _on_tags_clicked(self, gesture, _n_press, _x, _y):
+    def _request_entry_focus(self, gesture, entry):
         ts = 0
         try:
             ts = int(gesture.get_current_event_time() or 0)
         except Exception:
             ts = 0
-        self._on_request_focus(ts, self.tags_entry)
+        self._on_request_focus(ts, entry)
+
+    def _on_tags_clicked(self, gesture, _n_press, _x, _y):
+        self._request_entry_focus(gesture, self.tags_entry)
 
     def show_emoji(self, base_entry, shown_entry=None):
         entry = shown_entry if shown_entry is not None else base_entry
@@ -150,6 +208,9 @@ class ActionSheet:
             "base_entry": base_entry,
         }
         self._title_lbl.set_text(f"{entry['chars']}  {base_entry.get('name', '')}")
+        self._pin_btn.set_visible(True)
+        self._del_btn.set_visible(False)
+        self._snippet_box.set_visible(False)
         self._sync_pin_button()
 
         # Quick one-off skin-tone buttons
@@ -184,10 +245,31 @@ class ActionSheet:
             self._title_lbl.set_text(f"{text}  {describe_symbol(text)}")
         else:
             self._title_lbl.set_text(f"{text}  kaomoji")
+        self._pin_btn.set_visible(True)
+        is_custom = bool(
+            item_kind == "kaomoji"
+            and self._is_custom_snippet is not None
+            and self._is_custom_snippet(text)
+        )
+        self._del_btn.set_visible(is_custom)
+        self._snippet_box.set_visible(False)
         self._sync_pin_button()
         self._tones_row.set_visible(False)
         self._tags_row.set_visible(False)
         self.revealer.set_reveal_child(True)
+
+    def show_add_snippet(self):
+        self._current = {"kind": "add_snippet"}
+        self._title_lbl.set_text("Add custom kaomoji / snippet")
+        self._pin_btn.set_visible(False)
+        self._del_btn.set_visible(False)
+        self._tones_row.set_visible(False)
+        self._tags_row.set_visible(False)
+        self.snippet_entry.set_text("")
+        self.snippet_tags_entry.set_text("")
+        self._snippet_box.set_visible(True)
+        self.revealer.set_reveal_child(True)
+        self._on_request_focus(0, self.snippet_entry)
 
     def hide(self):
         was_open = self.is_open
@@ -222,4 +304,23 @@ class ActionSheet:
         raw = self.tags_entry.get_text()
         tags = [t.strip().lower() for t in raw.replace(";", ",").split(",") if t.strip()]
         self._on_save_custom_tags(self._current["base_hex"], tags)
+        self.hide()
+
+    def _handle_save_snippet(self):
+        if not self._current or self._current["kind"] != "add_snippet":
+            return
+        txt = self.snippet_entry.get_text().strip()
+        if not txt:
+            return
+        raw_tags = self.snippet_tags_entry.get_text()
+        tags = [t.strip().lower() for t in raw_tags.replace(";", ",").split(",") if t.strip()]
+        if self._on_add_snippet is not None:
+            self._on_add_snippet(txt, tags)
+        self.hide()
+
+    def _handle_delete_snippet(self):
+        if not self._current or self._current["kind"] != "kaomoji":
+            return
+        if self._on_delete_snippet is not None:
+            self._on_delete_snippet(self._current["value"])
         self.hide()

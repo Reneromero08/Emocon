@@ -25,6 +25,7 @@ DEFAULT_CONFIG = {
     "window_h": None,
     "pinned_items": [],
     "custom_tags": {},
+    "custom_kaomoji": [],
     "recent_items": [],
     "emoji_recent": [],
     "kaomoji_recent": [],
@@ -63,6 +64,27 @@ def load_config():
         for key in ("pinned_items", "recent_items", "emoji_recent", "kaomoji_recent", "symbols_recent"):
             if not isinstance(base.get(key), list):
                 base[key] = []
+        raw_custom = base.get("custom_kaomoji")
+        clean_custom = []
+        if isinstance(raw_custom, list):
+            seen_txt = set()
+            for item in raw_custom:
+                if isinstance(item, str) and item.strip():
+                    txt, tags = item.strip(), []
+                elif isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip():
+                    txt = item["text"].strip()
+                    raw_tags = item.get("tags", [])
+                    tags = (
+                        [str(t).strip().lower() for t in raw_tags if str(t).strip()]
+                        if isinstance(raw_tags, list)
+                        else []
+                    )
+                else:
+                    continue
+                if txt not in seen_txt:
+                    seen_txt.add(txt)
+                    clean_custom.append({"text": txt, "tags": tags})
+        base["custom_kaomoji"] = clean_custom
         if not isinstance(base.get("custom_tags"), dict):
             base["custom_tags"] = {}
         else:
@@ -163,3 +185,28 @@ def clear_history():
             os.remove(HISTORY_PATH)
     except OSError:
         pass
+
+
+def export_config_to_file(path):
+    """Write current sanitized user config to a JSON backup file."""
+    cfg = load_config()
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, sort_keys=True, ensure_ascii=False)
+        f.write("\n")
+    return cfg
+
+
+def import_config_from_file(path):
+    """Load, validate, and apply a JSON backup file into user config."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("Backup file must contain a JSON object")
+    save_config(data)
+    # Reload through load_config() to sanitize every field, then re-save clean
+    clean = load_config()
+    save_config(clean)
+    return clean

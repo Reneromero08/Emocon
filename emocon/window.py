@@ -561,6 +561,7 @@ class PickerWindow(Adw.ApplicationWindow):
             on_activate_text=self._activate_text_item,
             on_hover=self._set_hover_text,
             on_context_text=self._open_text_actions,
+            on_add_custom=self._open_add_snippet,
         )
         self.symbols_page = SymbolsPage(
             panels=self.panels,
@@ -585,6 +586,8 @@ class PickerWindow(Adw.ApplicationWindow):
             on_tone_changed=self.set_tone,
             on_clear_recents=self.clear_all_recents,
             on_reset_position=self.reset_saved_position,
+            on_export_config=self._export_config_dialog,
+            on_import_config=self._import_config_dialog,
         )
 
         self.content_stack = Gtk.Stack()
@@ -596,7 +599,7 @@ class PickerWindow(Adw.ApplicationWindow):
         self.content_stack.add_named(self.settings_page.widget, "settings")
         root.append(self.content_stack)
 
-        # Docked right-click action sheet (Pin, one-off skin tones, custom tags)
+        # Docked right-click action sheet (Pin, one-off skin tones, custom tags & snippets)
         self.action_sheet = ActionSheet(
             catalog=self.catalog,
             is_pinned=self.emoji_page.is_pinned,
@@ -608,6 +611,9 @@ class PickerWindow(Adw.ApplicationWindow):
                 timestamp=ts, target_entry=entry
             ),
             on_dismissed=self._release_search_focus,
+            is_custom_snippet=self.kaomoji_page.is_custom_item,
+            on_add_snippet=self._on_add_custom_snippet,
+            on_delete_snippet=self._on_delete_custom_snippet,
         )
         root.append(self.action_sheet.revealer)
 
@@ -760,6 +766,80 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def _open_text_actions(self, kind, text):
         self.action_sheet.show_text_item(kind, text)
+
+    def _open_add_snippet(self):
+        self.action_sheet.show_add_snippet()
+
+    def _on_add_custom_snippet(self, text, tags):
+        self.kaomoji_page.add_custom_item(text, tags)
+        if self.page == "emoji" and self.query.strip():
+            self.emoji_page.render()
+
+    def _on_delete_custom_snippet(self, text):
+        self.kaomoji_page.remove_custom_item(text)
+        if self.page == "emoji" and self.query.strip():
+            self.emoji_page.render()
+
+    def _export_config_dialog(self, done_cb):
+        try:
+            from gi.repository import Gio
+
+            dlg = Gtk.FileDialog(title="Export Emocon Backup")
+            dlg.set_initial_name("emocon-backup.json")
+            dlg.set_initial_folder(Gio.File.new_for_path(os.path.expanduser("~")))
+
+            def on_saved(d, res):
+                try:
+                    gfile = d.save_finish(res)
+                    path = gfile.get_path() if gfile else None
+                    if path:
+                        emocon_config.export_config_to_file(path)
+                        done_cb(True)
+                except Exception:
+                    pass
+
+            dlg.save(self, None, on_saved)
+        except Exception:
+            try:
+                fallback = os.path.join(os.path.expanduser("~"), "emocon-backup.json")
+                emocon_config.export_config_to_file(fallback)
+                done_cb(True)
+            except Exception:
+                done_cb(False)
+
+    def _import_config_dialog(self, done_cb):
+        try:
+            from gi.repository import Gio
+
+            dlg = Gtk.FileDialog(title="Import Emocon Backup")
+            dlg.set_initial_folder(Gio.File.new_for_path(os.path.expanduser("~")))
+
+            def on_opened(d, res):
+                try:
+                    gfile = d.open_finish(res)
+                    path = gfile.get_path() if gfile else None
+                    if path:
+                        self.import_config_from_path(path)
+                        done_cb(True)
+                except Exception:
+                    pass
+
+            dlg.open(self, None, on_opened)
+        except Exception:
+            done_cb(False)
+
+    def import_config_from_path(self, path):
+        cfg = emocon_config.import_config_from_file(path)
+        self._apply_theme(cfg.get("theme", "dark"))
+        self._placement_mode = cfg.get("placement_mode", "cursor")
+        self._close_on_pick = bool(cfg.get("close_on_pick", False))
+        self._always_on_top = bool(cfg.get("always_on_top", True))
+        if self._xid:
+            x11util.set_window_states(self._xid, above=self._always_on_top, sticky=True)
+        self.emoji_page.reload_from_config()
+        self.kaomoji_page.reload_from_config()
+        self.symbols_page.reload_from_config()
+        return cfg
 
     def toggle_settings(self, show=None):
         want = (not self._in_settings) if show is None else bool(show)
@@ -1069,6 +1149,8 @@ class PickerWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------ keyboard
 
     def _current_grid_buttons(self):
+        if self.page == "emoji":
+            return self.emoji_page.get_nav_buttons()
         return self._pages[self.page].get_buttons()
 
     def _grid_columns(self):
