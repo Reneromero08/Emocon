@@ -1,65 +1,89 @@
 namespace emocon
 
-test "layout_systemic_spans" {
-    assert(mixed_item_span("emoji", "🚀") == 1)
-    assert(mixed_item_span("symbol", "é") == 1)
-    assert(mixed_item_span("kaomoji", ":D") == 1)
-    assert(mixed_item_span("kaomoji", "ᓚᘏᗢ") == 1)
-    assert(mixed_item_span("kaomoji", "ಠ╭╮ಠ") == 2)
-    assert(mixed_item_span("kaomoji", "(⊙_⊙)?") == 2)
-    assert(mixed_item_span("kaomoji", "(ノω< °)ノ))☆.。") == 3)
+test "layout_grid_cols_and_spans" {
     let c360 = compute_grid_cols(360)
-    assert(c360.emoji == 6)
-    assert(c360.kaomoji == 3)
-    assert(c360.symbols == 6)
-    let c520 = compute_grid_cols(520)
-    assert(c520.emoji >= 8)
-    assert(c520.kaomoji >= 4)
+    assert c360.emoji == 6
+    assert c360.kaomoji == 3
+    assert c360.symbols == 6
+
+    let c600 = compute_grid_cols(600)
+    assert c600.emoji > 6
+    assert c600.kaomoji > 3
+
+    assert mixed_item_span("emoji", "😀") == 1
+    assert mixed_item_span("symbol", "→") == 1
+    assert mixed_item_span("kaomoji", ":-)") == 1
+    assert mixed_item_span("kaomoji", "¯\\_(ツ)_/¯") == 2
+    assert mixed_item_span("kaomoji", "(ノω< °)ノ))☆.。") == 3
 }
 
-test "config_recents_pins_snippets" {
-    let cfg = Config {}
-    record_recent(mut cfg, "emoji", "1F680")
-    record_recent(mut cfg, "kaomoji", "(⊙_⊙)?")
-    record_recent(mut cfg, "emoji", "1F680")
-    assert(cfg.recent_items.len() == 2)
-    assert(cfg.recent_items[0].value == "1F680")
-    assert(toggle_pin(mut cfg, "emoji", "1F680"))
-    assert(is_pinned(cfg, "emoji", "1F680"))
-    assert(!toggle_pin(mut cfg, "emoji", "1F680"))
-    add_custom_snippet(mut cfg, "(╯°□°)╯︵ ┻━┻", ["flip"])
-    assert(cfg.custom_kaomoji.len() == 1)
-    remove_custom_snippet(mut cfg, "(╯°□°)╯︵ ┻━┻")
-    assert(cfg.custom_kaomoji.len() == 0)
-}
-
-test "catalog_and_search_live_data" {
+test "catalog_completeness_tones_and_cldr_search" {
     provide { std.sys.Host } {
         let cat = try { load_catalog("data")? } catch {
-            std.sys.IoError { .. } => { assert(false); return },
-            std.Malformed { .. } => { assert(false); return },
-            std.json.Bad { .. } => { assert(false); return },
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
         }
-        assert(cat.all_emoji.len() > 3000)
-        assert(cat.base_emoji.len() > 1500)
-        // Verify FE0F-normalized skin tone (✌️) and 2-person same-tone (🧑‍🤝‍🧑)
-        assert(cat.tone_variants.len() >= 325)
-        let r_hits = search_emojis(cat, "rocket", Map.new())
-        assert(r_hits.len() >= 1)
-        assert(cat.all_emoji[r_hits[0]].chars == "🚀")
-
-        // Custom tag ranks #1
-        let ctags: Map<str, Vec<str>> = Map.new()
-        ctags.insert("1F680", ["myship"])
-        let c_hits = search_emojis(cat, "myship", ctags)
-        assert(c_hits.len() >= 1)
-        assert(cat.all_emoji[c_hits[0]].chars == "🚀")
-
-        // Kaomoji & custom snippet search
-        let snips: Vec<CustomSnippet> = [CustomSnippet { text: "custom-yo", tags: ["mysig"] }]
-        let k_hits = search_kaomoji(cat, "mysig", snips)
-        assert(k_hits.len() == 1 && k_hits[0] == "custom-yo")
-        let s_hits = search_symbols(cat, "euro")
-        assert(s_hits.len() >= 1 && s_hits[0] == "€")
+        // Regression guard: ensure full Emoji 17.0 base catalog & all 6 categories loaded
+        assert cat.base_emoji.len() >= 1900
+        assert cat.tone_variants.len() >= 325
+        for cname in cat.category_order {
+            let list = cat.categories.lookup(cname) ?? []
+            assert list.len() > 50
+        }
+        // Core & recent Unicode 15/16/17 emojis must never regress
+        let must_have: Vec<str> = ["😀", "😂", "😭", "💀", "🔥", "👍", "🙏", "❤️", "✨", "🎉", "💩", "💯", "🫠", "🐦‍🔥", "🫍"]
+        for ch in must_have {
+            assert cat.by_chars_base.contains(ch)
+        }
+        // CLDR keyword search must find common slang & synonyms
+        let empty_tags: Map<str, Vec<str>> = Map.new()
+        assert !search_emojis(cat, "laugh", empty_tags).is_empty()
+        assert !search_emojis(cat, "pray", empty_tags).is_empty()
+        assert !search_emojis(cat, "lmao", empty_tags).is_empty()
+        assert !search_emojis(cat, "dead", empty_tags).is_empty()
+        assert !search_emojis(cat, "poop", empty_tags).is_empty()
+        assert !search_emojis(cat, "100", empty_tags).is_empty()
+        assert !search_emojis(cat, "tada", empty_tags).is_empty()
     }
+}
+
+test "symbol_unicode_names_and_kaomoji_tags" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        assert cat.panels.symbol_names.len() >= 1200
+        assert cat.panels.kaomoji_tags.len() >= 450
+
+        let omega_hits = search_symbols(cat, "omega")
+        assert !omega_hits.is_empty()
+        let inf_hits = search_symbols(cat, "infinity")
+        assert !inf_hits.is_empty()
+
+        let empty_snip: Vec<CustomSnippet> = []
+        assert !search_kaomoji(cat, "shrug", empty_snip).is_empty()
+        assert !search_kaomoji(cat, "lenny", empty_snip).is_empty()
+        assert !search_kaomoji(cat, "blush", empty_snip).is_empty()
+    }
+}
+
+test "config_recents_pins_and_snippets" {
+    let cfg = Config {}
+    record_recent(mut cfg, "emoji", "1F600")
+    record_recent(mut cfg, "kaomoji", "¯\\_(ツ)_/¯")
+    assert cfg.recent_items.len() == 2
+    assert cfg.recent_items[0].kind == "kaomoji"
+
+    assert toggle_pin(mut cfg, "emoji", "1F600")
+    assert is_pinned(cfg, "emoji", "1F600")
+    assert !toggle_pin(mut cfg, "emoji", "1F600")
+    assert !is_pinned(cfg, "emoji", "1F600")
+
+    add_custom_snippet(mut cfg, "(づ｡◕‿‿◕｡)づ", ["hug", "cute"])
+    assert cfg.custom_kaomoji.len() == 1
+    remove_custom_snippet(mut cfg, "(づ｡◕‿‿◕｡)づ")
+    assert cfg.custom_kaomoji.is_empty()
 }

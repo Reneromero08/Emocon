@@ -4,7 +4,7 @@ build build-blood:
 	PATH="$(HOME)/.blood/bin:$(PATH)" blood build -o emocon-blood
 
 test test-blood:
-	PATH="$(HOME)/.blood/bin:$(PATH)" blood check && PATH="$(HOME)/.blood/bin:$(PATH)" blood test
+	PATH="$(HOME)/.blood/bin:$(PATH)" blood check && PATH="$(HOME)/.blood/bin:$(PATH)" blood test && python3 tools/verify_fonts.py
 
 run: build
 	./emocon-blood

@@ -99,6 +99,16 @@ pub fn build_item_info_payload(cat: Catalog, cfg: Config, kind: str, val: str) -
     b
 }
 
+fn item_hover_label(cat: Catalog, kind: str, val: str, fallback: str) -> str {
+    if kind == "symbol" {
+        return cat.panels.symbol_names.lookup(val) ?? fallback.clone()
+    }
+    if kind == "kaomoji" {
+        return cat.panels.kaomoji_tags.lookup(val) ?? fallback.clone()
+    }
+    fallback.clone()
+}
+
 fn push_recents_sections(cat: Catalog, cfg: Config, mut b: std.bytes.Bytes) {
     if !cfg.pinned_items.is_empty() {
         b.push_str("S\tPinned\tpinned\n")
@@ -109,7 +119,8 @@ fn push_recents_sections(cat: Catalog, cfg: Config, mut b: std.bytes.Bytes) {
                     push_item_line(mut b, "emoji", e.hexcode, e.chars, e.name, 1, is_tone_capable(cat, e.hexcode))
                 }
             } else {
-                push_item_line(mut b, it.kind, it.value, it.value, it.kind, mixed_item_span(it.kind, it.value), false)
+                let h = item_hover_label(cat, it.kind, it.value, it.kind)
+                push_item_line(mut b, it.kind, it.value, it.value, h, mixed_item_span(it.kind, it.value), false)
             }
         }
     }
@@ -138,7 +149,8 @@ fn push_recents_sections(cat: Catalog, cfg: Config, mut b: std.bytes.Bytes) {
                     push_item_line(mut b, "emoji", e.hexcode, e.chars, e.name, 1, is_tone_capable(cat, e.hexcode))
                 }
             } else {
-                push_item_line(mut b, it.kind, it.value, it.value, it.kind, mixed_item_span(it.kind, it.value), false)
+                let h = item_hover_label(cat, it.kind, it.value, it.kind)
+                push_item_line(mut b, it.kind, it.value, it.value, h, mixed_item_span(it.kind, it.value), false)
             }
         }
     }
@@ -180,7 +192,8 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
                 let kmax = std.num.min(k_hits.len(), 12)
                 for i in 0..kmax {
                     let k = k_hits[i]
-                    push_item_line(mut b, "kaomoji", k, k, "kaomoji", mixed_item_span("kaomoji", k), false)
+                    let kh = item_hover_label(cat, "kaomoji", k, "kaomoji")
+                    push_item_line(mut b, "kaomoji", k, k, kh, mixed_item_span("kaomoji", k), false)
                 }
             }
             let s_hits = search_symbols(cat, q)
@@ -218,14 +231,16 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
             if !hits.is_empty() {
                 b.push_str("S\tKaomoji\tkaomoji\n")
                 for k in hits {
-                    push_item_line(mut b, "kaomoji", k, k, "kaomoji", 2, false)
+                    let kh = item_hover_label(cat, "kaomoji", k, "kaomoji")
+                    push_item_line(mut b, "kaomoji", k, k, kh, 2, false)
                 }
             }
         } else {
             if !cfg.custom_kaomoji.is_empty() {
                 b.push_str("S\tCustom\tkaomoji\n")
                 for sn in cfg.custom_kaomoji {
-                    push_item_line(mut b, "kaomoji", sn.text, sn.text, "custom snippet", 2, false)
+                    let kh = if sn.tags.is_empty() { "custom snippet" } else { std.text.join(sn.tags, " ") }
+                    push_item_line(mut b, "kaomoji", sn.text, sn.text, kh, 2, false)
                 }
             }
             for cname in cat.panels.kaomoji_category_order {
@@ -233,12 +248,14 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
                     b.push_str("S\tRecent\tkaomoji\n")
                     let rlist = if cfg.kaomoji_recent.is_empty() { cat.panels.kaomoji_recent_default } else { cfg.kaomoji_recent }
                     for k in rlist {
-                        push_item_line(mut b, "kaomoji", k, k, "kaomoji", 2, false)
+                        let kh = item_hover_label(cat, "kaomoji", k, "kaomoji")
+                        push_item_line(mut b, "kaomoji", k, k, kh, 2, false)
                     }
                 } else if cat.panels.kaomoji.lookup(cname) is .Some(items) {
                     b.push_str("S\t"); b.push_str(cname); b.push_str("\tkaomoji\n")
                     for k in items {
-                        push_item_line(mut b, "kaomoji", k, k, cname, 2, false)
+                        let kh = item_hover_label(cat, "kaomoji", k, cname)
+                        push_item_line(mut b, "kaomoji", k, k, kh, 2, false)
                     }
                 }
             }
