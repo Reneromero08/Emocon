@@ -37,6 +37,7 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("recent_limit="); b.push_u64(cfg.recent_limit); b.push_str("\n")
     b.push_str("close_on_pick="); b.push_str(if cfg.close_on_pick { "1\n" } else { "0\n" })
     b.push_str("always_on_top="); b.push_str(if cfg.always_on_top { "1\n" } else { "0\n" })
+    b.push_str("keep_in_background="); b.push_str(if cfg.keep_in_background { "1\n" } else { "0\n" })
     b.push_str("tone_index="); b.push_u64(cfg.tone_index); b.push_str("\n")
     if cfg.window_w is .Some(w) { b.push_str("window_w="); b.push_u64(w); b.push_str("\n") }
     if cfg.window_h is .Some(h) { b.push_str("window_h="); b.push_u64(h); b.push_str("\n") }
@@ -304,6 +305,8 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         cfg.close_on_pick = (val == "1" || val == "true")
     } else if key == "always_on_top" {
         cfg.always_on_top = (val == "1" || val == "true")
+    } else if key == "keep_in_background" {
+        cfg.keep_in_background = (val == "1" || val == "true")
     } else if key == "recent_limit" {
         cfg.recent_limit = try { std.num.parse_u64(val)? } catch {
             std.Malformed { .. } => 24,

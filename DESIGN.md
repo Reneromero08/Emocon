@@ -48,7 +48,7 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
   - `emocon_placement.c`: Multi-monitor GDK/X11/Mutter placement, `next_pos.json` handoff, and geometry persistence.
   - `emocon_draw.c`: All Cairo vector icons (title gear/close, chevrons, 6 emoji categories, tone swatches, resize grip) and the interactive hover-expanding overlay scrollbar (3px pill at rest → 6.5px on hover/drag inside a 12px hit strip, replacing GTK4's native scrollbar to avoid `pixman_region32_init_rect` warnings).
   - `emocon_sheet.c`: Docked slide-up right-click Action Sheet (Pin/Unpin, 6 one-off skin tones, custom search tags, custom snippet add/delete).
-  - `emocon_settings.c`: Unified 32px-button Settings view (Appearance, Window placement, Behavior toggles & recent limit, Default skin tone, Export/Import backup, Clear recents, Reset window).
+  - `emocon_settings.c`: Unified 32px-button Settings view (Appearance, Window placement, Behavior toggles & recent limit, Default skin tone, Shortcut & Launcher with `Super+.` / `Super+;` toggle + `Keep running in background`, Export/Import backup, Clear recents, Reset window).
   - `emocon_ibus.c` & `emocon_x11.c`: Delivery and X11 No-Input hints.
 
 ## Focus, Positioning & Delivery Pipeline
@@ -64,7 +64,6 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 
 - **GIF tab:** Live GIF search (Tenor/Klipy) with direct insert.
 - **Clipboard History tab:** Background clipboard capture with pin, delete, and Clear all.
-- **Desktop launcher & global hotkey toggle:** Single-instance `Super+.` / `Super+;` toggle.
 
 ## Identity & Clean-Room Rules
 

@@ -11,7 +11,8 @@ A fast, lightweight **emoji, kaomoji, and symbol picker for Linux** that types d
 - **Unified Emoji, Kaomoji & Symbols** — Mixed **Pinned** and **Recently used** grid right on the front page, 484 kaomojis across 7 categories (plus `+ Add` for your own custom kaomojis/snippets), and 1,276 symbols.
 - **Clean, resizable Dark & Light UI** — Pure-black Dark Mode, pure-white Light Mode, or automatic System theme; drag the corner grip to resize with live grid reflow (double-click to reset), hover the right edge to expand and drag the overlay scrollbar.
 - **Multi-monitor smart placement** — Choose **Near cursor**, **Last position**, or **Always center** (remembers whichever monitor you closed it on).
-- **Native speed** — Built in **Blood** and **C11 (GTK4/libadwaita)** with the entire catalog cached in RAM (~300ms cold start, < 0.2ms search, 536 KB binary).
+- **Instant background toggle (`Super+.` / `Super+;`)** — Optional **Keep running in background** mode stays resident in RAM at 0% idle CPU and toggles open/closed via `SIGUSR1` in **< 15ms** (with `Ctrl+Q` to fully quit).
+- **Native speed** — Built in **Blood** and **C11 (GTK4/libadwaita)** with the entire catalog cached in RAM (~295ms cold start, < 15ms background toggle, < 0.2ms search, 544 KB binary).
 
 ## Quick Start
 
@@ -34,8 +35,9 @@ make install-bridge                       # Install companion GNOME Shell Waylan
 | `Drag scrollbar` | Hover right edge to expand scrollbar; click to jump or drag 1:1 |
 | `Drag corner grip` | Resize window with responsive column reflow |
 | `Double-click grip` | Reset window size to `360×400` |
-| `Esc` (3-step) | Action Sheet / Settings → **1st:** clear search → **2nd:** exit search → **3rd:** close Emocon |
-| `Ctrl+Q` | Save window geometry and quit cleanly |
+| `Esc` (3-step) | Action Sheet / Settings → **1st:** clear search → **2nd:** exit search → **3rd:** hide / close Emocon |
+| `Super+.` / `Super+;` | Toggle Emocon open or hidden via `emocon-toggle` (`SIGUSR1` instant show/hide when background mode is on) |
+| `Ctrl+Q` | Save window geometry and fully quit Emocon (even in background mode) |
 
 ## Requirements
 
@@ -50,7 +52,7 @@ User state is stored in `~/.config/emocon/`:
 
 | File | Contents |
 |---|---|
-| `config.json` | `theme`, `placement_mode`, `tone_index`, `recents_expanded`, `recent_limit`, `close_on_pick`, `always_on_top`, `window_x/y/w/h`, `pinned_items`, `custom_tags`, `custom_kaomoji`, `recent_items`, `emoji_recent`, `kaomoji_recent`, `symbols_recent` |
+| `config.json` | `theme`, `placement_mode`, `tone_index`, `recents_expanded`, `recent_limit`, `close_on_pick`, `always_on_top`, `keep_in_background`, `window_x/y/w/h`, `pinned_items`, `custom_tags`, `custom_kaomoji`, `recent_items`, `emoji_recent`, `kaomoji_recent`, `symbols_recent` |
 | `next_pos.json` | Ephemeral `{x, y}` handoff for authoritative Mutter cross-monitor placement |
 
 ## Architecture
@@ -85,6 +87,7 @@ data/
 tools/
   build_emoji.py               Builds data/emoji.json from emoji-test.txt + system CLDR emoji-en.dict
   enrich_panels.py             Populates Unicode names for symbols and search tags for kaomojis
+  verify_fonts.py              Regression check verifying 0 tofu glyphs across all 3,944 emojis
 ```
 
 ## Development & Verification

@@ -199,26 +199,36 @@ static gboolean reinforce_initial_pos_cb(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+void emocon_prepare_show_pos(AppCtx *ctx) {
+    ctx->pos_applied = false;
+    ctx->pos_settled = false;
+    ctx->has_init_target = false;
+    int tx = 0, ty = 0;
+    if (compute_initial_pos(ctx, &tx, &ty)) {
+        ctx->init_tx = tx; ctx->init_ty = ty;
+        ctx->has_init_target = true;
+        write_next_pos_hint(tx, ty);
+        if (ctx->xid) {
+            emocon_x11_set_position_hint(ctx->xid, tx, ty, ctx->panel_w, ctx->panel_h, 320, 340);
+        }
+    }
+}
+
 void emocon_on_window_realize(GtkWidget *w, gpointer data) {
     (void)w;
     AppCtx *ctx = (AppCtx *)data;
     unsigned long xid = emocon_get_window_xid(ctx);
     if (xid) {
         ctx->xid = xid;
-        int tx = 0, ty = 0;
-        if (compute_initial_pos(ctx, &tx, &ty)) {
-            ctx->init_tx = tx; ctx->init_ty = ty;
-            ctx->has_init_target = true;
-            write_next_pos_hint(tx, ty);
-            emocon_x11_set_position_hint(xid, tx, ty, ctx->panel_w, ctx->panel_h, 320, 340);
-        }
+        emocon_prepare_show_pos(ctx);
     }
 }
 
 gboolean emocon_on_window_close_request(GtkWindow *w, gpointer data) {
     (void)w;
-    emocon_quit((AppCtx *)data);
-    return FALSE;
+    AppCtx *ctx = (AppCtx *)data;
+    emocon_hide_or_quit(ctx);
+    return ctx->running ? TRUE : FALSE;
 }
 
 void emocon_on_window_map(GtkWidget *w, gpointer data) {

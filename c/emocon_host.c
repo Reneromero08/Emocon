@@ -3,7 +3,9 @@
  * cached RAM state; this file owns only GTK widgets, X11/IBus delivery, and window lifecycle. */
 #include "emocon_internal.h"
 
+#include <glib-unix.h>
 #include <math.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,6 +72,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->recents_expanded = true;
     ctx->close_on_pick = false;
     ctx->always_on_top = true;
+    ctx->keep_in_background = true;
     ctx->recent_limit = 24;
     ctx->tone_index = 0;
     ctx->panel_w = 360;
@@ -90,6 +93,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "recents_expanded") == 0) ctx->recents_expanded = (strcmp(v, "1") == 0);
         else if (strcmp(k, "close_on_pick") == 0) ctx->close_on_pick = (strcmp(v, "1") == 0);
         else if (strcmp(k, "always_on_top") == 0) ctx->always_on_top = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "keep_in_background") == 0) ctx->keep_in_background = (strcmp(v, "1") == 0);
         else if (strcmp(k, "recent_limit") == 0) ctx->recent_limit = atoi(v);
         else if (strcmp(k, "tone_index") == 0) ctx->tone_index = atoi(v);
         else if (strcmp(k, "window_w") == 0) ctx->panel_w = atoi(v);
@@ -186,7 +190,7 @@ static gboolean commit_after_unmap_cb(gpointer data) {
     g_free(job);
     if (ctx->close_on_pick) {
         ctx->restoring_focus = false;
-        emocon_quit(ctx);
+        emocon_hide_or_quit(ctx);
         return G_SOURCE_REMOVE;
     }
     g_timeout_add(85, remap_after_search_cb, ctx);
@@ -200,7 +204,7 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars) {
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
         if (emocon_bridge_focus_last()) {
             emocon_ibus_commit(chars);
-            if (ctx->close_on_pick) emocon_quit(ctx);
+            if (ctx->close_on_pick) emocon_hide_or_quit(ctx);
             return;
         }
         if (ctx->xid && !ctx->restoring_focus) {
@@ -216,7 +220,7 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars) {
         }
     }
     emocon_ibus_commit(chars);
-    if (ctx->close_on_pick) emocon_quit(ctx);
+    if (ctx->close_on_pick) emocon_hide_or_quit(ctx);
 }
 
 /* ---- Grid cells & section builder ---- */
@@ -748,9 +752,43 @@ void emocon_quit(AppCtx *ctx) {
     g_main_context_wakeup(NULL);
 }
 
+void emocon_hide_or_quit(AppCtx *ctx) {
+    if (!ctx->running) return;
+    if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
+        emocon_save_window_geometry(ctx);
+        emocon_dismiss_action_sheet(ctx);
+        gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+        ctx->search_active = false;
+        if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
+        gtk_widget_set_visible(ctx->win, FALSE);
+        ctx->pos_applied = false;
+        ctx->pos_settled = false;
+        ctx->has_init_target = false;
+        emocon_ibus_restore_sync();
+        return;
+    }
+    emocon_quit(ctx);
+}
+
+static gboolean on_sigusr1_toggle(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || !ctx->running || !ctx->win) return G_SOURCE_CONTINUE;
+    if (gtk_widget_get_visible(ctx->win)) {
+        emocon_hide_or_quit(ctx);
+    } else {
+        emocon_prepare_show_pos(ctx);
+        gtk_widget_set_visible(ctx->win, TRUE);
+        gtk_window_present(GTK_WINDOW(ctx->win));
+        if (ctx->xid && ctx->has_init_target) {
+            emocon_x11_move_window(ctx->xid, ctx->init_tx, ctx->init_ty);
+        }
+    }
+    return G_SOURCE_CONTINUE;
+}
+
 static void on_close_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
-    emocon_quit((AppCtx *)data);
+    emocon_hide_or_quit((AppCtx *)data);
 }
 
 static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
@@ -784,7 +822,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
             ctx->search_active = false;
             return TRUE;
         }
-        emocon_quit(ctx);
+        emocon_hide_or_quit(ctx);
         return TRUE;
     }
     return FALSE;
@@ -1090,6 +1128,7 @@ uint64_t emocon_host_open(
     g_signal_connect(ctx->win, "map", G_CALLBACK(emocon_on_window_map), ctx);
     g_signal_connect(ctx->win, "close-request", G_CALLBACK(emocon_on_window_close_request), ctx);
     g_timeout_add(120, emocon_on_window_tick, ctx);
+    g_unix_signal_add(SIGUSR1, on_sigusr1_toggle, ctx);
 
     if (ctx->initial_query && ctx->initial_query[0]) {
         gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), ctx->initial_query);

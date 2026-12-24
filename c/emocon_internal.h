@@ -66,6 +66,7 @@ typedef struct {
     GtkWidget *sw_close_on_pick;
     GtkWidget *sw_always_on_top;
     GtkWidget *sw_hotkey;
+    GtkWidget *sw_bg;
     bool syncing_settings;
 
     /* Runtime state */
@@ -81,6 +82,7 @@ typedef struct {
     bool recents_expanded;
     bool close_on_pick;
     bool always_on_top;
+    bool keep_in_background;
     bool in_settings;
     int recent_limit;
     int tone_index;
@@ -128,10 +130,12 @@ void emocon_update_tab_indicators(AppCtx *ctx);
 void emocon_update_cat_indicators(AppCtx *ctx);
 void emocon_on_tone_clicked(GtkButton *btn, gpointer data);
 void emocon_quit(AppCtx *ctx);
+void emocon_hide_or_quit(AppCtx *ctx);
 unsigned long emocon_get_window_xid(AppCtx *ctx);
 
 /* Multi-monitor placement & geometry persistence (emocon_placement.c) */
 void emocon_save_window_geometry(AppCtx *ctx);
+void emocon_prepare_show_pos(AppCtx *ctx);
 gboolean emocon_on_window_tick(gpointer data);
 void emocon_on_window_realize(GtkWidget *w, gpointer data);
 void emocon_on_window_map(GtkWidget *w, gpointer data);

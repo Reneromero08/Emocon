@@ -32,6 +32,7 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     if (ctx->sw_expand) gtk_switch_set_active(GTK_SWITCH(ctx->sw_expand), ctx->recents_expanded);
     if (ctx->sw_close_on_pick) gtk_switch_set_active(GTK_SWITCH(ctx->sw_close_on_pick), ctx->close_on_pick);
     if (ctx->sw_always_on_top) gtk_switch_set_active(GTK_SWITCH(ctx->sw_always_on_top), ctx->always_on_top);
+    if (ctx->sw_bg) gtk_switch_set_active(GTK_SWITCH(ctx->sw_bg), ctx->keep_in_background);
     if (ctx->sw_hotkey) {
         char *out = NULL;
         bool bound = false;
@@ -118,7 +119,7 @@ static void install_launcher_and_shortcut(AppCtx *ctx, bool enable) {
         char *script = g_strdup_printf(
             "#!/usr/bin/env bash\nset -e\n"
             "if pgrep -x emocon-blood >/dev/null 2>&1; then\n"
-            "    pkill -x emocon-blood\n    exit 0\nfi\n"
+            "    pkill -USR1 -x emocon-blood\n    exit 0\nfi\n"
             "cd \"%s\"\nexec ./emocon-blood \"$@\"\n", cwd);
         g_file_set_contents(toggle_path, script, -1, NULL);
         g_chmod(toggle_path, 0755);
@@ -167,6 +168,14 @@ static void install_launcher_and_shortcut(AppCtx *ctx, bool enable) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Global shortcut disabled");
     }
     g_free(cwd);
+}
+
+static void on_sw_bg(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->syncing_settings) return;
+    ctx->keep_in_background = gtk_switch_get_active(GTK_SWITCH(obj));
+    emocon_set_setting(ctx, "keep_in_background", ctx->keep_in_background ? "1" : "0");
 }
 
 static void on_sw_hotkey(GObject *obj, GParamSpec *pspec, gpointer data) {
@@ -460,6 +469,12 @@ GtkWidget *emocon_build_settings_view(AppCtx *ctx) {
         "Global toggle shortcut",
         "Super+. and Super+; toggle Emocon",
         G_CALLBACK(on_sw_hotkey),
+        ctx);
+    ctx->sw_bg = add_toggle_row(
+        sc_card,
+        "Keep running in background",
+        "Stay resident in RAM for instant toggle",
+        G_CALLBACK(on_sw_bg),
         ctx);
 
     GtkWidget *srow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);

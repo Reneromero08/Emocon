@@ -23,6 +23,7 @@ pub struct Config {
     pub placement_mode: str = "cursor"
     pub close_on_pick: bool = false
     pub always_on_top: bool = true
+    pub keep_in_background: bool = true
     pub window_x: Option<i64> = .None
     pub window_y: Option<i64> = .None
     pub window_w: Option<u64> = .None
