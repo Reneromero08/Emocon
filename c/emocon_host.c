@@ -1889,23 +1889,25 @@ static bool compute_initial_pos(AppCtx *ctx, int *out_x, int *out_y) {
     bool got_mon = emocon_bridge_get_pointer_monitor(&px, &py, &mx, &my, &mw, &mh);
 
     if (strcmp(ctx->placement_mode, "center") == 0) {
+        /* Always center on whichever screen Emocon was last closed on;
+         * only fall back to pointer monitor when no saved position exists yet. */
+        GdkRectangle mon;
+        if (ctx->has_saved_pos
+            && find_gdk_monitor_for_point(
+                ctx->saved_x + ctx->panel_w / 2,
+                ctx->saved_y + ctx->panel_h / 2,
+                &mon)) {
+            *out_x = mon.x + (mon.width - ctx->panel_w) / 2;
+            *out_y = mon.y + (int)((mon.height - ctx->panel_h) * 0.38);
+            return true;
+        }
         if (got_mon && mw > 0 && mh > 0) {
             *out_x = mx + (mw - ctx->panel_w) / 2;
             *out_y = my + (int)((mh - ctx->panel_h) * 0.38);
             return true;
         }
-        /* Fallback when GNOME bridge GetPointerMonitor isn't available yet:
-         * remember whichever screen Emocon was last on via saved_x/saved_y,
-         * or fall back to X11 pointer monitor / primary monitor. */
-        GdkRectangle mon;
         bool ok = false;
-        if (ctx->has_saved_pos) {
-            ok = find_gdk_monitor_for_point(
-                ctx->saved_x + ctx->panel_w / 2,
-                ctx->saved_y + ctx->panel_h / 2,
-                &mon);
-        }
-        if (!ok && emocon_x11_get_pointer_pos(&px, &py) && (px != 0 || py != 0)) {
+        if (emocon_x11_get_pointer_pos(&px, &py) && (px != 0 || py != 0)) {
             ok = find_gdk_monitor_for_point(px, py, &mon);
         }
         if (!ok) {
