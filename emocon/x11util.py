@@ -505,17 +505,23 @@ def unmap_window(xid):
         return False
 
 
-def map_window_no_focus(xid, above=True, sticky=True):
-    """Re-map xid directly with No-Input hints intact so Mutter never steals focus back."""
+def map_window_no_focus(xid, above=True, sticky=True, pos=None, size=None):
+    """Re-map xid directly with No-Input hints and exact (x, y) position intact."""
     try:
         lib, disp = _get_lib()
         if not disp or not xid:
             return False
+        if pos is not None:
+            w = int(size[0]) if size else 360
+            h = int(size[1]) if size else 400
+            set_position_hint(xid, pos[0], pos[1], w, h)
         set_accept_input(xid, False)
         lib.XMapWindow(disp, int(xid))
         lib.XSync(disp, 0)
         set_accept_input(xid, False)
         set_window_states(xid, above=above, sticky=sticky)
+        if pos is not None:
+            move_window(xid, pos[0], pos[1])
         return True
     except Exception:
         return False

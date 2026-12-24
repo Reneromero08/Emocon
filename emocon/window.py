@@ -1085,6 +1085,11 @@ class PickerWindow(Adw.ApplicationWindow):
             return
         self._restoring_focus = True
         self._search_active = False
+        self._pre_unmap_pos = (
+            x11util.get_window_position(self._xid)
+            if self._xid
+            else None
+        ) or self._last_observed_pos or self._initial_placed_pos
         try:
             self.set_focus(None)
         except Exception:
@@ -1108,17 +1113,26 @@ class PickerWindow(Adw.ApplicationWindow):
         return False
 
     def _restore_show_step(self):
+        saved_pos = getattr(self, "_pre_unmap_pos", None)
         if getattr(self, "_used_x11_unmap", False) and self._xid:
             x11util.map_window_no_focus(
-                self._xid, above=self._always_on_top, sticky=True
+                self._xid,
+                above=self._always_on_top,
+                sticky=True,
+                pos=saved_pos,
+                size=(self._panel_w, self._panel_h),
             )
-            GLib.timeout_add(80, self._post_show_x11)
+            GLib.timeout_add(60, self._post_show_x11)
             self._restoring_focus = False
             return False
 
         xid = self._get_x11_xid() or self._xid
         if xid:
             self._xid = xid
+            if saved_pos is not None:
+                x11util.set_position_hint(
+                    xid, saved_pos[0], saved_pos[1], self._panel_w, self._panel_h
+                )
             x11util.set_accept_input(xid, False)
             x11util.set_window_states(xid, above=self._always_on_top, sticky=True)
         try:
@@ -1133,7 +1147,9 @@ class PickerWindow(Adw.ApplicationWindow):
             self._xid = xid2
             x11util.set_accept_input(xid2, False)
             x11util.set_window_states(xid2, above=self._always_on_top, sticky=True)
-        GLib.timeout_add(100, self._post_show_x11)
+            if saved_pos is not None:
+                x11util.move_window(xid2, saved_pos[0], saved_pos[1])
+        GLib.timeout_add(80, self._post_show_x11)
         self._restoring_focus = False
         return False
 
@@ -1144,6 +1160,10 @@ class PickerWindow(Adw.ApplicationWindow):
         if self._xid:
             x11util.set_accept_input(self._xid, False)
             x11util.set_window_states(self._xid, above=self._always_on_top, sticky=True)
+            saved_pos = getattr(self, "_pre_unmap_pos", None)
+            if saved_pos is not None:
+                x11util.move_window(self._xid, saved_pos[0], saved_pos[1])
+                self._last_observed_pos = saved_pos
         return False
 
     # ------------------------------------------------------------ keyboard
