@@ -1732,12 +1732,14 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
             on_settings_toggle(NULL, ctx);
             return TRUE;
         }
-        if (ctx->query[0] != '\0') {
-            gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), "");
-            if (ctx->search_active) {
-                ctx->search_active = false;
-                if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
+        if (ctx->query[0] != '\0' || ctx->search_active || gtk_widget_has_focus(ctx->search_entry)) {
+            if (ctx->query[0] != '\0') {
+                gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), "");
             }
+            gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+            ctx->search_active = false;
+            if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
+            emocon_bridge_focus_last();
             return TRUE;
         }
         save_window_geometry(ctx);
@@ -2484,6 +2486,7 @@ static void on_activate(AdwApplication *app, gpointer data) {
     gtk_box_append(GTK_BOX(panel), footer);
 
     GtkEventController *key_ctrl = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(key_ctrl, GTK_PHASE_CAPTURE);
     g_signal_connect(key_ctrl, "key-pressed", G_CALLBACK(on_key_pressed), ctx);
     gtk_widget_add_controller(ctx->win, key_ctrl);
 
