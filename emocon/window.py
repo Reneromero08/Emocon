@@ -17,6 +17,7 @@ from emocon import x11util
 from emocon.action_sheet import ActionSheet
 from emocon.data import EmojiCatalog, load_emoji_data
 from emocon.delivery import DeliveryController
+from emocon.hot_reload import HotReloader
 from emocon.icons import draw_title_close, draw_title_gear
 from emocon.pages import EmojiPage, KaomojiPage, SettingsPage, SymbolsPage
 from emocon.widgets import attach_hover, make_top_tab_button
@@ -34,15 +35,20 @@ TAB_SPECS = [
 ]
 
 
+_CSS_PROVIDER = None
+
+
 def _load_css():
+    global _CSS_PROVIDER
     display = Gdk.Display.get_default()
     if display is None:
         return
-    provider = Gtk.CssProvider()
-    provider.load_from_path(CSS_PATH)
-    Gtk.StyleContext.add_provider_for_display(
-        display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-    )
+    if _CSS_PROVIDER is None:
+        _CSS_PROVIDER = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(
+            display, _CSS_PROVIDER, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+    _CSS_PROVIDER.load_from_path(CSS_PATH)
 
 
 class PickerWindow(Adw.ApplicationWindow):
@@ -110,6 +116,18 @@ class PickerWindow(Adw.ApplicationWindow):
 
         self._build_ui()
         self._refresh_page_chrome()
+        self._hot_reloader = HotReloader(
+            ROOT_DIR,
+            CSS_PATH,
+            on_css_changed=_load_css,
+            on_before_restart=self._prepare_hot_restart,
+        )
+        self._hot_reloader.start()
+
+    def _prepare_hot_restart(self):
+        self._save_window_position()
+        if self._delivery._ibus is not None:
+            self._delivery._ibus.restore_sync()
 
     # ------------------------------------------------------------ properties
 
@@ -613,6 +631,7 @@ class PickerWindow(Adw.ApplicationWindow):
         grip.set_valign(Gtk.Align.END)
         grip.set_cursor_from_name("se-resize")
         grip.set_draw_func(self._draw_resize_grip)
+        attach_hover(grip, "Drag to resize · Double-click to reset size", self._set_hover_text)
         grip_click = Gtk.GestureClick()
         grip_click.set_button(1)
         grip_click.connect("pressed", self._on_resize_grip_pressed)
@@ -762,7 +781,10 @@ class PickerWindow(Adw.ApplicationWindow):
             cr.line_to(w - 1.5, h - offset)
         cr.stroke()
 
-    def _on_resize_grip_pressed(self, gesture, _n_press, _x, _y):
+    def _on_resize_grip_pressed(self, gesture, n_press, _x, _y):
+        if n_press == 2:
+            self.reset_window_size()
+            return
         try:
             surface = self.get_surface()
             if surface is None or not hasattr(surface, "begin_resize"):
@@ -778,6 +800,18 @@ class PickerWindow(Adw.ApplicationWindow):
             surface.begin_resize(Gdk.SurfaceEdge.SOUTH_EAST, device, 1, rx, ry, ts)
         except Exception:
             pass
+
+    def reset_window_size(self):
+        self._saved_size = None
+        self._panel_w = self._default_panel_w
+        self._panel_h = self._default_panel_h
+        self._last_observed_size = (self._panel_w, self._panel_h)
+        self._size_stable_ticks = 0
+        emocon_config.update_config(window_w=None, window_h=None)
+        self._reflow_grids_for_width(self._panel_w)
+        self.set_default_size(self._panel_w, self._panel_h)
+        if self._xid:
+            x11util.resize_window(self._xid, self._panel_w, self._panel_h)
 
     def _on_theme_changed(self, mode):
         self._apply_theme(mode)
@@ -810,16 +844,10 @@ class PickerWindow(Adw.ApplicationWindow):
 
     def reset_saved_position(self):
         self._saved_pos = None
-        self._saved_size = None
-        self._panel_w = self._default_panel_w
-        self._panel_h = self._default_panel_h
-        self._last_observed_size = (self._panel_w, self._panel_h)
-        self._size_stable_ticks = 0
+        self.reset_window_size()
         emocon_config.update_config(
             window_x=None, window_y=None, window_w=None, window_h=None
         )
-        self.set_default_size(self._panel_w, self._panel_h)
-        self._reflow_grids_for_width(self._panel_w)
         if self._xid:
             center = self._center_on_monitor()
             if center is not None:
@@ -972,15 +1000,37 @@ class PickerWindow(Adw.ApplicationWindow):
             return
         self._restoring_focus = True
         self._search_active = False
-        self.hide()
-        GLib.timeout_add(120, self._restore_paste_step, text)
+        try:
+            self.set_focus(None)
+        except Exception:
+            pass
+        if self._xid and x11util.unmap_window(self._xid):
+            self._used_x11_unmap = True
+            GLib.timeout_add(75, self._restore_paste_step, text)
+        else:
+            self._used_x11_unmap = False
+            self.hide()
+            GLib.timeout_add(120, self._restore_paste_step, text)
 
     def _restore_paste_step(self, text=None):
         self._send_text_or_ctrl_v(text)
-        GLib.timeout_add(150, self._restore_show_step)
+        if self._close_on_pick:
+            self._restoring_focus = False
+            GLib.timeout_add(120, lambda: (self._close_panel(), False)[1])
+            return False
+        delay = 85 if getattr(self, "_used_x11_unmap", False) else 150
+        GLib.timeout_add(delay, self._restore_show_step)
         return False
 
     def _restore_show_step(self):
+        if getattr(self, "_used_x11_unmap", False) and self._xid:
+            x11util.map_window_no_focus(
+                self._xid, above=self._always_on_top, sticky=True
+            )
+            GLib.timeout_add(80, self._post_show_x11)
+            self._restoring_focus = False
+            return False
+
         xid = self._get_x11_xid() or self._xid
         if xid:
             self._xid = xid

@@ -176,7 +176,9 @@ class EmojiPage:
 
     def _build_scroll_area(self):
         scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_propagate_natural_width(False)
+        scroll.set_min_content_width(280)
         scroll.add_css_class("emocon-scroll")
 
         overlay = Gtk.Overlay()

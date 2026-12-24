@@ -107,6 +107,12 @@ def _get_lib():
         lib.XDisplayHeight.restype = ctypes.c_int
         lib.XMoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int]
         lib.XMoveWindow.restype = ctypes.c_int
+        lib.XResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_uint, ctypes.c_uint]
+        lib.XResizeWindow.restype = ctypes.c_int
+        lib.XUnmapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        lib.XUnmapWindow.restype = ctypes.c_int
+        lib.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        lib.XMapWindow.restype = ctypes.c_int
         lib.XTranslateCoordinates.argtypes = [
             ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
             ctypes.c_int, ctypes.c_int,
@@ -448,6 +454,65 @@ def move_window(xid, x, y):
         mask = (1 << 20) | (1 << 19)
         lib.XSendEvent(disp, root, 0, mask, ctypes.byref(ev))
         lib.XSync(disp, 0)
+        return True
+    except Exception:
+        return False
+
+
+def resize_window(xid, w, h):
+    """Resize xid to (w, h) via XResizeWindow + _NET_MOVERESIZE_WINDOW."""
+    try:
+        lib, disp = _get_lib()
+        if not disp or not xid:
+            return False
+        root = lib.XDefaultRootWindow(disp)
+        lib.XResizeWindow(disp, int(xid), int(w), int(h))
+        # NorthWestGravity(1) | width(1<<10) | height(1<<11) | source=pager(2<<12)
+        ev = _XEvent()
+        ev.xclient.type = 33
+        ev.xclient.serial = 0
+        ev.xclient.send_event = 1
+        ev.xclient.display = disp
+        ev.xclient.window = int(xid)
+        ev.xclient.message_type = _atom(lib, disp, "_NET_MOVERESIZE_WINDOW")
+        ev.xclient.format = 32
+        ev.xclient.data.l[0] = 1 | (1 << 10) | (1 << 11) | (2 << 12)
+        ev.xclient.data.l[1] = 0
+        ev.xclient.data.l[2] = 0
+        ev.xclient.data.l[3] = int(w)
+        ev.xclient.data.l[4] = int(h)
+        mask = (1 << 20) | (1 << 19)
+        lib.XSendEvent(disp, root, 0, mask, ctypes.byref(ev))
+        lib.XSync(disp, 0)
+        return True
+    except Exception:
+        return False
+
+
+def unmap_window(xid):
+    """Unmap xid directly at the X11 layer so Mutter yields focus to the previous window."""
+    try:
+        lib, disp = _get_lib()
+        if not disp or not xid:
+            return False
+        lib.XUnmapWindow(disp, int(xid))
+        lib.XSync(disp, 0)
+        return True
+    except Exception:
+        return False
+
+
+def map_window_no_focus(xid, above=True, sticky=True):
+    """Re-map xid directly with No-Input hints intact so Mutter never steals focus back."""
+    try:
+        lib, disp = _get_lib()
+        if not disp or not xid:
+            return False
+        set_accept_input(xid, False)
+        lib.XMapWindow(disp, int(xid))
+        lib.XSync(disp, 0)
+        set_accept_input(xid, False)
+        set_window_states(xid, above=above, sticky=sticky)
         return True
     except Exception:
         return False

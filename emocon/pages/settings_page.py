@@ -54,7 +54,9 @@ class SettingsPage:
         self._syncing = False
 
         self.widget = Gtk.ScrolledWindow()
-        self.widget.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.widget.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.AUTOMATIC)
+        self.widget.set_propagate_natural_width(False)
+        self.widget.set_min_content_width(280)
         self.widget.add_css_class("emocon-scroll")
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
