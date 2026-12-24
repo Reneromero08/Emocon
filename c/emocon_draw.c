@@ -3,6 +3,9 @@
 #include "emocon_internal.h"
 
 #include <math.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 static const double TONE_RGB[6][3] = {
     { 255.0 / 255.0, 200.0 / 255.0,  61.0 / 255.0 },
