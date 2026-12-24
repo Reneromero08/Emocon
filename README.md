@@ -2,8 +2,6 @@
 
 A fast, native, non-focus-stealing **Blood + C11 GTK4/libadwaita** emoji, kaomoji, and symbol picker built for Linux (GNOME Shell Wayland and X11).
 
-> **Branches:** `blood-rewrite` holds the native **Blood `0.0.21` + C11** binary (`./emocon-blood`, ~536 KB, ~300ms startup); `master` holds the original Python reference implementation (`emocon.py`).
-
 ## Highlights
 
 - **Native Blood core + modular C11 GTK4 host** — Catalog loading, skin-tone mapping, CLDR keyword search, config persistence, backup/restore, and systemic 6-column grid layout run in compiled **Blood** (`src/*.blood`) with `Catalog` and `Config` cached in RAM for the entire session.
@@ -94,7 +92,7 @@ tools/
 make test-blood   # Run `blood check` and `blood test`
 make build-blood  # Compile native ./emocon-blood (-O2)
 make build-data   # Rebuild data/emoji.json with CLDR English keywords
-make check        # Run Python headless verification suite (on master)
+make check        # Run headless verification suite
 ```
 
 See [DESIGN.md](DESIGN.md) for visual tokens, interaction details, and the future release roadmap (GIF search, Clipboard History, and global hotkey toggle).

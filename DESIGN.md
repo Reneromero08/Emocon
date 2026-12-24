@@ -71,7 +71,7 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 |---|---|
 | Display name | Emocon |
 | Config directory | `~/.config/emocon/` |
-| Native binary | `./emocon-blood` (`blood-rewrite` branch) |
-| Reference script | `emocon.py` (`master` branch) |
+| Native binary | `./emocon-blood` |
+| Legacy Python fallback | `emocon.py` |
 
 - Emoji dataset built from Unicode `data/emoji-test.txt` (Emoji 17.0) enriched with system CLDR English annotations (`/usr/share/ibus/dicts/emoji-en.dict`).
