@@ -129,6 +129,10 @@ typedef struct {
     GtkWidget *sw_gif_restore_clip;
     GtkWidget *gif_prov_btns[2];
     GtkWidget *gif_api_entry;
+    GtkWidget *gif_api_input_row;
+    GtkWidget *gif_api_saved_row;
+    GtkWidget *gif_api_saved_label;
+    bool gif_api_editing;
     bool syncing_settings;
 
     /* Runtime state */
@@ -261,6 +265,7 @@ void emocon_on_sheet_pin_result(AppCtx *ctx, bool pinned);
 void emocon_open_add_snippet_sheet(AppCtx *ctx);
 void emocon_open_add_text_snippet_sheet(AppCtx *ctx);
 void emocon_open_add_gif_sheet(AppCtx *ctx);
+void emocon_open_online_gif_sheet(AppCtx *ctx, const char *title, const char *gif_url, const char *tags);
 
 /* Animated GIF playback, masonry, bounded streaming & auto-restore paste (emocon_gif.c) */
 typedef void (*EmoconBoundedCopyDone)(bool ok, bool oversize, gsize written, gpointer user_data);
@@ -280,7 +285,9 @@ void emocon_gif_cancel_pending_restore(AppCtx *ctx);
 void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
 void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard);
+void emocon_gif_copy_file_to_clipboard(AppCtx *ctx, const char *gif_path);
 void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
+void emocon_gif_download_and_pin_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
 void emocon_gif_download_and_deliver_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, bool invert_close);
 void emocon_gif_download_url_with_fallback(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, GdkTexture *fallback_tex);
 void emocon_gif_http_search(AppCtx *ctx, const char *provider, const char *url);

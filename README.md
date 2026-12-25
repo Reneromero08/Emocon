@@ -15,7 +15,7 @@ A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker
   - Add GIFs via **multi-file picker**, **drag-and-drop onto Emocon**, **direct `.gif` URL download** (bounded streaming `libsoup-3.0`), or **smart browser clipboard auto-capture** (captures raw `image/gif`, Chrome/Firefox **Copy Image** `<img src="...gif">` HTML, and copied direct `.gif` links without flattening to static PNG).
   - **Click / `Enter`** places true multi-frame animated GIFs (`GFile` + raw `image/gif` union) via native `PasteClipboard()` and **auto-restores your prior clipboard** afterwards; **drag any GIF tile** straight into Discord, Slack, Chrome, or Telegram for 100% zero-clipboard placement; or **Insert URL** for zero-upload embeds.
   - Custom categories, search tags, **Favorites/Pin**, 25-item **Trash** with `Ctrl+Z`/`Ctrl+Y` Undo/Redo, **Visible vs Hover-only** animation toggle, and optional **KLIPY / GIPHY** online search in Settings if you ever enter an API key.
-- **Custom Snippets, AI Prompts & Disk-Backed Clipboard History** — Dedicated **`Snippets`** tab combining reusable text & image snippets (`AI Prompts`, `Code`, `Work`, `General`, `Saved`, `Images`) with a cross-platform **Clipboard** history:
+- **Custom Snips, AI Prompts & Disk-Backed Clipboard History** — Dedicated **`Snips`** tab combining reusable text & image snippets (`AI Prompts`, `Code`, `Work`, `General`, `Saved`, `Images`) with a cross-platform **Clipboard** history:
   - Captures copied text (untruncated on disk, bounded to a 50 MB unpinned cache budget with <= 122-byte RAM previews) and copied **images** (PNG thumbnails + dimensions).
   - Password-manager hints (`x-kde-passwordManagerHint`, `application/x-nspasteboard-concealed`) are skipped automatically.
   - Short text clips (<= 2 KB) insert zero-clipboard; images and large blobs (>2 KB) paste natively via `PasteClipboard()` (Mutter virtual keyboard on GNOME Wayland, `SendInput` on Windows, `CGEvent` `Cmd+V` on macOS — zero `xdotool`).
@@ -64,13 +64,13 @@ make install-bridge                       # Install companion GNOME Shell Waylan
 | `Left-click` / `Enter` | Insert selected glyph/snippet atomically (or paste image / >2 KB clip) |
 | `Shift+Click` / `Shift+Enter` | Invert `Close on pick` on the fly (multi-pick in a row) |
 | `Ctrl+Arrows` / `Up` `Down` | Move grid selection immediately on open (while keeping search bar focused) |
-| `Ctrl+1..5` / `Ctrl+Tab` | Switch between **Emoji / Kaomoji / Symbols / GIFs / Snippets** tabs |
+| `Ctrl+1..5` / `Ctrl+Tab` | Switch between **Emoji / Kaomoji / Symbols / GIFs / Snips** tabs |
 | `Ctrl+Shift+←` / `→` | Switch emoji category or sub-menu chip |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo snippet, clipboard, and GIF deletions (and adds) on Snippets / GIFs tabs |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo snippet, clipboard, and GIF deletions (and adds) on Snips / GIFs tabs |
 | `Ctrl+/` | Toggle integrated **Shortcuts** view |
-| `Right-click` | Open docked Action Sheet (Pin, per-emoji skin tone, tags, GIF/snippet metadata, URL insert, open file) |
+| `Right-click` | Open docked Action Sheet (Pin, per-emoji skin tone, tags, Online/Vault GIF save/copy/URL/open & metadata) |
 | `Drag GIF tile / drop .gif` | Drag any GIF directly into target apps (zero clipboard); drop `.gif` files onto Emocon to import |
-| `Scroll wheel on chip bar` | Horizontally scroll Kaomoji / Symbols / Snippets category chips |
+| `Scroll wheel on chip bar` | Horizontally scroll Kaomoji / Symbols / GIFs / Snips category chips |
 | `Drag scrollbar` | Hover right edge to expand scrollbar; click to jump or drag 1:1 |
 | `Drag corner grip` | Resize window with responsive column reflow |
 | `Double-click grip` | Reset window size to `360×400` |

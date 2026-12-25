@@ -1276,6 +1276,14 @@ test "gif_recovery_duplicate_undo_and_browser_capture" {
         assert ipk == "GIF_DELIVER_FILE" && ipp.starts_with("0\t1\t") && ipp.ends_with(".gif")
         assert idx.items.len() == 2
 
+        // 7. GIF_IMPORT_PIN saves & pins to Favorites in one command
+        let pin_src = std.path.join(tmp, "pin_pick.gif")
+        let _ = try { std.sys.Fs.write(pin_src, make_minimal_gif(220, 140, 55u8))? } catch { std.sys.IoError { .. } => () }
+        let gpin_cmd = "GIF_IMPORT_PIN\t"; gpin_cmd.push(escape_tsv(pin_src)); gpin_cmd.push("\tHype Dance\tHype\tdance\thttps://media.giphy.com/d.gif\t1")
+        let (gpk, gpp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, gpin_cmd))
+        assert gpk == "STATUS" && gpp.contains("pinned")
+        assert idx.items.len() == 3 && idx.items[0].pinned
+
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
 }

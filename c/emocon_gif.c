@@ -506,6 +506,20 @@ static GdkContentProvider *make_gif_content_provider(const char *gif_path) {
     return p_file;
 }
 
+void emocon_gif_copy_file_to_clipboard(AppCtx *ctx, const char *gif_path) {
+    if (!ctx || !gif_path || !*gif_path) return;
+    GdkContentProvider *prov = make_gif_content_provider(gif_path);
+    if (!prov) return;
+    GdkDisplay *disp = gdk_display_get_default();
+    GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+    if (cb) {
+        emocon_arm_clip_suppress(ctx);
+        gdk_clipboard_set_content(cb, prov);
+        if (disp) gdk_display_flush(disp);
+    }
+    g_object_unref(prov);
+}
+
 static GdkContentProvider *on_gif_drag_prepare(GtkDragSource *src, double x, double y, gpointer data) {
     (void)src; (void)x; (void)y;
     const char *path = (const char *)data;
@@ -952,6 +966,7 @@ typedef struct {
     char *tags;
     bool auto_deliver;
     bool invert_close;
+    bool pin_on_save;
     uint64_t deliver_gen;
 } GifDownloadJob;
 
@@ -1030,6 +1045,9 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
     if (can_deliver) {
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT_AND_PICK\t%s\t%s\t%s\t%s\t%s\t1\t%d",
             ep, et, ec, eg, eu, job->invert_close ? 1 : 0);
+    } else if (job->pin_on_save) {
+        emocon_queue_cmdf(job->ctx, "GIF_IMPORT_PIN\t%s\t%s\t%s\t%s\t%s\t1",
+            ep, et, ec, eg, eu);
     } else if (job->fallback_tex) {
         uint64_t fb_seq = emocon_stash_clip_fallback(job->ctx, job->fallback_tex);
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1\t%lu",
@@ -1089,7 +1107,7 @@ static void on_gif_url_sent(GObject *src, GAsyncResult *res, gpointer data) {
 
 static void gif_download_start(
     AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags,
-    GdkTexture *fallback_tex, bool auto_deliver, bool invert_close)
+    GdkTexture *fallback_tex, bool auto_deliver, bool invert_close, bool pin_on_save)
 {
     if (!ctx || !url || !*url) {
         if (fallback_tex && ctx && ctx->running && ctx->clipboard_enabled) {
@@ -1126,10 +1144,12 @@ static void gif_download_start(
     job->tags = g_strdup(tags ? tags : "");
     job->auto_deliver = auto_deliver;
     job->invert_close = invert_close;
+    job->pin_on_save = pin_on_save;
     job->deliver_gen = ctx->show_generation;
     if (ctx->footer_label) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label),
-            auto_deliver ? "Saving to vault & placing GIF…" : "Downloading GIF into vault…");
+            auto_deliver ? "Saving to vault & placing GIF…"
+            : (pin_on_save ? "Saving & pinning GIF…" : "Downloading GIF into vault…"));
     }
     soup_session_send_async(sess, msg, G_PRIORITY_DEFAULT, job->parent_cancel, on_gif_url_sent, job);
 }
@@ -1137,17 +1157,23 @@ static void gif_download_start(
 void emocon_gif_download_url_with_fallback(
     AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, GdkTexture *fallback_tex)
 {
-    gif_download_start(ctx, url, title, cat, tags, fallback_tex, false, false);
+    gif_download_start(ctx, url, title, cat, tags, fallback_tex, false, false, false);
 }
 
 void emocon_gif_download_and_deliver_url(
     AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, bool invert_close)
 {
-    gif_download_start(ctx, url, title, cat, tags, NULL, true, invert_close);
+    gif_download_start(ctx, url, title, cat, tags, NULL, true, invert_close, false);
+}
+
+void emocon_gif_download_and_pin_url(
+    AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags)
+{
+    gif_download_start(ctx, url, title, cat, tags, NULL, false, false, true);
 }
 
 void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags) {
-    gif_download_start(ctx, url, title, cat, tags, NULL, false, false);
+    gif_download_start(ctx, url, title, cat, tags, NULL, false, false, false);
 }
 
 /* ---- Optional Online Provider Search (KLIPY v2 / GIPHY v1, Bounded Streaming) ---- */

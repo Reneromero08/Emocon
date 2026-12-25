@@ -1222,7 +1222,11 @@ static void on_content_right_click(GtkGestureClick *g, int n_press, double x, do
     (void)g; (void)n_press;
     AppCtx *ctx = (AppCtx *)user_data;
     CellData *d = find_cell_data_at(ctx->content_box, x, y);
-    if (d && strncmp(d->kind, "trash_", 6) != 0 && strcmp(d->kind, "gif_online") != 0) {
+    if (d && strcmp(d->kind, "gif_online") == 0) {
+        emocon_open_online_gif_sheet(ctx, d->val_id, d->chars, d->hover);
+        return;
+    }
+    if (d && strncmp(d->kind, "trash_", 6) != 0) {
         emocon_request_item_sheet(ctx, d->kind, d->val_id, d->chars, d->hover);
     }
 }
@@ -1398,7 +1402,7 @@ static void on_card_save_clicked(GtkButton *btn, gpointer data) {
     emocon_queue_cmdf(ad->ctx, "CLIP_SAVE_SNIP\t%s", ad->val_id);
     emocon_request_chips(ad->ctx, ad->ctx->page);
     emocon_request_view(ad->ctx, true);
-    gtk_label_set_text(GTK_LABEL(ad->ctx->footer_label), "Saved to Snippets ✓");
+    gtk_label_set_text(GTK_LABEL(ad->ctx->footer_label), "Saved to Snips ✓");
 }
 
 static void on_card_del_clicked(GtkButton *btn, gpointer data) {
@@ -2732,14 +2736,14 @@ uint64_t emocon_host_open(
     gtk_window_handle_set_child(GTK_WINDOW_HANDLE(handle), trow);
     gtk_box_append(GTK_BOX(panel), handle);
 
-    /* Persistent top bar: Emoji | Kaomoji | Symbols | GIFs | Snippets (bold red active, no underline) */
+    /* Persistent top bar: Emoji | Kaomoji | Symbols | GIFs | Snips (bold red active, no underline) */
     GtkWidget *tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_add_css_class(tabs, "emocon-tabstrip");
     gtk_widget_set_margin_start(tabs, 8);
     gtk_widget_set_margin_end(tabs, 8);
     gtk_box_set_homogeneous(GTK_BOX(tabs), TRUE);
     const char *pnames[5] = { "emoji", "kaomoji", "symbols", "gifs", "snippets" };
-    const char *plabels[5] = { "Emoji", "Kaomoji", "Symbols", "GIFs", "Snippets" };
+    const char *plabels[5] = { "Emoji", "Kaomoji", "Symbols", "GIFs", "Snips" };
     for (int i = 0; i < 5; i++) {
         GtkWidget *b = gtk_button_new_with_label(plabels[i]);
         gtk_widget_add_css_class(b, "emocon-toptab");
@@ -2807,7 +2811,7 @@ uint64_t emocon_host_open(
 
     /* Search entry */
     ctx->search_entry = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), "Search emojis, GIFs, symbols, snippets");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), "Search emojis, GIFs, symbols, snips");
     gtk_entry_set_icon_from_icon_name(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_PRIMARY, "edit-find-symbolic");
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_PRIMARY, FALSE);
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, TRUE);

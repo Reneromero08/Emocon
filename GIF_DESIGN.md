@@ -26,7 +26,7 @@ Naive `gdk_clipboard_set_texture()` flattens animated GIFs into a static first-f
 
 ## 3. UI & Playback (360×400 Governance-Compliant, 0.0% Idle CPU)
 
-- **5 Top Tabs:** `Emoji | Kaomoji | Symbols | GIFs | Snippets` (`Ctrl+1..5` / `Ctrl+Tab`), verified `<= 360×400` across Compact/Normal/Large densities and Dark/Light themes.
+- **5 Top Tabs:** `Emoji | Kaomoji | Symbols | GIFs | Snips` (`Ctrl+1..5` / `Ctrl+Tab`), verified `<= 360×400` across Compact/Normal/Large densities and Dark/Light themes.
 - **Category Chips:** `All | Favorites | [Trash] | [Online] | Reactions | Hype | Memes | Code | Custom` + any user-created categories (`Ctrl+Shift+←/→`).
 - **2-Column Aspect-Preserving Masonry Grid:**
   - `src/layout.blood` computes responsive columns (2 at `360px`, 3–4 when wider) and clamps tile heights to `[64, 152]px` (`can-shrink = TRUE` so wide GIFs never stretch the window).

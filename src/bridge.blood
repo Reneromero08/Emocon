@@ -447,7 +447,7 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, clip_d
             }
             let sn_hits = search_text_snippets(cfg.text_snippets, q)
             if !sn_hits.is_empty() {
-                b.push_str("S\tSnippets\tsnippet\n")
+                b.push_str("S\tSnips\tsnippet\n")
                 for si in sn_hits {
                     push_snippet_item_line(mut b, cfg, cfg.text_snippets[si], false)
                 }
@@ -628,7 +628,7 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, clip_d
         if !q.is_empty() {
             let hits = search_text_snippets(cfg.text_snippets, q)
             if !hits.is_empty() {
-                b.push_str("S\tSnippets\tsnippet\n")
+                b.push_str("S\tSnips\tsnippet\n")
                 for si in hits {
                     push_snippet_item_line(mut b, cfg, cfg.text_snippets[si], false)
                 }
@@ -667,7 +667,7 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, clip_d
             }
         } else {
             let filter_cat = if cat_name.is_empty() || cat_name == "All" { "" } else { cat_name }
-            let hdr = if filter_cat.is_empty() { "All Snippets" } else { filter_cat }
+            let hdr = if filter_cat.is_empty() { "All Snips" } else { filter_cat }
             b.push_str("S\t"); b.push_str(hdr); b.push_str("\tsnippet\n")
             for sn in cfg.text_snippets {
                 if filter_cat.is_empty() || sn.category == filter_cat {
@@ -1293,6 +1293,29 @@ pub fn handle_host_cmd(
         }
         if !fb_seq.is_empty() {
             return reply_str("CLIP_FALLBACK_IMG", fb_seq)
+        }
+        return reply_str("STATUS", "Not a valid GIF file (must be GIF87a/89a <= 25 MB)")
+    } else if op == "GIF_IMPORT_PIN" && parts.len() >= 7 {
+        let tags: Vec<str> = []
+        for p in unescape_tsv(parts[4]).split(",") {
+            let t = ascii_lower(p.trim())
+            if !t.is_empty() { tags.push(move t) }
+        }
+        let remove_src = (parts[6] == "1")
+        if ingest_gif_file(gif_dir, mut gif_idx, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags, unescape_tsv(parts[5]), remove_src) is .Some(res) {
+            if res.added_new {
+                undo_st.undo.push(UndoOp { action: "add", kind: "gif", id: res.id.clone() })
+                undo_st.redo = []
+            }
+            let already_pinned = for g in gif_idx.items {
+                if g.id == res.id { break g.pinned }
+            } else {
+                false
+            }
+            if !already_pinned {
+                let _ = toggle_gif_pin(gif_dir, mut gif_idx, res.id)
+            }
+            return reply_str("STATUS", "GIF saved & pinned to Favorites ★")
         }
         return reply_str("STATUS", "Not a valid GIF file (must be GIF87a/89a <= 25 MB)")
     } else if op == "GIF_IMPORT_AND_PICK" && parts.len() >= 8 {
