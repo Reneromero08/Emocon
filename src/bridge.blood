@@ -880,15 +880,21 @@ pub fn handle_host_cmd(
             }
         }
     } else if op == "CLIP_CHECK_HTML_GIF" && parts.len() >= 2 {
+        let seq = if parts.len() >= 3 { parts[1].clone() } else { "" }
+        let raw_html = unescape_tsv(if parts.len() >= 3 { parts[2] } else { parts[1] })
         if cfg.clipboard_enabled {
-            if extract_gif_url_from_html(unescape_tsv(parts[1])) is .Some(hit) {
+            if extract_gif_url_from_html(raw_html) is .Some(hit) {
                 let resp = escape_tsv(hit.url)
                 resp.push("\t")
                 resp.push(escape_tsv(hit.alt))
+                if !seq.is_empty() {
+                    resp.push("\t")
+                    resp.push(seq)
+                }
                 return reply_str("GIF_AUTO_DL", resp)
             }
         }
-        return reply_str("CLIP_FALLBACK_IMG", "")
+        return reply_str("CLIP_FALLBACK_IMG", seq)
     } else if op == "CLIP_INGEST_IMG" && parts.len() >= 4 {
         if cfg.clipboard_enabled {
             let w = try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }

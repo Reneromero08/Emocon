@@ -1234,13 +1234,13 @@ test "gif_recovery_duplicate_undo_and_browser_capture" {
         let png_html = "<img src=\"https://example.com/screenshot.png\" alt=\"Static PNG\">"
         assert extract_gif_url_from_html(png_html) is .None
 
-        // 4. Protocol roundtrip for CLIP_CHECK_HTML_GIF & CLIP_INGEST direct .gif URL auto-capture
-        let hcmd = "CLIP_CHECK_HTML_GIF\t"; hcmd.push(escape_tsv(chrome_html))
+        // 4. Protocol roundtrip for CLIP_CHECK_HTML_GIF (with fallback seq token) & CLIP_INGEST direct .gif URL auto-capture
+        let hcmd = "CLIP_CHECK_HTML_GIF\t7\t"; hcmd.push(escape_tsv(chrome_html))
         let (hk, hp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, hcmd))
-        assert hk == "GIF_AUTO_DL" && hp == "https://media.giphy.com/media/123/giphy.gif?cid=99&ep=v1\tMichael Scott No"
-        let pcmd = "CLIP_CHECK_HTML_GIF\t"; pcmd.push(escape_tsv(png_html))
-        let (pk, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, pcmd))
-        assert pk == "CLIP_FALLBACK_IMG"
+        assert hk == "GIF_AUTO_DL" && hp == "https://media.giphy.com/media/123/giphy.gif?cid=99&ep=v1\tMichael Scott No\t7"
+        let pcmd = "CLIP_CHECK_HTML_GIF\t8\t"; pcmd.push(escape_tsv(png_html))
+        let (pk, pp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, pcmd))
+        assert pk == "CLIP_FALLBACK_IMG" && pp == "8"
 
         let url_tmp = std.path.join(clip_dir, ".copied-gif-url.tmp")
         let _ = try { std.sys.write_text(url_tmp, "https://media.giphy.com/media/abc/giphy.gif?cid=42")? } catch { std.sys.IoError { .. } => () }

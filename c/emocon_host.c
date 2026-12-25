@@ -439,19 +439,8 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
     g_free(text);
 }
 
-static void on_clipboard_texture_ready(GObject *src, GAsyncResult *res, gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
-    GError *err = NULL;
-    GdkTexture *tex = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(src), res, &err);
-    if (err) {
-        g_error_free(err);
-        if (tex) g_object_unref(tex);
-        return;
-    }
-    if (!tex || !ctx || !ctx->running || !ctx->clipboard_enabled) {
-        if (tex) g_object_unref(tex);
-        return;
-    }
+void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex) {
+    if (!tex || !ctx || !ctx->running || !ctx->clipboard_enabled) return;
     int w = gdk_texture_get_width(tex);
     int h = gdk_texture_get_height(tex);
     const char *xdg = g_getenv("XDG_CACHE_HOME");
@@ -471,7 +460,21 @@ static void on_clipboard_texture_ready(GObject *src, GAsyncResult *res, gpointer
     }
     g_free(tmp_path);
     g_free(dir);
-    g_object_unref(tex);
+}
+
+static void on_clipboard_texture_ready(GObject *src, GAsyncResult *res, gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    GError *err = NULL;
+    GdkTexture *tex = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(src), res, &err);
+    if (err) {
+        g_error_free(err);
+        if (tex) g_object_unref(tex);
+        return;
+    }
+    if (tex) {
+        emocon_save_clipboard_texture(ctx, tex);
+        g_object_unref(tex);
+    }
 }
 
 typedef struct {
@@ -541,75 +544,169 @@ static void on_clipboard_gif_ready(GObject *src, GAsyncResult *res, gpointer dat
     g_object_unref(is);
 }
 
+#define EMOCON_MAX_CLIP_HTML_BYTES (65536U)
+
 typedef struct {
     AppCtx *ctx;
-    GdkClipboard *cb;
     GCancellable *cancel;
-} ClipHtmlReadJob;
+    GInputStream *html_stream;
+    GByteArray *html_buf;
+    GdkTexture *tex;
+    bool html_done;
+    bool tex_done;
+} ClipHtmlCaptureJob;
 
-static void clip_html_job_free(ClipHtmlReadJob *j) {
+static void clip_html_job_free(ClipHtmlCaptureJob *j) {
     if (!j) return;
-    if (j->cb) g_object_unref(j->cb);
+    if (j->html_stream) {
+        g_input_stream_close(j->html_stream, NULL, NULL);
+        g_object_unref(j->html_stream);
+    }
+    if (j->html_buf) g_byte_array_unref(j->html_buf);
+    if (j->tex) g_object_unref(j->tex);
     if (j->cancel) g_object_unref(j->cancel);
     g_free(j);
 }
 
-static void on_clipboard_html_bytes_ready(GObject *src, GAsyncResult *res, gpointer data) {
-    ClipHtmlReadJob *job = (ClipHtmlReadJob *)data;
-    GError *err = NULL;
-    GBytes *gb = g_input_stream_read_bytes_finish(G_INPUT_STREAM(src), res, &err);
-    g_input_stream_close(G_INPUT_STREAM(src), NULL, NULL);
+static void clip_html_job_maybe_finish(ClipHtmlCaptureJob *job) {
+    if (!job || !job->html_done || !job->tex_done) return;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
         && job->ctx && job->ctx->running && job->ctx->clipboard_enabled;
-    if (err) {
-        g_error_free(err);
-        if (gb) g_bytes_unref(gb);
-        if (alive) {
-            gdk_clipboard_read_texture_async(job->cb, job->cancel, on_clipboard_texture_ready, job->ctx);
-        }
+    if (!alive) {
         clip_html_job_free(job);
         return;
     }
-    bool queued = false;
-    if (alive && gb) {
-        gsize len = 0;
-        const char *ptr = (const char *)g_bytes_get_data(gb, &len);
-        if (ptr && len > 0 && len <= 65536 && g_utf8_validate(ptr, (gssize)len, NULL)) {
+    bool queued_html = false;
+    if (job->html_buf && job->html_buf->len > 0 && job->html_buf->len <= EMOCON_MAX_CLIP_HTML_BYTES) {
+        const char *ptr = (const char *)job->html_buf->data;
+        gsize len = job->html_buf->len;
+        if (g_utf8_validate(ptr, (gssize)len, NULL)) {
+            uint64_t seq = 0;
+            if (job->tex) {
+                if (!job->ctx->clip_html_fallbacks) {
+                    job->ctx->clip_html_fallbacks = g_hash_table_new_full(
+                        g_direct_hash, g_direct_equal, NULL, g_object_unref);
+                }
+                /* Cap pending fallback map in case of rapid clipboard bursts */
+                if (g_hash_table_size(job->ctx->clip_html_fallbacks) >= 16) {
+                    g_hash_table_remove_all(job->ctx->clip_html_fallbacks);
+                }
+                job->ctx->clip_html_seq++;
+                if (job->ctx->clip_html_seq == 0) job->ctx->clip_html_seq = 1;
+                seq = job->ctx->clip_html_seq;
+                g_hash_table_replace(
+                    job->ctx->clip_html_fallbacks,
+                    GSIZE_TO_POINTER((gsize)seq),
+                    g_object_ref(job->tex));
+            }
             char *html = g_strndup(ptr, len);
             char *eh = emocon_escape_tsv(html);
-            emocon_queue_cmdf(job->ctx, "CLIP_CHECK_HTML_GIF\t%s", eh);
+            emocon_queue_cmdf(job->ctx, "CLIP_CHECK_HTML_GIF\t%lu\t%s", (unsigned long)seq, eh);
             g_free(eh);
             g_free(html);
-            queued = true;
+            queued_html = true;
         }
     }
-    if (gb) g_bytes_unref(gb);
-    if (alive && !queued) {
-        gdk_clipboard_read_texture_async(job->cb, job->cancel, on_clipboard_texture_ready, job->ctx);
+    if (!queued_html && job->tex) {
+        emocon_save_clipboard_texture(job->ctx, job->tex);
     }
     clip_html_job_free(job);
 }
 
+static void on_clipboard_html_chunk_ready(GObject *src, GAsyncResult *res, gpointer data);
+
+static void clip_html_read_next_chunk(ClipHtmlCaptureJob *job) {
+    gsize rem = EMOCON_MAX_CLIP_HTML_BYTES - job->html_buf->len;
+    if (!job->html_stream || rem == 0) {
+        if (job->html_stream) {
+            g_input_stream_close(job->html_stream, NULL, NULL);
+            g_clear_object(&job->html_stream);
+        }
+        job->html_done = true;
+        clip_html_job_maybe_finish(job);
+        return;
+    }
+    gsize want = rem < 8192U ? rem : 8192U;
+    g_input_stream_read_bytes_async(
+        job->html_stream, want, G_PRIORITY_DEFAULT, job->cancel,
+        on_clipboard_html_chunk_ready, job);
+}
+
+static void on_clipboard_html_chunk_ready(GObject *src, GAsyncResult *res, gpointer data) {
+    ClipHtmlCaptureJob *job = (ClipHtmlCaptureJob *)data;
+    GError *err = NULL;
+    GBytes *gb = g_input_stream_read_bytes_finish(G_INPUT_STREAM(src), res, &err);
+    if (err || !gb) {
+        if (err) g_error_free(err);
+        if (gb) g_bytes_unref(gb);
+        if (job->html_stream) {
+            g_input_stream_close(job->html_stream, NULL, NULL);
+            g_clear_object(&job->html_stream);
+        }
+        job->html_done = true;
+        clip_html_job_maybe_finish(job);
+        return;
+    }
+    gsize n = 0;
+    const uint8_t *bytes = (const uint8_t *)g_bytes_get_data(gb, &n);
+    if (n == 0) {
+        g_bytes_unref(gb);
+        if (job->html_stream) {
+            g_input_stream_close(job->html_stream, NULL, NULL);
+            g_clear_object(&job->html_stream);
+        }
+        job->html_done = true;
+        clip_html_job_maybe_finish(job);
+        return;
+    }
+    if (bytes && job->html_buf->len + n <= EMOCON_MAX_CLIP_HTML_BYTES) {
+        g_byte_array_append(job->html_buf, bytes, (guint)n);
+    }
+    g_bytes_unref(gb);
+    clip_html_read_next_chunk(job);
+}
+
 static void on_clipboard_html_stream_ready(GObject *src, GAsyncResult *res, gpointer data) {
-    ClipHtmlReadJob *job = (ClipHtmlReadJob *)data;
+    ClipHtmlCaptureJob *job = (ClipHtmlCaptureJob *)data;
     GError *err = NULL;
     const char *out_mime = NULL;
     GInputStream *is = gdk_clipboard_read_finish(GDK_CLIPBOARD(src), res, &out_mime, &err);
-    bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
-        && job->ctx && job->ctx->running && job->ctx->clipboard_enabled;
-    if (err || !is || !alive) {
+    if (err || !is) {
         if (err) g_error_free(err);
         if (is) g_object_unref(is);
-        if (alive) {
-            gdk_clipboard_read_texture_async(job->cb, job->cancel, on_clipboard_texture_ready, job->ctx);
-        }
-        clip_html_job_free(job);
+        job->html_done = true;
+        clip_html_job_maybe_finish(job);
         return;
     }
-    g_input_stream_read_bytes_async(
-        is, 65536, G_PRIORITY_DEFAULT, job->cancel,
-        on_clipboard_html_bytes_ready, job);
-    g_object_unref(is);
+    job->html_stream = is; /* takes ownership */
+    clip_html_read_next_chunk(job);
+}
+
+static void on_clipboard_html_tex_ready(GObject *src, GAsyncResult *res, gpointer data) {
+    ClipHtmlCaptureJob *job = (ClipHtmlCaptureJob *)data;
+    GError *err = NULL;
+    GdkTexture *tex = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(src), res, &err);
+    if (err) {
+        g_error_free(err);
+        if (tex) g_object_unref(tex);
+        tex = NULL;
+    }
+    job->tex = tex; /* takes ownership */
+    job->tex_done = true;
+    clip_html_job_maybe_finish(job);
+}
+
+static GdkTexture *take_clip_html_fallback(AppCtx *ctx, const char *seq_str) {
+    if (!ctx || !ctx->clip_html_fallbacks || !seq_str || !*seq_str) return NULL;
+    unsigned long seq = strtoul(seq_str, NULL, 10);
+    if (seq == 0) return NULL;
+    gpointer key = GSIZE_TO_POINTER((gsize)seq);
+    GdkTexture *tex = (GdkTexture *)g_hash_table_lookup(ctx->clip_html_fallbacks, key);
+    if (tex) {
+        g_object_ref(tex);
+        g_hash_table_remove(ctx->clip_html_fallbacks, key);
+    }
+    return tex;
 }
 
 static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
@@ -644,12 +741,13 @@ static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
             /* Browsers (Chrome/Firefox) put <img src="...gif"> in text/html on "Copy Image" while
              * flattening image/png to frame 1 — inspect text/html first to grab the real animated GIF! */
             if (gdk_content_formats_contain_mime_type(fmts, "text/html")) {
-                ClipHtmlReadJob *job = g_new0(ClipHtmlReadJob, 1);
+                ClipHtmlCaptureJob *job = g_new0(ClipHtmlCaptureJob, 1);
                 job->ctx = ctx;
-                job->cb = g_object_ref(cb);
                 job->cancel = g_object_ref(ctx->gif_cancellable);
+                job->html_buf = g_byte_array_sized_new(1024);
                 const char *hmimes[2] = { "text/html", NULL };
                 gdk_clipboard_read_async(cb, hmimes, G_PRIORITY_DEFAULT, job->cancel, on_clipboard_html_stream_ready, job);
+                gdk_clipboard_read_texture_async(cb, job->cancel, on_clipboard_html_tex_ready, job);
                 return;
             }
             gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_clipboard_texture_ready, ctx);
@@ -2917,8 +3015,11 @@ void emocon_host_apply_response(
     else if (strcmp(kind, "GIF_AUTO_DL") == 0) {
         char *t1 = strchr(buf, '\t');
         if (t1) *t1 = '\0';
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        if (t2) *t2 = '\0';
         char *url = emocon_unescape_tsv(buf);
         char *alt = t1 ? emocon_unescape_tsv(t1 + 1) : g_strdup("");
+        GdkTexture *fallback_tex = t2 ? take_clip_html_fallback(ctx, t2 + 1) : NULL;
         gint64 now_us = g_get_monotonic_time();
         bool recent_dup = ctx->last_auto_gif_url && strcmp(ctx->last_auto_gif_url, url) == 0
             && (now_us - ctx->last_auto_gif_us) < (3 * G_USEC_PER_SEC);
@@ -2929,17 +3030,24 @@ void emocon_host_apply_response(
             char tags_buf[300];
             if (ctx->query[0]) snprintf(tags_buf, sizeof(tags_buf), "clipboard, %s", ctx->query);
             else snprintf(tags_buf, sizeof(tags_buf), "clipboard");
-            emocon_gif_download_url(ctx, url, alt, "Clipboard", tags_buf);
+            emocon_gif_download_url_with_fallback(ctx, url, alt, "Clipboard", tags_buf, fallback_tex);
         }
+        if (fallback_tex) g_object_unref(fallback_tex);
         g_free(url);
         g_free(alt);
     }
     else if (strcmp(kind, "CLIP_FALLBACK_IMG") == 0) {
-        GdkDisplay *disp = gdk_display_get_default();
-        GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
-        if (cb && ctx->clipboard_enabled) {
-            if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
-            gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_clipboard_texture_ready, ctx);
+        GdkTexture *fallback_tex = take_clip_html_fallback(ctx, buf);
+        if (fallback_tex) {
+            emocon_save_clipboard_texture(ctx, fallback_tex);
+            g_object_unref(fallback_tex);
+        } else {
+            GdkDisplay *disp = gdk_display_get_default();
+            GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+            if (cb && ctx->clipboard_enabled) {
+                if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
+                gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_clipboard_texture_ready, ctx);
+            }
         }
     }
     else if (strcmp(kind, "OPEN_EDITOR") == 0) {
@@ -3006,6 +3114,7 @@ void emocon_host_close(uint64_t handle) {
     g_free(ctx->sheet_val_id);
     g_free(ctx->sheet_chars);
     g_free(ctx->sheet_hover);
+    if (ctx->clip_html_fallbacks) g_hash_table_destroy(ctx->clip_html_fallbacks);
     if (ctx->section_widgets) g_hash_table_destroy(ctx->section_widgets);
     if (ctx->nav_cells) g_ptr_array_free(ctx->nav_cells, TRUE);
     g_queue_clear_full(&ctx->cmd_queue, g_free);

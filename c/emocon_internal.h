@@ -98,6 +98,10 @@ typedef struct {
     bool gif_pending_invert;
     char *last_auto_gif_url;
     gint64 last_auto_gif_us;
+    guint gif_sync_retry_id;
+    int gif_sync_retry_count;
+    GHashTable *clip_html_fallbacks;
+    uint64_t clip_html_seq;
     uint64_t gif_dl_seq;
 
     GtkWidget *footer_label;
@@ -203,6 +207,7 @@ void emocon_apply_theme(AppCtx *ctx);
 void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in);
 void emocon_sync_cols_for_width(AppCtx *ctx, int w);
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool invert_close);
+void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex);
 void emocon_arm_clip_suppress(AppCtx *ctx);
 bool emocon_finish_clipboard_paste_delivery(AppCtx *ctx, bool had_focus, bool should_close, const char *pasted_msg, const char *copied_msg);
 void emocon_flush_pending_edit(AppCtx *ctx);
@@ -274,6 +279,7 @@ void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
 void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard);
 void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
+void emocon_gif_download_url_with_fallback(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, GdkTexture *fallback_tex);
 void emocon_gif_http_search(AppCtx *ctx, const char *provider, const char *url);
 void emocon_gif_apply_online_results(AppCtx *ctx, char *buf);
 void emocon_gif_open_file_chooser(AppCtx *ctx);
