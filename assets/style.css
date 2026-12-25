@@ -923,20 +923,32 @@ window.emocon-root.light .emocon-cell-selected {
 }
 
 .emocon-gif-thumb {
-  border-radius: 7px 7px 0 0;
+  border-radius: 7px;
   background-color: #0b0b0b;
 }
 
-.emocon-gif-bar {
-  padding: 3px 6px 4px 7px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+.emocon-gif-actions {
+  margin: 4px;
+  padding: 1px 2px;
+  border-radius: 6px;
+  background-color: rgba(14, 14, 14, 0.78);
+  opacity: 0;
+  transition: opacity 100ms ease;
 }
 
-.emocon-gif-title {
+.emocon-gif-card:hover .emocon-gif-actions,
+.emocon-gif-actions.always-show {
+  opacity: 1;
+}
+
+.emocon-gif-actions .emocon-card-icon,
+window.emocon-root.light .emocon-gif-actions .emocon-card-icon {
   color: #e4e4e4;
-  font-size: 11px;
-  font-weight: 500;
-  min-width: 0;
+}
+
+.emocon-gif-actions .emocon-card-icon.pinned,
+window.emocon-root.light .emocon-gif-actions .emocon-card-icon.pinned {
+  color: #C81E32;
 }
 
 .emocon-gif-empty {
@@ -1075,14 +1087,6 @@ window.emocon-root.light .emocon-gif-card:hover {
 
 window.emocon-root.light .emocon-gif-thumb {
   background-color: #e8e8e8;
-}
-
-window.emocon-root.light .emocon-gif-bar {
-  border-top-color: rgba(0, 0, 0, 0.07);
-}
-
-window.emocon-root.light .emocon-gif-title {
-  color: #181818;
 }
 
 window.emocon-root.light .emocon-gif-empty {

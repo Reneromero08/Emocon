@@ -1737,6 +1737,7 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 gtk_widget_set_hexpand(card, TRUE);
                 gtk_widget_set_overflow(card, GTK_OVERFLOW_HIDDEN);
 
+                GtkWidget *ov = gtk_overlay_new();
                 GtkWidget *body_btn = gtk_button_new();
                 gtk_widget_add_css_class(body_btn, "emocon-card-body");
                 gtk_widget_set_can_focus(body_btn, FALSE);
@@ -1750,17 +1751,13 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 if (!is_trash) {
                     emocon_gif_attach_drag_source(body_btn, chars);
                 }
-                gtk_box_append(GTK_BOX(card), body_btn);
+                gtk_overlay_set_child(GTK_OVERLAY(ov), body_btn);
 
                 GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-                gtk_widget_add_css_class(bar, "emocon-gif-bar");
-                GtkWidget *tl = gtk_label_new(g_title[0] ? g_title : "GIF");
-                gtk_widget_add_css_class(tl, "emocon-gif-title");
-                gtk_label_set_xalign(GTK_LABEL(tl), 0.0f);
-                gtk_label_set_ellipsize(GTK_LABEL(tl), PANGO_ELLIPSIZE_END);
-                gtk_label_set_max_width_chars(GTK_LABEL(tl), 1);
-                gtk_widget_set_hexpand(tl, TRUE);
-                gtk_box_append(GTK_BOX(bar), tl);
+                gtk_widget_add_css_class(bar, "emocon-gif-actions");
+                if (is_trash) gtk_widget_add_css_class(bar, "always-show");
+                gtk_widget_set_halign(bar, GTK_ALIGN_END);
+                gtk_widget_set_valign(bar, GTK_ALIGN_START);
 
                 if (is_trash) {
                     gtk_box_append(GTK_BOX(bar), make_card_action_icon(
@@ -1789,9 +1786,10 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                         emocon_draw_icon_trash, NULL,
                         G_CALLBACK(on_card_del_clicked)));
                 }
-                gtk_box_append(GTK_BOX(card), bar);
+                gtk_overlay_add_overlay(GTK_OVERLAY(ov), bar);
+                gtk_box_append(GTK_BOX(card), ov);
                 gtk_box_append(GTK_BOX(m_cols[best_c]), card);
-                m_col_h[best_c] += th + 30;
+                m_col_h[best_c] += th + 8;
                 cur_gif_count++;
                 g_free(val_id); g_free(chars); g_free(hover);
                 continue;

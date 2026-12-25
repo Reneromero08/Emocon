@@ -1419,24 +1419,18 @@ void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
         GtkWidget *btn = gtk_button_new();
         gtk_widget_add_css_class(btn, "emocon-gif-card");
         gtk_widget_set_can_focus(btn, FALSE);
-        GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_widget_set_overflow(btn, GTK_OVERFLOW_HIDDEN);
+
         GtkWidget *pic = gtk_picture_new();
         gtk_picture_set_content_fit(GTK_PICTURE(pic), GTK_CONTENT_FIT_COVER);
         gtk_picture_set_can_shrink(GTK_PICTURE(pic), TRUE);
         gtk_widget_add_css_class(pic, "emocon-gif-thumb");
         gtk_widget_set_size_request(pic, 0, th);
+        gtk_widget_set_hexpand(pic, TRUE);
         gtk_widget_set_overflow(pic, GTK_OVERFLOW_HIDDEN);
-        gtk_box_append(GTK_BOX(vbox), pic);
+        gtk_button_set_child(GTK_BUTTON(btn), pic);
 
-        GtkWidget *tl = gtk_label_new(title[0] ? title : "Save to Vault");
-        gtk_widget_add_css_class(tl, "emocon-gif-title");
-        gtk_label_set_xalign(GTK_LABEL(tl), 0.0f);
-        gtk_label_set_ellipsize(GTK_LABEL(tl), PANGO_ELLIPSIZE_END);
-        gtk_label_set_max_width_chars(GTK_LABEL(tl), 1);
-        gtk_box_append(GTK_BOX(vbox), tl);
-        gtk_button_set_child(GTK_BUTTON(btn), vbox);
-
-        /* Wire both click AND keyboard navigation (Ctrl+Arrows + Enter -> save to Vault) */
+        /* Wire both click AND keyboard navigation (Ctrl+Arrows + Enter -> save & paste) */
         emocon_attach_cell_data(ctx, btn, "gif_online", title[0] ? title : "GIF", gif_url, tags);
         OnlineHitData *od = g_new0(OnlineHitData, 1);
         od->ctx = ctx;
@@ -1445,7 +1439,7 @@ void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
         od->tags = g_strdup(tags);
         g_signal_connect_data(btn, "clicked", G_CALLBACK(on_online_hit_clicked), od, online_hit_free, 0);
         gtk_box_append(GTK_BOX(col_boxes[best_c]), btn);
-        col_h[best_c] += th + 28;
+        col_h[best_c] += th + 8;
 
         if (sess && prev_url && (g_str_has_prefix(prev_url, "https://") || g_str_has_prefix(prev_url, "http://"))) {
             char *clean_fn = g_strdup_printf("%s.gif", id);
