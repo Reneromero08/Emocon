@@ -77,7 +77,8 @@ echo "[pre-commit] 5/7 Running Blood unit, protocol, and 3,943-emoji font tests 
 make test
 
 echo "[pre-commit] 6/7 Checking Blood lint for unwired exports / shadowed params..."
-if PATH="$HOME/.blood/bin:$PATH" blood lint 2>&1 | grep -E "unwired_export|shadowed_param|needless_clone|unmarked_copy"; then
+LINT_OUT=$(PATH="$HOME/.blood/bin:$PATH" blood lint 2>&1 || true)
+if printf '%s\n' "$LINT_OUT" | grep -E "unwired_export|shadowed_param|needless_clone|unmarked_copy"; then
     echo "FAIL: Actionable blood lint warning found." >&2
     exit 1
 fi

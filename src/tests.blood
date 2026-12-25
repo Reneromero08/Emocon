@@ -1096,16 +1096,16 @@ test "gif_vault_parser_protocol_and_online_parsers" {
         assert !(try { std.sys.Fs.exists(orphan_gif)? } catch { std.sys.IoError { .. } => true })
 
         // 6. Online URL builder (empty key -> empty URL = zero network!) + KLIPY & GIPHY offline JSON parsers
-        assert build_online_gif_url("klipy", "", "cat dance", "medium", 20).is_empty()
-        let kurl = build_online_gif_url("klipy", "key123", "cat dance!", "medium", 20)
+        assert build_online_gif_url_page("klipy", "", "cat dance", "medium", 20, "").is_empty()
+        let kurl = build_online_gif_url_page("klipy", "key123", "cat dance!", "medium", 20, "")
         assert kurl.contains("api.klipy.com/v2/search") && kurl.contains("q=cat+dance%21")
-        let kfeat = build_online_gif_url("klipy", "key123", "", "medium", 20)
+        let kfeat = build_online_gif_url_page("klipy", "key123", "", "medium", 20, "")
         assert kfeat.contains("api.klipy.com/v2/featured")
-        let gurl = build_online_gif_url("giphy", "gkey", "hello world", "high", 15)
+        let gurl = build_online_gif_url_page("giphy", "gkey", "hello world", "high", 15, "")
         assert gurl.contains("api.giphy.com/v1/gifs/search") && gurl.contains("rating=g")
 
         let klipy_mock = "{\"results\":[{\"id\":\"k1\",\"content_description\":\"Happy Cat\",\"tags\":[\"cat\",\"happy\"],\"media_formats\":{\"tinygif\":{\"url\":\"https://cdn.klipy.com/k1-tiny.gif\",\"dims\":[160,120],\"size\":40000},\"gif\":{\"url\":\"https://cdn.klipy.com/k1.gif\",\"dims\":[480,360],\"size\":320000}}}]}"
-        let khits = parse_klipy_json(klipy_mock)
+        let khits = parse_klipy_page(klipy_mock).hits
         assert khits.len() == 1
         assert khits[0].id == "k1" && khits[0].title == "Happy Cat"
         assert khits[0].preview_url == "https://cdn.klipy.com/k1-tiny.gif"
@@ -1113,7 +1113,7 @@ test "gif_vault_parser_protocol_and_online_parsers" {
         assert khits[0].width == 480 && khits[0].height == 360
 
         let giphy_mock = "{\"data\":[{\"id\":\"g1\",\"title\":\"Party Parrot\",\"images\":{\"fixed_width_small\":{\"url\":\"https://media.giphy.com/g1-sm.gif\",\"width\":\"100\",\"height\":\"80\",\"size\":\"25000\"},\"original\":{\"url\":\"https://media.giphy.com/g1.gif\",\"width\":\"400\",\"height\":\"320\",\"size\":\"250000\"}}}]}"
-        let ghits = parse_giphy_json(giphy_mock)
+        let ghits = parse_giphy_page(giphy_mock).hits
         assert ghits.len() == 1
         assert ghits[0].id == "g1" && ghits[0].title == "Party Parrot"
         assert ghits[0].gif_url == "https://media.giphy.com/g1.gif"
@@ -1523,6 +1523,81 @@ test "gif_cache_pruning_trash_ghosts_and_html_edge_cases" {
         assert unk == "STATUS" && !is_gif_pinned(gidx, pid_gif)
         let (rdk, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, "REDO"))
         assert rdk == "STATUS" && is_gif_pinned(gidx, pid_gif)
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "online_gif_pagination_and_protocol" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-page-test-"
+        tmp.push(pid)
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let _ = try { std.sys.Fs.make_dir_all(clip_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(gif_dir)? } catch { std.sys.IoError { .. } => () }
+
+        assert ONLINE_GIF_PAGE_LIMIT == 40
+
+        // 1. URL builder with pagination cursors (GIPHY offset & KLIPY pos)
+        let gp1 = build_online_gif_url_page("giphy", "gk", "cat", "medium", 40, "")
+        assert gp1.contains("limit=40") && !gp1.contains("&offset=")
+        let gp2 = build_online_gif_url_page("giphy", "gk", "cat", "medium", 40, "40")
+        assert gp2.contains("limit=40&offset=40")
+        let gp_bad = build_online_gif_url_page("giphy", "gk", "cat", "medium", 40, "notanumber")
+        assert !gp_bad.contains("&offset=")
+        let gp_cap = build_online_gif_url_page("giphy", "gk", "cat", "medium", 40, "5000")
+        assert !gp_cap.contains("&offset=")
+
+        let kp1 = build_online_gif_url_page("klipy", "kk", "dog", "medium", 40, "")
+        assert kp1.contains("limit=40") && !kp1.contains("&pos=")
+        let kp2 = build_online_gif_url_page("klipy", "kk", "dog", "medium", 40, "CAIQ_PAGE2")
+        assert kp2.contains("&pos=CAIQ_PAGE2")
+        let kp_zero = build_online_gif_url_page("klipy", "kk", "dog", "medium", 40, "0")
+        assert !kp_zero.contains("&pos=")
+
+        // 2. GIPHY & KLIPY page cursor extraction (middle page vs end page vs 4999 cap)
+        let g_mid = "{\"data\":[{\"id\":\"g1\",\"title\":\"Cat\",\"images\":{\"original\":{\"url\":\"https://media.giphy.com/g1.gif\",\"width\":\"200\",\"height\":\"150\",\"size\":\"10000\"}}}],\"pagination\":{\"total_count\":120,\"count\":40,\"offset\":40}}"
+        let pg_mid = parse_giphy_page(g_mid)
+        assert pg_mid.hits.len() == 1 && pg_mid.next_cursor == "80"
+
+        let g_end = "{\"data\":[{\"id\":\"g2\",\"title\":\"Last\",\"images\":{\"original\":{\"url\":\"https://media.giphy.com/g2.gif\",\"width\":\"200\",\"height\":\"150\",\"size\":\"10000\"}}}],\"pagination\":{\"total_count\":80,\"count\":40,\"offset\":40}}"
+        assert parse_giphy_page(g_end).next_cursor.is_empty()
+
+        let g_cap = "{\"data\":[{\"id\":\"g3\",\"title\":\"Cap\",\"images\":{\"original\":{\"url\":\"https://media.giphy.com/g3.gif\",\"width\":\"200\",\"height\":\"150\",\"size\":\"10000\"}}}],\"pagination\":{\"total_count\":99999,\"count\":40,\"offset\":4960}}"
+        assert parse_giphy_page(g_cap).next_cursor.is_empty()
+
+        let k_mid = "{\"results\":[{\"id\":\"k1\",\"title\":\"Dog\",\"media_formats\":{\"gif\":{\"url\":\"https://cdn.klipy.com/k1.gif\",\"dims\":[200,150],\"size\":10000}}}],\"next\":\"CAIQ_2\"}"
+        let pk_mid = parse_klipy_page(k_mid)
+        assert pk_mid.hits.len() == 1 && pk_mid.next_cursor == "CAIQ_2"
+
+        let k_end = "{\"results\":[{\"id\":\"k2\",\"title\":\"End\",\"media_formats\":{\"gif\":{\"url\":\"https://cdn.klipy.com/k2.gif\",\"dims\":[200,150],\"size\":10000}}}],\"next\":\"0\"}"
+        assert parse_klipy_page(k_end).next_cursor.is_empty()
+
+        // 3. Host protocol roundtrip for paginated GIF_ONLINE_QUERY & GIF_ONLINE_PARSE
+        let cfg = sanitize_config(Config { gif_provider: "giphy", gif_api_key: "demo-key" })
+        let cidx = ClipIndex {}
+        let gidx = GifIndex {}
+        let undo_st = UndoState {}
+        let (qk, qp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t40\t7\t1"))
+        assert qk == "GIF_HTTP_SEARCH"
+        assert qp.starts_with("giphy\t7\t1\thttps://api.giphy.com/v1/gifs/search?")
+        assert qp.contains("limit=40&offset=40")
+
+        let jtmp = std.path.join(tmp, "giphy_p2.json")
+        let _ = try { std.sys.write_text(jtmp, g_mid)? } catch { std.sys.IoError { .. } => () }
+        let pcmd = "GIF_ONLINE_PARSE\tgiphy\t"; pcmd.push(jtmp); pcmd.push("\t7\t1")
+        let (pk, pp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, pcmd))
+        assert pk == "GIF_ONLINE_RESULTS"
+        assert pp.starts_with("M\t7\t1\t80\nR\tg1\tCat\t")
+        assert !(try { std.sys.Fs.exists(jtmp)? } catch { std.sys.IoError { .. } => true })
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }

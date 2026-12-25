@@ -1397,25 +1397,41 @@ pub fn handle_host_cmd(
         resp.push(gif_file_path(gif_dir, parts[1]))
         return reply_str("OPEN_EDITOR", resp)
     } else if op == "GIF_ONLINE_QUERY" && parts.len() >= 2 {
-        let url = build_online_gif_url(cfg.gif_provider, cfg.gif_api_key, unescape_tsv(parts[1]), cfg.gif_content_filter, 20)
+        let cur = if parts.len() >= 3 { unescape_tsv(parts[2]) } else { "" }
+        let seq = if parts.len() >= 4 { parts[3].clone() } else { "0" }
+        let app = if parts.len() >= 5 { parts[4].clone() } else { "0" }
+        let url = build_online_gif_url_page(cfg.gif_provider, cfg.gif_api_key, unescape_tsv(parts[1]), cfg.gif_content_filter, ONLINE_GIF_PAGE_LIMIT, cur)
         if url.is_empty() {
             return reply_str("STATUS", "Add a KLIPY or GIPHY key in Settings for online search (or + Add local/URL GIFs)")
         }
         let resp = cfg.gif_provider.clone()
+        resp.push("\t")
+        resp.push(seq)
+        resp.push("\t")
+        resp.push(app)
         resp.push("\t")
         resp.push(url)
         return reply_str("GIF_HTTP_SEARCH", resp)
     } else if op == "GIF_ONLINE_PARSE" && parts.len() >= 3 {
         let prov = parts[1]
         let jpath = parts[2]
+        let seq = if parts.len() >= 4 { parts[3].clone() } else { "0" }
+        let app = if parts.len() >= 5 { parts[4].clone() } else { "0" }
         let raw_json = try { std.sys.Fs.read_text(jpath)? } catch {
             std.sys.IoError { .. } => "",
             std.Malformed { .. } => "",
         }
         let _ = try { std.sys.Fs.remove(jpath)? } catch { std.sys.IoError { .. } => () }
-        let hits = if prov == "giphy" { parse_giphy_json(raw_json) } else { parse_klipy_json(raw_json) }
-        let b = std.bytes.Bytes.with_capacity(4096)
-        for h in hits {
+        let page = if prov == "giphy" { parse_giphy_page(raw_json) } else { parse_klipy_page(raw_json) }
+        let b = std.bytes.Bytes.with_capacity(8192)
+        b.push_str("M\t")
+        b.push_str(seq)
+        b.push_str("\t")
+        b.push_str(app)
+        b.push_str("\t")
+        b.push_str(escape_tsv(page.next_cursor))
+        b.push_str("\n")
+        for h in page.hits {
             b.push_str("R\t")
             b.push_str(escape_tsv(h.id))
             b.push_str("\t")

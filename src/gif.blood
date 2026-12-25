@@ -4,6 +4,7 @@ pub const MAX_GIF_FILE_BYTES: u64 = 26214400u64 // 25 MB per GIF cap
 pub const MAX_GIF_TRASH: u64 = 25
 pub const MAX_GIF_CACHE_THUMBS: u64 = 120
 pub const MAX_GIF_CACHE_BYTES: u64 = 67108864u64 // 64 MB online thumbnail cache cap
+pub const ONLINE_GIF_PAGE_LIMIT: u64 = 40 // 40 GIFs per single API call (1 quota unit)
 
 @derive(Copy, Eq)
 pub struct GifDims {
@@ -53,6 +54,11 @@ pub struct OnlineGifHit {
     pub tags: Vec<str> = []
 }
 
+pub struct OnlineGifPage {
+    pub hits: Vec<OnlineGifHit> = []
+    pub next_cursor: str = ""
+}
+
 @derive(std.Json)
 struct KlipyMediaObj {
     url: str = ""
@@ -80,6 +86,7 @@ struct KlipyResult {
 @derive(std.Json)
 struct KlipyResp {
     results: Vec<KlipyResult> = []
+    next: str = ""
 }
 
 @derive(std.Json)
@@ -104,9 +111,17 @@ struct GiphyResult {
     images: GiphyImages = GiphyImages {}
 }
 
+@derive(std.Json, Copy)
+struct GiphyPagination {
+    total_count: u64 = 0
+    count: u64 = 0
+    offset: u64 = 0
+}
+
 @derive(std.Json)
 struct GiphyResp {
     data: Vec<GiphyResult> = []
+    pagination: Option<GiphyPagination> = .None
 }
 
 pub fn gif_vault_dir() -> str needs { std.sys.Env } {
@@ -1020,13 +1035,14 @@ pub fn url_encode_query(s: str) -> str {
     try { out.to_str()? } catch { std.Malformed { .. } => "" }
 }
 
-pub fn build_online_gif_url(provider: str, api_key: str, query: str, content_filter: str, limit: u64) -> str {
+pub fn build_online_gif_url_page(provider: str, api_key: str, query: str, content_filter: str, limit: u64, cursor: str) -> str {
     let key = api_key.trim()
     if key.is_empty() {
         return ""
     }
-    let lim = std.num.clamp(if limit == 0 { 20 } else { limit }, 1, 50)
+    let lim = std.num.clamp(if limit == 0 { ONLINE_GIF_PAGE_LIMIT } else { limit }, 1, 50)
     let q = query.trim()
+    let cur = cursor.trim()
     if provider == "giphy" {
         let rating = if content_filter == "high" { "g" } else if content_filter == "low" { "pg-13" } else if content_filter == "off" { "r" } else { "pg" }
         let u = if q.is_empty() {
@@ -1041,6 +1057,11 @@ pub fn build_online_gif_url(provider: str, api_key: str, query: str, content_fil
         }
         u.push("&limit=")
         u.push(std.json.encode(lim))
+        let off = parse_u64_or_zero(cur)
+        if off > 0 && off < 4999 {
+            u.push("&offset=")
+            u.push(std.json.encode(off))
+        }
         u.push("&rating=")
         u.push(rating)
         return u
@@ -1063,15 +1084,19 @@ pub fn build_online_gif_url(provider: str, api_key: str, query: str, content_fil
     }
     u.push("&limit=")
     u.push(std.json.encode(lim))
+    if !cur.is_empty() && cur != "0" {
+        u.push("&pos=")
+        u.push(url_encode_query(cur))
+    }
     u.push("&media_filter=gif,mediumgif,tinygif,nanogif&contentfilter=")
     u.push(cf)
     u
 }
 
-pub fn parse_klipy_json(raw: str) -> Vec<OnlineGifHit> {
+pub fn parse_klipy_page(raw: str) -> OnlineGifPage {
     let out: Vec<OnlineGifHit> = []
     let decoded = try { std.json.decode<KlipyResp>(raw)? } catch {
-        std.json.Bad { .. } => return out,
+        std.json.Bad { .. } => return OnlineGifPage {},
     }
     for r in decoded.results {
         let full = if r.media_formats.gif is .Some(m) && !m.url.is_empty() {
@@ -1110,7 +1135,9 @@ pub fn parse_klipy_json(raw: str) -> Vec<OnlineGifHit> {
             tags: r.tags.clone(),
         })
     }
-    out
+    let nxt = decoded.next.trim()
+    let next_cursor = if !out.is_empty() && !nxt.is_empty() && nxt != "0" { nxt } else { "" }
+    OnlineGifPage { hits: move out, next_cursor: next_cursor }
 }
 
 fn parse_u64_or_zero(s: str) -> u64 {
@@ -1120,10 +1147,10 @@ fn parse_u64_or_zero(s: str) -> u64 {
     }
 }
 
-pub fn parse_giphy_json(raw: str) -> Vec<OnlineGifHit> {
+pub fn parse_giphy_page(raw: str) -> OnlineGifPage {
     let out: Vec<OnlineGifHit> = []
     let decoded = try { std.json.decode<GiphyResp>(raw)? } catch {
-        std.json.Bad { .. } => return out,
+        std.json.Bad { .. } => return OnlineGifPage {},
     }
     for r in decoded.data {
         let full = if r.images.original is .Some(m) && !m.url.is_empty() {
@@ -1152,5 +1179,14 @@ pub fn parse_giphy_json(raw: str) -> Vec<OnlineGifHit> {
             tags: [],
         })
     }
-    out
+    let next_cursor = ""
+    if !out.is_empty() {
+        if decoded.pagination is .Some(pg) {
+            let next_off = pg.offset + pg.count
+            if pg.count > 0 && next_off < pg.total_count && next_off < 4999 {
+                next_cursor = std.json.encode(next_off)
+            }
+        }
+    }
+    OnlineGifPage { hits: move out, next_cursor: next_cursor }
 }

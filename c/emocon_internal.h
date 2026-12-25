@@ -89,10 +89,24 @@ typedef struct {
 
     /* GIF runtime & async HTTP state */
     GtkWidget *gif_online_box;
+    GtkWidget *gif_online_masonry;
+    GtkWidget *gif_online_cols[8];
+    int gif_online_col_h[8];
+    int gif_online_ncols;
+    GtkWidget *gif_load_more_btn;
     GPtrArray *gif_slots;
     void *soup_session;
     GCancellable *gif_cancellable;
     GCancellable *gif_search_cancellable;
+    GCancellable *gif_thumb_cancellable;
+    guint gif_online_debounce_id;
+    uint64_t gif_search_seq;
+    char *gif_online_query;
+    char *gif_online_next_cursor;
+    char *gif_pending_cache_key;
+    bool gif_online_loading_more;
+    GHashTable *gif_online_seen_ids;
+    GHashTable *gif_online_cache;
     char *saved_clip_text;
     GdkTexture *saved_clip_tex;
     bool gif_clip_active;
@@ -295,7 +309,10 @@ void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, co
 void emocon_gif_download_and_pin_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
 void emocon_gif_download_and_deliver_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, bool invert_close);
 void emocon_gif_download_url_with_fallback(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, GdkTexture *fallback_tex);
-void emocon_gif_http_search(AppCtx *ctx, const char *provider, const char *url);
+void emocon_gif_schedule_online_query(AppCtx *ctx, const char *query);
+void emocon_gif_reset_online_view(AppCtx *ctx);
+void emocon_gif_clear_online_cache(AppCtx *ctx);
+void emocon_gif_http_search(AppCtx *ctx, const char *provider, uint64_t seq, bool append, const char *url);
 void emocon_gif_apply_online_results(AppCtx *ctx, char *buf);
 void emocon_gif_open_file_chooser(AppCtx *ctx);
 void emocon_gif_cleanup(AppCtx *ctx);

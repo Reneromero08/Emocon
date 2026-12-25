@@ -307,6 +307,7 @@ static void on_gif_prov_btn(GtkButton *btn, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     const char *p = (const char *)g_object_get_data(G_OBJECT(btn), "gif_prov");
     snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "%s", p);
+    emocon_gif_clear_online_cache(ctx);
     emocon_set_setting(ctx, "gif_provider", p);
     emocon_sync_settings_ui(ctx);
 }
@@ -329,6 +330,7 @@ static void on_gif_api_save(GtkWidget *w, gpointer data) {
     g_free(ctx->gif_api_key);
     ctx->gif_api_key = trimmed;
     ctx->gif_api_editing = false;
+    emocon_gif_clear_online_cache(ctx);
     char *ek = emocon_escape_tsv(ctx->gif_api_key);
     emocon_set_setting(ctx, "gif_api_key", ek);
     g_free(ek);
@@ -362,6 +364,7 @@ static void on_gif_api_remove(GtkButton *btn, gpointer data) {
     g_free(ctx->gif_api_key);
     ctx->gif_api_key = g_strdup("");
     ctx->gif_api_editing = false;
+    emocon_gif_clear_online_cache(ctx);
     emocon_set_setting(ctx, "gif_api_key", "");
     emocon_sync_settings_ui(ctx);
     if (strcmp(ctx->page, "gifs") == 0) {
@@ -478,6 +481,7 @@ void emocon_close_overlays(AppCtx *ctx) {
         if (trimmed[0]) {
             g_free(ctx->gif_api_key);
             ctx->gif_api_key = trimmed;
+            emocon_gif_clear_online_cache(ctx);
             char *ek = emocon_escape_tsv(ctx->gif_api_key);
             emocon_set_setting(ctx, "gif_api_key", ek);
             g_free(ek);

@@ -1663,13 +1663,11 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
 
             if (strcmp(skind, "gif_online") == 0) {
                 ctx->gif_online_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-                GtkWidget *loading = gtk_label_new("Loading online GIFs…");
+                GtkWidget *loading = gtk_label_new(ctx->query[0] ? "Searching online GIFs…" : "Loading online GIFs…");
                 gtk_widget_add_css_class(loading, "emocon-gif-empty");
                 gtk_box_append(GTK_BOX(ctx->gif_online_box), loading);
                 gtk_box_append(GTK_BOX(dest), ctx->gif_online_box);
-                char *eq = emocon_escape_tsv(ctx->query);
-                emocon_queue_cmdf(ctx, "GIF_ONLINE_QUERY\t%s", eq);
-                g_free(eq);
+                emocon_gif_schedule_online_query(ctx, ctx->query);
                 continue;
             }
             if (strcmp(skind, "gif") == 0 || strcmp(skind, "gif_trash") == 0) {
@@ -2177,7 +2175,7 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
     double saved_v = (preserve_scroll && adj) ? gtk_adjustment_get_value(adj) : 0.0;
     int prev_sel = preserve_scroll ? ctx->sel_idx : 0;
     emocon_gif_clear_slots(ctx);
-    ctx->gif_online_box = NULL;
+    emocon_gif_reset_online_view(ctx);
     emocon_clear_box(ctx->recents_box);
     emocon_clear_box(ctx->main_box);
     if (ctx->section_widgets) g_hash_table_remove_all(ctx->section_widgets);
@@ -2420,6 +2418,10 @@ void emocon_hide_or_quit(AppCtx *ctx) {
     if (ctx->reinforce_pos_id) {
         g_source_remove(ctx->reinforce_pos_id);
         ctx->reinforce_pos_id = 0;
+    }
+    if (ctx->gif_online_debounce_id) {
+        g_source_remove(ctx->gif_online_debounce_id);
+        ctx->gif_online_debounce_id = 0;
     }
     emocon_flush_pending_edit(ctx);
     if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
@@ -3074,10 +3076,21 @@ void emocon_host_apply_response(
         }
     }
     else if (strcmp(kind, "GIF_HTTP_SEARCH") == 0) {
-        char *t1 = strchr(buf, '\t');
-        if (t1) {
-            *t1 = '\0';
-            emocon_gif_http_search(ctx, buf, t1 + 1);
+        char *f[4] = { NULL, NULL, NULL, NULL };
+        char *p = buf;
+        int fi = 0;
+        while (fi < 4 && p) {
+            f[fi++] = p;
+            char *tb = strchr(p, '\t');
+            if (tb) { *tb = '\0'; p = tb + 1; }
+            else p = NULL;
+        }
+        if (fi == 4 && f[0] && f[3]) {
+            uint64_t seq = (uint64_t)strtoull(f[1], NULL, 10);
+            bool app = (f[2][0] == '1');
+            emocon_gif_http_search(ctx, f[0], seq, app, f[3]);
+        } else if (fi == 2 && f[0] && f[1]) {
+            emocon_gif_http_search(ctx, f[0], 0, false, f[1]);
         }
     }
     else if (strcmp(kind, "GIF_ONLINE_RESULTS") == 0) {
@@ -3165,6 +3178,7 @@ void emocon_host_apply_response(
     }
     else if (strcmp(kind, "CONFIG") == 0) {
         emocon_parse_config_kv(ctx, buf);
+        emocon_gif_clear_online_cache(ctx);
         emocon_sync_cols_for_width(ctx, ctx->panel_w);
         emocon_apply_theme(ctx);
         emocon_sync_settings_ui(ctx);
