@@ -592,6 +592,19 @@ test "host_protocol_end_to_end_edge_cases" {
         assert wk2 == "EDIT_WATCH_ID" && !wp2.is_empty() && wp2 != wp1
         assert load_clip_text(clip_dir, wp2) == "edited pinned clip v2"
         assert is_clip_pinned(clip_idx, wp2)
+        // Opening another clip in editor prunes previous working copy; CLIP_CLEAR wipes clip working copies; load_clip_index wipes all edit/ files
+        let vc2_cmd = "VIEW_CLIP\t"; vc2_cmd.push(wp2)
+        let (_, vcp2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, vc2_cmd))
+        let vc2_parts = vcp2.split("\t")
+        assert vc2_parts.len() == 3
+        assert !(try { std.sys.Fs.exists(vcparts[2])? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.exists(vc2_parts[2])? } catch { std.sys.IoError { .. } => false })
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "CLIP_CLEAR")
+        assert !(try { std.sys.Fs.exists(vc2_parts[2])? } catch { std.sys.IoError { .. } => true })
+        let stale_edit = std.path.join(std.path.join(clip_dir, "edit"), "stale-snippet.txt")
+        let _ = try { std.sys.write_text(stale_edit, "stale")? } catch { std.sys.IoError { .. } => () }
+        let _ = load_clip_index(clip_dir)
+        assert !(try { std.sys.Fs.exists(stale_edit)? } catch { std.sys.IoError { .. } => true })
 
         // 3. Quick-saving two text clips with identical 40-byte prefix NEVER overwrites!
         assert ingest_clip_text(clip_dir, mut clip_idx, "https://github.com/Reneromero08/Emocon/pull/1 first version", 25)

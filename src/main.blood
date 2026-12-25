@@ -136,6 +136,7 @@ pub fn main() -> u8 {
             }
             EmoconHost.close(handle)
         }
+        let _ = prune_clip_edit_files(clip_dir, "", false)
         0
     }
 }

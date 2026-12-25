@@ -794,6 +794,7 @@ pub fn handle_host_cmd(
             let fname = "clip-"
             fname.push(parts[1])
             fname.push(".txt")
+            let _ = prune_clip_edit_files(clip_dir, fname, false)
             let path = std.path.join(edit_dir, fname)
             let _ = try { std.sys.write_text(path, body)? } catch { std.sys.IoError { .. } => () }
             let resp = "clip\t"
@@ -923,6 +924,7 @@ pub fn handle_host_cmd(
             let _ = try { std.sys.Fs.make_dir_all(edit_dir)? } catch { std.sys.IoError { .. } => () }
             let fname = fnv1a_hex(std.bytes.of_str(title))
             fname.push(".txt")
+            let _ = prune_clip_edit_files(clip_dir, fname, false)
             let path = std.path.join(edit_dir, fname)
             let _ = try { std.sys.write_text(path, body)? } catch { std.sys.IoError { .. } => () }
             let resp = "snippet\t"
