@@ -607,10 +607,23 @@ test "host_protocol_end_to_end_edge_cases" {
         assert (try { std.sys.Fs.exists(vc2_parts[2])? } catch { std.sys.IoError { .. } => false })
         let _ = try { std.sys.write_text(vc2_parts[2], "unpinned edited rehashed")? } catch { std.sys.IoError { .. } => () }
         let ucf_unp = "UPDATECLIP_FILE\t"; ucf_unp.push(unp_id); ucf_unp.push("\t"); ucf_unp.push(vc2_parts[2])
-        let (wku, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, ucf_unp))
-        assert wku == "EDIT_WATCH_ID"
-        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "CLIP_CLEAR")
+        let (wku, wpu) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, ucf_unp))
+        assert wku == "EDIT_WATCH_ID" && wpu != unp_id
+        // Reopening OR deleting using the stale pre-flush card ID still resolves to the just-saved re-hashed clip!
+        let stale_reopen = "VIEW_CLIP\t"; stale_reopen.push(unp_id)
+        let (srk, srp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, stale_reopen))
+        assert srk == "OPEN_EDITOR" && srp.contains(wpu)
+        let stale_del = "CLIP_DEL\t"; stale_del.push(unp_id)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, stale_del)
+        assert load_clip_text(clip_dir, wpu) == "unpinned edited rehashed"
+        let in_trash = false
+        for t in clip_idx.trash {
+            if t.id == wpu { in_trash = true }
+        }
+        assert in_trash
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "TRASH_EMPTY")
         assert !(try { std.sys.Fs.exists(vc2_parts[2])? } catch { std.sys.IoError { .. } => true })
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "CLIP_CLEAR")
         let stale_edit = std.path.join(std.path.join(clip_dir, "edit"), "stale-snippet.txt")
         let _ = try { std.sys.write_text(stale_edit, "stale")? } catch { std.sys.IoError { .. } => () }
         let _ = load_clip_index(clip_dir)

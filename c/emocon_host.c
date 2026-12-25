@@ -768,6 +768,7 @@ static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool invert_close) {
         g_timeout_add(130, clear_cell_flash_cb, g_object_ref(btn));
     }
     if (strcmp(d->kind, "clip") == 0) {
+        emocon_flush_pending_edit(d->ctx);
         emocon_queue_cmdf(d->ctx, "CLIP_PICK\t%s\t%d", d->val_id, invert_close ? 1 : 0);
         return;
     }
@@ -980,6 +981,7 @@ static void on_card_pin_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
     CardActionData *ad = (CardActionData *)data;
     if (!ad) return;
+    emocon_flush_pending_edit(ad->ctx);
     const char *pk = (strcmp(ad->kind, "snippet_img") == 0) ? "snippet" : ad->kind;
     char *ev = emocon_escape_tsv(ad->val_id);
     emocon_queue_cmdf(ad->ctx, "PIN\t%s\t%s", pk, ev);
@@ -1011,6 +1013,7 @@ static void on_card_save_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
     CardActionData *ad = (CardActionData *)data;
     if (!ad) return;
+    emocon_flush_pending_edit(ad->ctx);
     emocon_queue_cmdf(ad->ctx, "CLIP_SAVE_SNIP\t%s", ad->val_id);
     emocon_request_chips(ad->ctx, ad->ctx->page);
     emocon_request_view(ad->ctx, true);

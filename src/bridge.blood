@@ -90,6 +90,8 @@ pub struct UndoState {
     pub active_edit_kind: str = ""
     pub active_edit_id: str = ""
     pub active_edit_file: str = ""
+    pub last_rehashed_from: str = ""
+    pub last_rehashed_to: str = ""
 }
 
 fn push_item_line(mut b: std.bytes.Bytes, kind: str, val_id: str, chars: str, hover: str, span: u64, tone_cap: bool) {
@@ -647,6 +649,15 @@ fn prune_stale_clip_edits(clip_dir: str, clip_idx: ClipIndex, mut undo_st: UndoS
     let _ = prune_clip_edit_files(clip_dir, keep, true)
 }
 
+fn resolve_clip_id(clip_idx: ClipIndex, undo_st: UndoState, id: str) -> str {
+    if !is_clip_active_or_trashed(clip_idx, id)
+        && !undo_st.last_rehashed_to.is_empty()
+        && id == undo_st.last_rehashed_from {
+        return undo_st.last_rehashed_to.clone()
+    }
+    id.clone()
+}
+
 pub fn handle_host_cmd(
     cat: Catalog,
     mut cfg: Config,
@@ -672,21 +683,24 @@ pub fn handle_host_cmd(
         let payload = build_chips_payload(cat, cfg, clip_idx, parts[1])
         return reply_bytes("CHIPS", move payload)
     } else if op == "INFO" && parts.len() >= 5 {
-        let payload = build_item_info_payload(cat, cfg, clip_idx, parts[1], unescape_tsv(parts[2]))
+        let raw_val = unescape_tsv(parts[2])
+        let val = if parts[1] == "clip" { resolve_clip_id(clip_idx, undo_st, raw_val) } else { raw_val }
+        let payload = build_item_info_payload(cat, cfg, clip_idx, parts[1], val)
         return reply_bytes("INFO", move payload)
     } else if op == "RECENT" && parts.len() >= 3 {
         let rk = if parts[1] == "snippet_img" { "snippet" } else { parts[1] }
         record_recent(mut cfg, rk, unescape_tsv(parts[2]))
         try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
     } else if op == "PIN" && parts.len() >= 3 {
-        let val = unescape_tsv(parts[2])
+        let raw_val = unescape_tsv(parts[2])
         let pinned = if parts[1] == "clip" || parts[1] == "clip_img" {
-            let p = toggle_clip_pin(clip_dir, mut clip_idx, val, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            let cid = if parts[1] == "clip" { resolve_clip_id(clip_idx, undo_st, raw_val) } else { raw_val }
+            let p = toggle_clip_pin(clip_dir, mut clip_idx, cid, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
             p
         } else {
             let pk = if parts[1] == "snippet_img" { "snippet" } else { parts[1] }
-            let p = toggle_pin(mut cfg, pk, val)
+            let p = toggle_pin(mut cfg, pk, raw_val)
             try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
             p
         }
@@ -712,7 +726,8 @@ pub fn handle_host_cmd(
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         }
     } else if op == "CLIP_PICK" && parts.len() >= 3 {
-        let path = clip_file_path(clip_dir, parts[1])
+        let cid = resolve_clip_id(clip_idx, undo_st, parts[1])
+        let path = clip_file_path(clip_dir, cid)
         let resp = parts[2].clone()
         resp.push("\t")
         resp.push(path)
@@ -725,16 +740,17 @@ pub fn handle_host_cmd(
         resp.push(path)
         return reply_str("CLIP_DELIVER_IMG", resp)
     } else if op == "CLIP_DEL" && parts.len() >= 2 {
-        if trash_clip_item(clip_dir, mut clip_idx, parts[1]) {
+        let cid = resolve_clip_id(clip_idx, undo_st, parts[1])
+        if trash_clip_item(clip_dir, mut clip_idx, cid) {
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
-            undo_st.undo.push(UndoOp { action: "del", kind: "clip", id: parts[1].clone() })
+            undo_st.undo.push(UndoOp { action: "del", kind: "clip", id: cid })
             undo_st.redo = []
         }
     } else if op == "CLIP_CLEAR" {
         clear_clip_history(clip_dir, mut clip_idx)
         prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
     } else if op == "CLIP_SAVE_SNIP" && parts.len() >= 2 {
-        let clip_id = parts[1]
+        let clip_id = resolve_clip_id(clip_idx, undo_st, parts[1])
         let is_img = false
         let img_w: u64 = 0
         let img_h: u64 = 0
@@ -811,21 +827,22 @@ pub fn handle_host_cmd(
             try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
         }
     } else if op == "VIEW_CLIP" && parts.len() >= 2 {
-        let body = load_clip_text(clip_dir, parts[1])
+        let cid = resolve_clip_id(clip_idx, undo_st, parts[1])
+        let body = load_clip_text(clip_dir, cid)
         if !body.is_empty() {
             let edit_dir = std.path.join(clip_dir, "edit")
             let _ = try { std.sys.Fs.make_dir_all(edit_dir)? } catch { std.sys.IoError { .. } => () }
             let fname = "clip-"
-            fname.push(parts[1])
+            fname.push(cid)
             fname.push(".txt")
             let _ = prune_clip_edit_files(clip_dir, fname, false)
             let path = std.path.join(edit_dir, fname)
             let _ = try { std.sys.write_text(path, body)? } catch { std.sys.IoError { .. } => () }
             undo_st.active_edit_kind = "clip"
-            undo_st.active_edit_id = parts[1].clone()
+            undo_st.active_edit_id = cid.clone()
             undo_st.active_edit_file = fname
             let resp = "clip\t"
-            resp.push(parts[1])
+            resp.push(cid)
             resp.push("\t")
             resp.push(path)
             return reply_str("OPEN_EDITOR", resp)
@@ -836,9 +853,13 @@ pub fn handle_host_cmd(
         resp.push(path)
         return reply_str("OPEN_EDITOR", resp)
     } else if op == "UPDATECLIP_FILE" && parts.len() >= 3 {
-        let old_id = parts[1]
+        let old_id = resolve_clip_id(clip_idx, undo_st, parts[1])
         if refresh_clip_from_edit_file(clip_dir, mut clip_idx, old_id, parts[2], cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES) is .Some(new_id) {
             rename_undo_ops(mut undo_st, "clip", old_id, new_id)
+            if old_id != new_id {
+                undo_st.last_rehashed_from = old_id.clone()
+                undo_st.last_rehashed_to = new_id.clone()
+            }
             if undo_st.active_edit_kind == "clip" && undo_st.active_edit_id == old_id {
                 undo_st.active_edit_id = new_id.clone()
             }
