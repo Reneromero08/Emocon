@@ -786,6 +786,7 @@ static void on_saved_clip_tex_ready(GObject *src, GAsyncResult *res, gpointer da
 
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard) {
     if (!ctx || !path || !*path || getenv("EMOCON_SELFTEST")) return;
+    if (!ctx->win || !gtk_widget_get_visible(ctx->win)) return;
 
     if (restore_clipboard) {
         /* Consecutive GIF pick before restore fired: preserve original saved clipboard & restart delay! */
@@ -951,6 +952,7 @@ typedef struct {
     char *tags;
     bool auto_deliver;
     bool invert_close;
+    uint64_t deliver_gen;
 } GifDownloadJob;
 
 static void gif_download_job_free(GifDownloadJob *j) {
@@ -1020,7 +1022,12 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
     char *ec = emocon_escape_tsv((job->cat && *job->cat) ? job->cat : "Reactions");
     char *eg = emocon_escape_tsv(job->tags ? job->tags : "");
     char *eu = emocon_escape_tsv(job->url ? job->url : "");
-    if (job->auto_deliver) {
+    /* Only paste if the picker stayed open in the same show cycle; if the user hid or
+     * dismissed Emocon while the download was in flight, still save to Vault without pasting! */
+    bool can_deliver = job->auto_deliver
+        && job->ctx->win && gtk_widget_get_visible(job->ctx->win)
+        && job->deliver_gen == job->ctx->show_generation;
+    if (can_deliver) {
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT_AND_PICK\t%s\t%s\t%s\t%s\t%s\t1\t%d",
             ep, et, ec, eg, eu, job->invert_close ? 1 : 0);
     } else if (job->fallback_tex) {
@@ -1031,7 +1038,7 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1", ep, et, ec, eg, eu);
     }
     g_free(ep); g_free(et); g_free(ec); g_free(eg); g_free(eu);
-    if (!job->auto_deliver && strcmp(job->ctx->page, "gifs") == 0) {
+    if (!can_deliver && strcmp(job->ctx->page, "gifs") == 0) {
         emocon_request_chips(job->ctx, "gifs");
         if (strcmp(job->ctx->active_cat, "Online") != 0) {
             emocon_request_view(job->ctx, false);
@@ -1119,6 +1126,7 @@ static void gif_download_start(
     job->tags = g_strdup(tags ? tags : "");
     job->auto_deliver = auto_deliver;
     job->invert_close = invert_close;
+    job->deliver_gen = ctx->show_generation;
     if (ctx->footer_label) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label),
             auto_deliver ? "Saving to vault & placing GIF…" : "Downloading GIF into vault…");
@@ -1274,6 +1282,13 @@ static void on_online_hit_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
     OnlineHitData *d = (OnlineHitData *)data;
     if (!d || !d->ctx || !d->gif_url) return;
+    bool shift = false;
+    GdkDisplay *disp = gdk_display_get_default();
+    if (disp) {
+        GdkSeat *seat = gdk_display_get_default_seat(disp);
+        GdkDevice *kb = seat ? gdk_seat_get_keyboard(seat) : NULL;
+        if (kb && (gdk_device_get_modifier_state(kb) & GDK_SHIFT_MASK)) shift = true;
+    }
     char tbuf[384];
     if (d->tags && d->tags[0] && d->ctx->query[0]) {
         snprintf(tbuf, sizeof(tbuf), "%s, %s, online", d->tags, d->ctx->query);
@@ -1284,7 +1299,7 @@ static void on_online_hit_clicked(GtkButton *btn, gpointer data) {
     } else {
         snprintf(tbuf, sizeof(tbuf), "online");
     }
-    emocon_gif_download_and_deliver_url(d->ctx, d->gif_url, d->title, "Reactions", tbuf, false);
+    emocon_gif_download_and_deliver_url(d->ctx, d->gif_url, d->title, "Reactions", tbuf, shift);
 }
 
 typedef struct {

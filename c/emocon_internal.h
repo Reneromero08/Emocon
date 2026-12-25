@@ -103,6 +103,7 @@ typedef struct {
     GHashTable *clip_html_fallbacks;
     uint64_t clip_html_seq;
     uint64_t gif_dl_seq;
+    uint64_t show_generation;
 
     GtkWidget *footer_label;
     GtkWidget *settings_btn;

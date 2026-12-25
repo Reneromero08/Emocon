@@ -2388,6 +2388,7 @@ void emocon_quit(AppCtx *ctx) {
 
 void emocon_hide_or_quit(AppCtx *ctx) {
     if (!ctx->running) return;
+    ctx->show_generation++;
     emocon_flush_pending_edit(ctx);
     if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
         emocon_gif_pause_all(ctx, true);
@@ -3012,7 +3013,7 @@ void emocon_host_apply_response(
     }
     else if (strcmp(kind, "GIF_DELIVER_URL") == 0) {
         char *t1 = strchr(buf, '\t');
-        if (t1) {
+        if (t1 && ctx->win && gtk_widget_get_visible(ctx->win)) {
             emocon_deliver_text(ctx, t1 + 1, buf[0] == '1');
         }
     }
