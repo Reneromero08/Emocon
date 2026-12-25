@@ -949,6 +949,8 @@ typedef struct {
     char *title;
     char *cat;
     char *tags;
+    bool auto_deliver;
+    bool invert_close;
 } GifDownloadJob;
 
 static void gif_download_job_free(GifDownloadJob *j) {
@@ -1018,7 +1020,10 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
     char *ec = emocon_escape_tsv((job->cat && *job->cat) ? job->cat : "Reactions");
     char *eg = emocon_escape_tsv(job->tags ? job->tags : "");
     char *eu = emocon_escape_tsv(job->url ? job->url : "");
-    if (job->fallback_tex) {
+    if (job->auto_deliver) {
+        emocon_queue_cmdf(job->ctx, "GIF_IMPORT_AND_PICK\t%s\t%s\t%s\t%s\t%s\t1\t%d",
+            ep, et, ec, eg, eu, job->invert_close ? 1 : 0);
+    } else if (job->fallback_tex) {
         uint64_t fb_seq = emocon_stash_clip_fallback(job->ctx, job->fallback_tex);
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1\t%lu",
             ep, et, ec, eg, eu, (unsigned long)fb_seq);
@@ -1026,7 +1031,7 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1", ep, et, ec, eg, eu);
     }
     g_free(ep); g_free(et); g_free(ec); g_free(eg); g_free(eu);
-    if (strcmp(job->ctx->page, "gifs") == 0) {
+    if (!job->auto_deliver && strcmp(job->ctx->page, "gifs") == 0) {
         emocon_request_chips(job->ctx, "gifs");
         if (strcmp(job->ctx->active_cat, "Online") != 0) {
             emocon_request_view(job->ctx, false);
@@ -1075,8 +1080,9 @@ static void on_gif_url_sent(GObject *src, GAsyncResult *res, gpointer data) {
     g_object_unref(is);
 }
 
-void emocon_gif_download_url_with_fallback(
-    AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, GdkTexture *fallback_tex)
+static void gif_download_start(
+    AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags,
+    GdkTexture *fallback_tex, bool auto_deliver, bool invert_close)
 {
     if (!ctx || !url || !*url) {
         if (fallback_tex && ctx && ctx->running && ctx->clipboard_enabled) {
@@ -1111,14 +1117,29 @@ void emocon_gif_download_url_with_fallback(
     job->title = g_strdup(title ? title : "");
     job->cat = g_strdup(cat ? cat : "Reactions");
     job->tags = g_strdup(tags ? tags : "");
+    job->auto_deliver = auto_deliver;
+    job->invert_close = invert_close;
     if (ctx->footer_label) {
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Downloading GIF into vault…");
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label),
+            auto_deliver ? "Saving to vault & placing GIF…" : "Downloading GIF into vault…");
     }
     soup_session_send_async(sess, msg, G_PRIORITY_DEFAULT, job->parent_cancel, on_gif_url_sent, job);
 }
 
+void emocon_gif_download_url_with_fallback(
+    AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, GdkTexture *fallback_tex)
+{
+    gif_download_start(ctx, url, title, cat, tags, fallback_tex, false, false);
+}
+
+void emocon_gif_download_and_deliver_url(
+    AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, bool invert_close)
+{
+    gif_download_start(ctx, url, title, cat, tags, NULL, true, invert_close);
+}
+
 void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags) {
-    emocon_gif_download_url_with_fallback(ctx, url, title, cat, tags, NULL);
+    gif_download_start(ctx, url, title, cat, tags, NULL, false, false);
 }
 
 /* ---- Optional Online Provider Search (KLIPY v2 / GIPHY v1, Bounded Streaming) ---- */
@@ -1140,6 +1161,16 @@ static void gif_search_job_free(GifSearchJob *j) {
     g_free(j);
 }
 
+static void set_online_box_message(AppCtx *ctx, const char *msg) {
+    if (!ctx || !ctx->gif_online_box) return;
+    emocon_gif_clear_online_slots(ctx);
+    emocon_clear_box(ctx->gif_online_box);
+    GtkWidget *lbl = gtk_label_new(msg ? msg : "No online GIFs found");
+    gtk_widget_add_css_class(lbl, "emocon-gif-empty");
+    gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
+    gtk_box_append(GTK_BOX(ctx->gif_online_box), lbl);
+}
+
 static void on_gif_search_copied(bool ok, bool oversize, gsize written, gpointer data) {
     (void)oversize;
     GifSearchJob *job = (GifSearchJob *)data;
@@ -1147,8 +1178,14 @@ static void on_gif_search_copied(bool ok, bool oversize, gsize written, gpointer
         && job->ctx && job->ctx->running;
     if (alive && ok && written > 0) {
         emocon_queue_cmdf(job->ctx, "GIF_ONLINE_PARSE\t%s\t%s", job->provider, job->json_path);
-    } else if (job->json_path) {
-        g_unlink(job->json_path);
+    } else {
+        if (job->json_path) g_unlink(job->json_path);
+        if (alive) {
+            set_online_box_message(job->ctx, "Online GIF search failed — try again");
+            if (job->ctx->footer_label) {
+                gtk_label_set_text(GTK_LABEL(job->ctx->footer_label), "Online GIF search failed");
+            }
+        }
     }
     gif_search_job_free(job);
 }
@@ -1159,9 +1196,21 @@ static void on_gif_search_sent(GObject *src, GAsyncResult *res, gpointer data) {
     GInputStream *is = soup_session_send_finish(SOUP_SESSION(src), res, &err);
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
         && job->ctx && job->ctx->running;
-    if (err || !is || !alive || soup_message_get_status(job->msg) != 200) {
-        if (alive && err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED) && job->ctx->footer_label) {
-            gtk_label_set_text(GTK_LABEL(job->ctx->footer_label), "Online GIF search failed");
+    guint status = job->msg ? soup_message_get_status(job->msg) : 0;
+    if (err || !is || !alive || status != 200) {
+        if (alive && !(err && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))) {
+            const char *msg = "Online GIF search failed — check connection";
+            if (status == 401 || status == 403) {
+                msg = "API key rejected (HTTP 401/403) — check provider & key in Settings";
+            } else if (status == 429) {
+                msg = "API rate limit reached (HTTP 429) — try again shortly";
+            } else if (status >= 400) {
+                msg = "Online GIF provider returned an error — check Settings";
+            }
+            set_online_box_message(job->ctx, msg);
+            if (job->ctx->footer_label) {
+                gtk_label_set_text(GTK_LABEL(job->ctx->footer_label), msg);
+            }
         }
         if (err) g_error_free(err);
         if (is) g_object_unref(is);
@@ -1225,7 +1274,17 @@ static void on_online_hit_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
     OnlineHitData *d = (OnlineHitData *)data;
     if (!d || !d->ctx || !d->gif_url) return;
-    emocon_gif_download_url(d->ctx, d->gif_url, d->title, "Reactions", d->tags);
+    char tbuf[384];
+    if (d->tags && d->tags[0] && d->ctx->query[0]) {
+        snprintf(tbuf, sizeof(tbuf), "%s, %s, online", d->tags, d->ctx->query);
+    } else if (d->ctx->query[0]) {
+        snprintf(tbuf, sizeof(tbuf), "%s, online", d->ctx->query);
+    } else if (d->tags && d->tags[0]) {
+        snprintf(tbuf, sizeof(tbuf), "%s, online", d->tags);
+    } else {
+        snprintf(tbuf, sizeof(tbuf), "online");
+    }
+    emocon_gif_download_and_deliver_url(d->ctx, d->gif_url, d->title, "Reactions", tbuf, false);
 }
 
 typedef struct {
@@ -1314,6 +1373,7 @@ void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
     if (!ctx->gif_search_cancellable) ctx->gif_search_cancellable = g_cancellable_new();
 
     char *sp = NULL;
+    int added = 0;
     for (char *line = strtok_r(buf, "\n", &sp); line; line = strtok_r(NULL, "\n", &sp)) {
         if (!(line[0] == 'R' && line[1] == '\t')) continue;
         char *f[8];
@@ -1326,6 +1386,7 @@ void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
             else p = NULL;
         }
         if (fi < 8) continue;
+        added++;
         char *id = emocon_unescape_tsv(f[0]);
         char *title = emocon_unescape_tsv(f[1]);
         char *prev_url = emocon_unescape_tsv(f[2]);
@@ -1407,6 +1468,9 @@ void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
     }
     g_free(tdir);
     g_free(cdir);
+    if (added == 0) {
+        set_online_box_message(ctx, "No online GIFs found for this search");
+    }
     emocon_rebuild_nav_cells(ctx, 0);
     emocon_gif_sync_playback(ctx);
 }

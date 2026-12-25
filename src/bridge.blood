@@ -566,14 +566,28 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, clip_d
         }
     } else if page == "gifs" {
         b.push_str("T\t0\n")
+        let has_api = !cfg.gif_api_key.trim().is_empty()
         if !q.is_empty() {
-            if cat_name == "Online" && !cfg.gif_api_key.trim().is_empty() {
-                b.push_str("S\tOnline GIFs\tgif_online\n")
-            }
             let ghits = search_gif_items(gif_idx, q)
-            b.push_str("S\tGIF Vault\tgif\n")
-            for gi in ghits {
-                push_gif_item_line(mut b, gif_dir, gif_idx.items[gi], false)
+            let want_online = has_api && (cat_name.is_empty() || cat_name == "All" || cat_name == "Online")
+            if cat_name == "Online" && want_online {
+                b.push_str("S\tOnline GIFs\tgif_online\n")
+                if !ghits.is_empty() {
+                    b.push_str("S\tGIF Vault\tgif\n")
+                    for gi in ghits {
+                        push_gif_item_line(mut b, gif_dir, gif_idx.items[gi], false)
+                    }
+                }
+            } else {
+                if !ghits.is_empty() || !want_online {
+                    b.push_str("S\tGIF Vault\tgif\n")
+                    for gi in ghits {
+                        push_gif_item_line(mut b, gif_dir, gif_idx.items[gi], false)
+                    }
+                }
+                if want_online {
+                    b.push_str("S\tOnline GIFs\tgif_online\n")
+                }
             }
         } else if cat_name == "Trash" {
             b.push_str("S\tTrash\tgif_trash\n")
@@ -591,17 +605,21 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, clip_d
             }
         } else {
             let filter_cat = if cat_name.is_empty() || cat_name == "All" { "" } else { cat_name }
-            let hdr = if filter_cat.is_empty() { "GIF Vault" } else { filter_cat }
-            b.push_str("S\t"); b.push_str(hdr); b.push_str("\tgif\n")
-            // Show pinned GIFs first, then remaining items matching category
-            for g in gif_idx.items {
-                if g.pinned && (filter_cat.is_empty() || g.category == filter_cat) {
-                    push_gif_item_line(mut b, gif_dir, g, false)
+            if filter_cat.is_empty() && gif_idx.items.is_empty() && has_api {
+                b.push_str("S\tOnline GIFs\tgif_online\n")
+            } else {
+                let hdr = if filter_cat.is_empty() { "GIF Vault" } else { filter_cat }
+                b.push_str("S\t"); b.push_str(hdr); b.push_str("\tgif\n")
+                // Show pinned GIFs first, then remaining items matching category
+                for g in gif_idx.items {
+                    if g.pinned && (filter_cat.is_empty() || g.category == filter_cat) {
+                        push_gif_item_line(mut b, gif_dir, g, false)
+                    }
                 }
-            }
-            for g in gif_idx.items {
-                if !g.pinned && (filter_cat.is_empty() || g.category == filter_cat) {
-                    push_gif_item_line(mut b, gif_dir, g, false)
+                for g in gif_idx.items {
+                    if !g.pinned && (filter_cat.is_empty() || g.category == filter_cat) {
+                        push_gif_item_line(mut b, gif_dir, g, false)
+                    }
                 }
             }
         }
@@ -1275,6 +1293,34 @@ pub fn handle_host_cmd(
         }
         if !fb_seq.is_empty() {
             return reply_str("CLIP_FALLBACK_IMG", fb_seq)
+        }
+        return reply_str("STATUS", "Not a valid GIF file (must be GIF87a/89a <= 25 MB)")
+    } else if op == "GIF_IMPORT_AND_PICK" && parts.len() >= 8 {
+        let tags: Vec<str> = []
+        for p in unescape_tsv(parts[4]).split(",") {
+            let t = ascii_lower(p.trim())
+            if !t.is_empty() { tags.push(move t) }
+        }
+        let remove_src = (parts[6] == "1")
+        let inv = parts[7]
+        let src_url = unescape_tsv(parts[5])
+        if ingest_gif_file(gif_dir, mut gif_idx, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags, src_url, remove_src) is .Some(res) {
+            if res.added_new {
+                undo_st.undo.push(UndoOp { action: "add", kind: "gif", id: res.id.clone() })
+                undo_st.redo = []
+            }
+            record_gif_use(gif_dir, mut gif_idx, res.id)
+            if cfg.gif_paste_mode == "url" && !src_url.is_empty() {
+                let resp = inv.clone()
+                resp.push("\t")
+                resp.push(src_url)
+                return reply_str("GIF_DELIVER_URL", resp)
+            }
+            let resp = inv.clone()
+            resp.push("\t")
+            resp.push(if cfg.gif_restore_clipboard { "1\t" } else { "0\t" })
+            resp.push(gif_file_path(gif_dir, res.id))
+            return reply_str("GIF_DELIVER_FILE", resp)
         }
         return reply_str("STATUS", "Not a valid GIF file (must be GIF87a/89a <= 25 MB)")
     } else if op == "GIF_PICK" && parts.len() >= 3 {

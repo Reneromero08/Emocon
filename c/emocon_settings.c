@@ -310,8 +310,11 @@ static void on_gif_api_save(GtkWidget *w, gpointer data) {
     if (strcmp(ctx->page, "gifs") == 0) {
         emocon_request_chips(ctx, "gifs");
     }
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label),
-        ctx->gif_api_key[0] ? "Online GIF search enabled ✓" : "Online GIF search disabled (local vault only)");
+    const char *pname = (strcmp(ctx->gif_provider, "giphy") == 0) ? "GIPHY" : "KLIPY";
+    char msg[96];
+    if (ctx->gif_api_key[0]) snprintf(msg, sizeof(msg), "%s online GIF search enabled ✓", pname);
+    else snprintf(msg, sizeof(msg), "Online GIF search disabled (local vault only)");
+    gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
 }
 
 static void on_sw_hotkey(GObject *obj, GParamSpec *pspec, gpointer data) {
@@ -413,6 +416,20 @@ void emocon_on_reset_window(GtkButton *btn, gpointer data) {
 
 void emocon_close_overlays(AppCtx *ctx) {
     if (!ctx) return;
+    /* Auto-save GIF API key if edited in Settings before clicking Back / Esc */
+    if (ctx->in_settings && ctx->gif_api_entry) {
+        const char *raw = gtk_editable_get_text(GTK_EDITABLE(ctx->gif_api_entry));
+        char *trimmed = g_strstrip(g_strdup(raw ? raw : ""));
+        if (strcmp(trimmed, ctx->gif_api_key ? ctx->gif_api_key : "") != 0) {
+            g_free(ctx->gif_api_key);
+            ctx->gif_api_key = trimmed;
+            char *ek = emocon_escape_tsv(ctx->gif_api_key);
+            emocon_set_setting(ctx, "gif_api_key", ek);
+            g_free(ek);
+        } else {
+            g_free(trimmed);
+        }
+    }
     ctx->in_settings = false;
     ctx->in_shortcuts = false;
     emocon_dismiss_action_sheet(ctx);
@@ -423,6 +440,7 @@ void emocon_close_overlays(AppCtx *ctx) {
     gtk_widget_set_visible(ctx->cat_bar, is_emoji);
     gtk_widget_set_visible(ctx->chip_bar, !is_emoji);
     gtk_widget_set_visible(ctx->search_entry, TRUE);
+    if (!is_emoji) emocon_request_chips(ctx, ctx->page);
     emocon_request_view(ctx, true);
     emocon_gif_sync_playback(ctx);
 }

@@ -1060,7 +1060,17 @@ static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool invert_close) {
         g_timeout_add(130, clear_cell_flash_cb, g_object_ref(btn));
     }
     if (strcmp(d->kind, "gif_online") == 0) {
-        emocon_gif_download_url(d->ctx, d->chars, d->val_id, "Reactions", d->hover);
+        char tbuf[384];
+        if (d->hover && d->hover[0] && d->ctx->query[0]) {
+            snprintf(tbuf, sizeof(tbuf), "%s, %s, online", d->hover, d->ctx->query);
+        } else if (d->ctx->query[0]) {
+            snprintf(tbuf, sizeof(tbuf), "%s, online", d->ctx->query);
+        } else if (d->hover && d->hover[0]) {
+            snprintf(tbuf, sizeof(tbuf), "%s, online", d->hover);
+        } else {
+            snprintf(tbuf, sizeof(tbuf), "online");
+        }
+        emocon_gif_download_and_deliver_url(d->ctx, d->chars, d->val_id, "Reactions", tbuf, invert_close);
         return;
     }
     if (strcmp(d->kind, "gif") == 0) {
@@ -1172,7 +1182,7 @@ void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view) {
         } else if (strcmp(d->kind, "gif") == 0) {
             format_gif_footer(d->hover, false, msg, sizeof(msg));
         } else if (strcmp(d->kind, "gif_online") == 0) {
-            snprintf(msg, sizeof(msg), "%s · Enter or Click to save to Vault", d->val_id);
+            snprintf(msg, sizeof(msg), "%s · Enter or Click to save & paste", d->val_id);
         } else if (strncmp(d->kind, "trash_", 6) == 0) {
             snprintf(msg, sizeof(msg), "In Trash (%s) · Use Restore or Delete forever", d->hover);
         } else if (strcmp(d->kind, "snippet_img") == 0) {
@@ -1228,7 +1238,7 @@ static void on_content_motion(GtkEventControllerMotion *m, double x, double y, g
         } else if (strcmp(d->kind, "gif") == 0) {
             format_gif_footer(d->hover, false, msg, sizeof(msg));
         } else if (strcmp(d->kind, "gif_online") == 0) {
-            snprintf(msg, sizeof(msg), "%s · Click to save to Vault", d->val_id);
+            snprintf(msg, sizeof(msg), "%s · Click to save & paste", d->val_id);
         } else if (strncmp(d->kind, "trash_", 6) == 0) {
             snprintf(msg, sizeof(msg), "In Trash (%s) · Click Restore or Delete forever", d->hover);
         } else if (strcmp(d->kind, "snippet_img") == 0) {
@@ -1566,16 +1576,18 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 gtk_widget_set_can_focus(add_pill, FALSE);
                 g_signal_connect(add_pill, "clicked", G_CALLBACK(on_add_snippet_pill), ctx);
                 gtk_box_append(GTK_BOX(hdr), add_pill);
-            } else if (strcmp(skind, "gif") == 0 && strcmp(ctx->page, "gifs") == 0) {
-                GtkWidget *u_btn = emocon_make_vector_btn("emocon-card-icon", 24, 13, emocon_draw_icon_undo, NULL);
-                gtk_widget_set_tooltip_text(u_btn, "Undo (Ctrl+Z)");
-                g_signal_connect(u_btn, "clicked", G_CALLBACK(on_undo_clicked), ctx);
-                gtk_box_append(GTK_BOX(hdr), u_btn);
+            } else if ((strcmp(skind, "gif") == 0 || (strcmp(skind, "gif_online") == 0 && !cur_masonry)) && strcmp(ctx->page, "gifs") == 0) {
+                if (strcmp(skind, "gif") == 0) {
+                    GtkWidget *u_btn = emocon_make_vector_btn("emocon-card-icon", 24, 13, emocon_draw_icon_undo, NULL);
+                    gtk_widget_set_tooltip_text(u_btn, "Undo (Ctrl+Z)");
+                    g_signal_connect(u_btn, "clicked", G_CALLBACK(on_undo_clicked), ctx);
+                    gtk_box_append(GTK_BOX(hdr), u_btn);
 
-                GtkWidget *r_btn = emocon_make_vector_btn("emocon-card-icon", 24, 13, emocon_draw_icon_redo, NULL);
-                gtk_widget_set_tooltip_text(r_btn, "Redo (Ctrl+Y)");
-                g_signal_connect(r_btn, "clicked", G_CALLBACK(on_redo_clicked), ctx);
-                gtk_box_append(GTK_BOX(hdr), r_btn);
+                    GtkWidget *r_btn = emocon_make_vector_btn("emocon-card-icon", 24, 13, emocon_draw_icon_redo, NULL);
+                    gtk_widget_set_tooltip_text(r_btn, "Redo (Ctrl+Y)");
+                    g_signal_connect(r_btn, "clicked", G_CALLBACK(on_redo_clicked), ctx);
+                    gtk_box_append(GTK_BOX(hdr), r_btn);
+                }
 
                 GtkWidget *add_pill = gtk_button_new_with_label("+ Add");
                 gtk_widget_add_css_class(add_pill, "emocon-action-pill");

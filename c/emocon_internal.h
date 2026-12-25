@@ -280,6 +280,7 @@ void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
 void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard);
 void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
+void emocon_gif_download_and_deliver_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, bool invert_close);
 void emocon_gif_download_url_with_fallback(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, GdkTexture *fallback_tex);
 void emocon_gif_http_search(AppCtx *ctx, const char *provider, const char *url);
 void emocon_gif_apply_online_results(AppCtx *ctx, char *buf);

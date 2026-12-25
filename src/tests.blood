@@ -1259,6 +1259,23 @@ test "gif_recovery_duplicate_undo_and_browser_capture" {
         let (ok_k, ok_p) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, okcmd))
         assert ok_k == "GIF_IMPORT_OK" && ok_p.starts_with("100\t")
 
+        // 6. Seamless online GIF discovery on All chip + 1-click GIF_IMPORT_AND_PICK save & deliver
+        let empty_idx = GifIndex {}
+        let (_, v_nokey) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut empty_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "VIEW\tgifs\tAll\tcat\t0"))
+        assert !v_nokey.contains("\tgif_online\n")
+        cfg.gif_api_key = "demo-giphy-key"
+        cfg.gif_provider = "giphy"
+        let (_, v_all_search) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, "VIEW\tgifs\tAll\tcat\t0"))
+        assert v_all_search.contains("S\tOnline GIFs\tgif_online\n")
+        let (_, v_all_empty) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut empty_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "VIEW\tgifs\tAll\t\t0"))
+        assert v_all_empty.contains("S\tOnline GIFs\tgif_online\n")
+        let pick_src = std.path.join(tmp, "online_pick.gif")
+        let _ = try { std.sys.Fs.write(pick_src, make_minimal_gif(200, 150, 99u8))? } catch { std.sys.IoError { .. } => () }
+        let ip_cmd = "GIF_IMPORT_AND_PICK\t"; ip_cmd.push(escape_tsv(pick_src)); ip_cmd.push("\tParty Cat\tReactions\tcat, online\thttps://media.giphy.com/p.gif\t1\t0")
+        let (ipk, ipp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, ip_cmd))
+        assert ipk == "GIF_DELIVER_FILE" && ipp.starts_with("0\t1\t") && ipp.ends_with(".gif")
+        assert idx.items.len() == 2
+
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
 }
