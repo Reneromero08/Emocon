@@ -601,11 +601,30 @@ static void deliver_clip_file(AppCtx *ctx, const char *payload) {
     g_free(contents);
 }
 
+static bool edit_file_stat(const char *path, guint64 *out_mtime, goffset *out_size) {
+    if (!path || !*path) return false;
+    GFile *f = g_file_new_for_path(path);
+    GFileInfo *fi = g_file_query_info(
+        f,
+        G_FILE_ATTRIBUTE_TIME_MODIFIED "," G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC "," G_FILE_ATTRIBUTE_STANDARD_SIZE,
+        G_FILE_QUERY_INFO_NONE, NULL, NULL);
+    g_object_unref(f);
+    if (!fi) return false;
+    guint64 sec = g_file_info_get_attribute_uint64(fi, G_FILE_ATTRIBUTE_TIME_MODIFIED);
+    guint32 usec = g_file_info_get_attribute_uint32(fi, G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC);
+    goffset sz = g_file_info_get_size(fi);
+    g_object_unref(fi);
+    if (out_mtime) *out_mtime = sec * 1000000ULL + (guint64)usec;
+    if (out_size) *out_size = sz;
+    return true;
+}
+
 static gboolean flush_edit_file_changed_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx) return G_SOURCE_REMOVE;
     ctx->edit_debounce_id = 0;
     if (!ctx->running || !ctx->edit_path || !ctx->edit_watch_key || !ctx->edit_watch_key[0]) return G_SOURCE_REMOVE;
+    edit_file_stat(ctx->edit_path, &ctx->edit_last_mtime, &ctx->edit_last_size);
     if (ctx->edit_is_clip) {
         emocon_queue_cmdf(ctx, "UPDATECLIP_FILE\t%s\t%s", ctx->edit_watch_key, ctx->edit_path);
     } else {
@@ -618,6 +637,25 @@ static gboolean flush_edit_file_changed_cb(gpointer data) {
         }
     }
     return G_SOURCE_REMOVE;
+}
+
+void emocon_flush_pending_edit(AppCtx *ctx) {
+    if (!ctx || !ctx->edit_path || !ctx->edit_watch_key || !ctx->edit_watch_key[0]) return;
+    bool dirty = (ctx->edit_debounce_id != 0);
+    if (!dirty) {
+        guint64 mt = 0;
+        goffset sz = 0;
+        if (edit_file_stat(ctx->edit_path, &mt, &sz)
+            && (mt != ctx->edit_last_mtime || sz != ctx->edit_last_size)) {
+            dirty = true;
+        }
+    }
+    if (!dirty) return;
+    if (ctx->edit_debounce_id) {
+        g_source_remove(ctx->edit_debounce_id);
+        ctx->edit_debounce_id = 0;
+    }
+    flush_edit_file_changed_cb(ctx);
 }
 
 static void on_edit_file_changed(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEvent ev, gpointer data) {
@@ -636,10 +674,7 @@ static void on_edit_file_changed(GFileMonitor *m, GFile *f, GFile *o, GFileMonit
 
 void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const char *watch_key) {
     if (!ctx || !path || !*path) return;
-    if (ctx->edit_debounce_id) {
-        g_source_remove(ctx->edit_debounce_id);
-        ctx->edit_debounce_id = 0;
-    }
+    emocon_flush_pending_edit(ctx);
     if (ctx->edit_monitor) {
         g_object_unref(ctx->edit_monitor);
         ctx->edit_monitor = NULL;
@@ -654,6 +689,9 @@ void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const ch
         ctx->edit_path = g_strdup(path);
         ctx->edit_watch_key = g_strdup(watch_key);
         ctx->edit_is_clip = is_clip;
+        ctx->edit_last_mtime = 0;
+        ctx->edit_last_size = 0;
+        edit_file_stat(path, &ctx->edit_last_mtime, &ctx->edit_last_size);
         GFile *ef = g_file_new_for_path(path);
         ctx->edit_monitor = g_file_monitor_file(ef, G_FILE_MONITOR_NONE, NULL, NULL);
         if (ctx->edit_monitor) {
@@ -880,6 +918,7 @@ static void on_add_text_snippet_pill(GtkButton *btn, gpointer data) {
 static void on_clear_clip_pill(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
+    emocon_flush_pending_edit(ctx);
     emocon_queue_cmd(ctx, "CLIP_CLEAR");
     emocon_request_view(ctx, false);
     gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard history cleared");
@@ -888,6 +927,7 @@ static void on_clear_clip_pill(GtkButton *btn, gpointer data) {
 static void on_empty_trash_pill(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
+    emocon_flush_pending_edit(ctx);
     emocon_queue_cmd(ctx, "TRASH_EMPTY");
     snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
     emocon_request_chips(ctx, "snippets");
@@ -951,6 +991,7 @@ static void on_card_edit_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
     CardActionData *ad = (CardActionData *)data;
     if (!ad) return;
+    emocon_flush_pending_edit(ad->ctx);
     if (strcmp(ad->kind, "snippet") == 0 || strcmp(ad->kind, "snippet_img") == 0) {
         char *ev = emocon_escape_tsv(ad->val_id);
         emocon_queue_cmdf(ad->ctx, "EDIT_SNIP\t%s", ev);
@@ -980,6 +1021,7 @@ static void on_card_del_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
     CardActionData *ad = (CardActionData *)data;
     if (!ad) return;
+    emocon_flush_pending_edit(ad->ctx);
     if (strcmp(ad->kind, "trash_snip") == 0 || strcmp(ad->kind, "trash_snip_img") == 0
         || strcmp(ad->kind, "trash_clip") == 0 || strcmp(ad->kind, "trash_clip_img") == 0) {
         char *ev = emocon_escape_tsv(ad->val_id);
@@ -1739,6 +1781,7 @@ static void on_search_icon_press(GtkEntry *entry, GtkEntryIconPosition pos, gpoi
 
 void emocon_quit(AppCtx *ctx) {
     if (!ctx->running) return;
+    emocon_flush_pending_edit(ctx);
     emocon_save_window_geometry(ctx);
     ctx->running = false;
     g_main_context_wakeup(NULL);
@@ -1746,6 +1789,7 @@ void emocon_quit(AppCtx *ctx) {
 
 void emocon_hide_or_quit(AppCtx *ctx) {
     if (!ctx->running) return;
+    emocon_flush_pending_edit(ctx);
     if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
         emocon_save_window_geometry(ctx);
         emocon_dismiss_action_sheet(ctx);

@@ -54,6 +54,7 @@ void emocon_on_sheet_pin_result(AppCtx *ctx, bool pinned) {
 static void on_sheet_delete_snippet(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
+    emocon_flush_pending_edit(ctx);
     char *ev = emocon_escape_tsv(ctx->sheet_val_id);
     if (strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0) {
         emocon_queue_cmdf(ctx, "CLIP_DEL\t%s", ev);

@@ -36,6 +36,8 @@ typedef struct {
     char *edit_path;
     char *edit_watch_key;
     bool edit_is_clip;
+    guint64 edit_last_mtime;
+    goffset edit_last_size;
     guint tick_id;
     guint sigusr1_id;
     guint edit_debounce_id;
@@ -165,6 +167,7 @@ void emocon_apply_theme(AppCtx *ctx);
 void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in);
 void emocon_sync_cols_for_width(AppCtx *ctx, int w);
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool invert_close);
+void emocon_flush_pending_edit(AppCtx *ctx);
 void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const char *watch_key);
 void emocon_activate_window_for_typing(AppCtx *ctx, guint32 ev_time);
 void emocon_on_entry_click_focus(GtkGestureClick *g, int n_press, double x, double y, gpointer data);

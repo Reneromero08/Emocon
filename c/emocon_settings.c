@@ -233,6 +233,7 @@ static void on_sw_clip_clear_startup(GObject *obj, GParamSpec *pspec, gpointer d
 static void on_clear_clipboard(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
+    emocon_flush_pending_edit(ctx);
     emocon_set_setting(ctx, "clear_clipboard", "1");
     gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard history cleared");
 }

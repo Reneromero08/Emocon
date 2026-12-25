@@ -87,6 +87,9 @@ pub struct UndoOp {
 pub struct UndoState {
     pub undo: Vec<UndoOp> = []
     pub redo: Vec<UndoOp> = []
+    pub active_edit_kind: str = ""
+    pub active_edit_id: str = ""
+    pub active_edit_file: str = ""
 }
 
 fn push_item_line(mut b: std.bytes.Bytes, kind: str, val_id: str, chars: str, hover: str, span: u64, tone_cap: bool) {
@@ -630,6 +633,20 @@ fn cleanup_evicted_snippet_imgs(cfg: Config, imgs: Vec<str>) needs { std.sys.Fs 
     }
 }
 
+fn prune_stale_clip_edits(clip_dir: str, clip_idx: ClipIndex, mut undo_st: UndoState) needs { std.sys.Fs } {
+    let keep = ""
+    if undo_st.active_edit_kind == "clip" && !undo_st.active_edit_file.is_empty() {
+        if is_clip_active_or_trashed(clip_idx, undo_st.active_edit_id) {
+            keep = undo_st.active_edit_file.clone()
+        } else {
+            undo_st.active_edit_kind = ""
+            undo_st.active_edit_id = ""
+            undo_st.active_edit_file = ""
+        }
+    }
+    let _ = prune_clip_edit_files(clip_dir, keep, true)
+}
+
 pub fn handle_host_cmd(
     cat: Catalog,
     mut cfg: Config,
@@ -664,7 +681,9 @@ pub fn handle_host_cmd(
     } else if op == "PIN" && parts.len() >= 3 {
         let val = unescape_tsv(parts[2])
         let pinned = if parts[1] == "clip" || parts[1] == "clip_img" {
-            toggle_clip_pin(clip_dir, mut clip_idx, val, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            let p = toggle_clip_pin(clip_dir, mut clip_idx, val, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
+            p
         } else {
             let pk = if parts[1] == "snippet_img" { "snippet" } else { parts[1] }
             let p = toggle_pin(mut cfg, pk, val)
@@ -675,6 +694,7 @@ pub fn handle_host_cmd(
     } else if op == "SET" && parts.len() >= 3 {
         if parts[1] == "clear_clipboard" {
             clear_clip_history(clip_dir, mut clip_idx)
+            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         } else {
             apply_setting(mut cfg, parts[1], parts[2])
             try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
@@ -682,12 +702,14 @@ pub fn handle_host_cmd(
     } else if op == "CLIP_INGEST" && parts.len() >= 2 {
         if cfg.clipboard_enabled {
             let _ = ingest_clip_file(clip_dir, mut clip_idx, parts[1], cfg.clipboard_limit)
+            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         }
     } else if op == "CLIP_INGEST_IMG" && parts.len() >= 4 {
         if cfg.clipboard_enabled {
             let w = try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
             let h = try { std.num.parse_u64(parts[3])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
             let _ = ingest_clip_image_file(clip_dir, mut clip_idx, parts[1], w, h, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         }
     } else if op == "CLIP_PICK" && parts.len() >= 3 {
         let path = clip_file_path(clip_dir, parts[1])
@@ -704,11 +726,13 @@ pub fn handle_host_cmd(
         return reply_str("CLIP_DELIVER_IMG", resp)
     } else if op == "CLIP_DEL" && parts.len() >= 2 {
         if trash_clip_item(clip_dir, mut clip_idx, parts[1]) {
+            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
             undo_st.undo.push(UndoOp { action: "del", kind: "clip", id: parts[1].clone() })
             undo_st.redo = []
         }
     } else if op == "CLIP_CLEAR" {
         clear_clip_history(clip_dir, mut clip_idx)
+        prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
     } else if op == "CLIP_SAVE_SNIP" && parts.len() >= 2 {
         let clip_id = parts[1]
         let is_img = false
@@ -797,6 +821,9 @@ pub fn handle_host_cmd(
             let _ = prune_clip_edit_files(clip_dir, fname, false)
             let path = std.path.join(edit_dir, fname)
             let _ = try { std.sys.write_text(path, body)? } catch { std.sys.IoError { .. } => () }
+            undo_st.active_edit_kind = "clip"
+            undo_st.active_edit_id = parts[1].clone()
+            undo_st.active_edit_file = fname
             let resp = "clip\t"
             resp.push(parts[1])
             resp.push("\t")
@@ -812,6 +839,10 @@ pub fn handle_host_cmd(
         let old_id = parts[1]
         if refresh_clip_from_edit_file(clip_dir, mut clip_idx, old_id, parts[2], cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES) is .Some(new_id) {
             rename_undo_ops(mut undo_st, "clip", old_id, new_id)
+            if undo_st.active_edit_kind == "clip" && undo_st.active_edit_id == old_id {
+                undo_st.active_edit_id = new_id.clone()
+            }
+            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
             return reply_str("EDIT_WATCH_ID", new_id)
         }
         return reply_str("STATUS", "Clipboard edit skipped (empty or over 50 MB limit)")
@@ -884,6 +915,7 @@ pub fn handle_host_cmd(
     } else if op == "TRASH_RESTORE" && parts.len() >= 3 {
         if parts[1] == "trash_clip" || parts[1] == "trash_clip_img" {
             let _ = restore_clip_item(clip_dir, mut clip_idx, parts[2], cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         } else {
             if restore_text_snippet(mut cfg, unescape_tsv(parts[2])) is .Some(_) {
                 try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
@@ -892,6 +924,7 @@ pub fn handle_host_cmd(
     } else if op == "TRASH_PURGE" && parts.len() >= 3 {
         if parts[1] == "trash_clip" || parts[1] == "trash_clip_img" {
             purge_trashed_clip(clip_dir, mut clip_idx, parts[2])
+            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         } else {
             if purge_trashed_snippet(mut cfg, unescape_tsv(parts[2])) is .Some(img_path) {
                 if !is_image_path_referenced(cfg, img_path) {
@@ -903,6 +936,7 @@ pub fn handle_host_cmd(
     } else if op == "TRASH_EMPTY" {
         cleanup_evicted_snippet_imgs(cfg, empty_snippet_trash(mut cfg))
         empty_clip_trash(clip_dir, mut clip_idx)
+        prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
     } else if op == "EDIT_SNIP" && parts.len() >= 2 {
         let title = unescape_tsv(parts[1])
@@ -927,6 +961,9 @@ pub fn handle_host_cmd(
             let _ = prune_clip_edit_files(clip_dir, fname, false)
             let path = std.path.join(edit_dir, fname)
             let _ = try { std.sys.write_text(path, body)? } catch { std.sys.IoError { .. } => () }
+            undo_st.active_edit_kind = "snippet"
+            undo_st.active_edit_id = title.clone()
+            undo_st.active_edit_file = fname
             let resp = "snippet\t"
             resp.push(escape_tsv(title))
             resp.push("\t")

@@ -42,13 +42,6 @@ pub fn clip_index_path(dir: str) -> str {
     std.path.join(dir, "index.json")
 }
 
-pub fn clip_edit_file_path(dir: str, id: str) -> str {
-    let name = "clip-"
-    name.push(id)
-    name.push(".txt")
-    std.path.join(std.path.join(dir, "edit"), name)
-}
-
 pub fn prune_clip_edit_files(dir: str, keep_name: str, clips_only: bool) -> u64 needs { std.sys.Fs } {
     let edit_dir = std.path.join(dir, "edit")
     let entries = try { std.sys.Fs.list(edit_dir)? } catch { std.sys.IoError { .. } => return 0 }
@@ -267,6 +260,10 @@ fn is_id_active(idx: ClipIndex, id: str) -> bool {
     false
 }
 
+pub fn is_clip_active_or_trashed(idx: ClipIndex, id: str) -> bool {
+    is_id_active(idx, id) || is_id_in_trash(idx, id)
+}
+
 pub fn enforce_clip_limits(dir: str, mut idx: ClipIndex, limit: u64, max_total_bytes: u64) needs { std.sys.Fs } {
     let max_items = if limit == 0 { DEFAULT_CLIP_LIMIT } else { limit }
     let budget = if max_total_bytes == 0 { MAX_CLIP_CACHE_BYTES } else { max_total_bytes }
@@ -282,9 +279,6 @@ pub fn enforce_clip_limits(dir: str, mut idx: ClipIndex, limit: u64, max_total_b
             unpinned_bytes += it.bytes
         } else if !is_id_in_trash(idx, it.id) {
             let _ = try { std.sys.Fs.remove(clip_media_path(dir, it.id, it.is_image))? } catch { std.sys.IoError { .. } => () }
-            if !it.is_image {
-                let _ = try { std.sys.Fs.remove(clip_edit_file_path(dir, it.id))? } catch { std.sys.IoError { .. } => () }
-            }
         }
     }
     idx.items = move next
@@ -463,9 +457,6 @@ pub fn trash_clip_item(dir: str, mut idx: ClipIndex, id: str) -> bool needs { st
                     next_trash.push(t.clone())
                 } else if !is_id_active(idx, t.id) {
                     let _ = try { std.sys.Fs.remove(clip_media_path(dir, t.id, t.is_image))? } catch { std.sys.IoError { .. } => () }
-                    if !t.is_image {
-                        let _ = try { std.sys.Fs.remove(clip_edit_file_path(dir, t.id))? } catch { std.sys.IoError { .. } => () }
-                    }
                 }
             }
         }
@@ -515,9 +506,6 @@ pub fn purge_trashed_clip(dir: str, mut idx: ClipIndex, id: str) needs { std.sys
     idx.trash = move kept
     if !is_id_active(idx, id) {
         let _ = try { std.sys.Fs.remove(clip_media_path(dir, id, was_img))? } catch { std.sys.IoError { .. } => () }
-        if !was_img {
-            let _ = try { std.sys.Fs.remove(clip_edit_file_path(dir, id))? } catch { std.sys.IoError { .. } => () }
-        }
     }
     save_clip_index(dir, idx)
 }
@@ -526,13 +514,9 @@ pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
     for t in idx.trash {
         if !is_id_active(idx, t.id) {
             let _ = try { std.sys.Fs.remove(clip_media_path(dir, t.id, t.is_image))? } catch { std.sys.IoError { .. } => () }
-            if !t.is_image {
-                let _ = try { std.sys.Fs.remove(clip_edit_file_path(dir, t.id))? } catch { std.sys.IoError { .. } => () }
-            }
         }
     }
     idx.trash = []
-    let _ = prune_clip_edit_files(dir, "", true)
     save_clip_index(dir, idx)
 }
 
@@ -612,13 +596,9 @@ pub fn clear_clip_history(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
             kept.push(it.clone())
         } else if !is_id_in_trash(idx, it.id) {
             let _ = try { std.sys.Fs.remove(clip_media_path(dir, it.id, it.is_image))? } catch { std.sys.IoError { .. } => () }
-            if !it.is_image {
-                let _ = try { std.sys.Fs.remove(clip_edit_file_path(dir, it.id))? } catch { std.sys.IoError { .. } => () }
-            }
         }
     }
     idx.items = move kept
-    let _ = prune_clip_edit_files(dir, "", true)
     save_clip_index(dir, idx)
 }
 
