@@ -23,6 +23,9 @@ const DBUS_IFACE = `
       <arg type="s" direction="in" name="text"/>
       <arg type="b" direction="out" name="ok"/>
     </method>
+    <method name="PasteClipboard">
+      <arg type="b" direction="out" name="ok"/>
+    </method>
     <method name="FocusLastWindow">
       <arg type="b" direction="out" name="ok"/>
     </method>
@@ -112,6 +115,10 @@ export default class EmoconBridgeExtension extends Extension {
 
     InsertTextV2(text) {
         return this._impl ? this._impl.InsertTextV2(text) : false;
+    }
+
+    PasteClipboard() {
+        return this._impl ? this._impl.PasteClipboard() : false;
     }
 
     enable() {

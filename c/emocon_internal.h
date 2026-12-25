@@ -19,6 +19,8 @@
 #endif
 
 extern uint64_t emocon_blood_grid_cols(uint64_t panel_w);
+extern uint64_t emocon_blood_grid_cols_density(uint64_t panel_w, uint64_t density_code);
+extern int64_t emocon_blood_clamp_axis(int64_t v, int64_t size, int64_t origin, int64_t span, int64_t margin);
 
 extern const char *EMOJI_CATS[6];
 
@@ -30,6 +32,16 @@ typedef struct {
     GtkWidget *win;
     GtkCssProvider *css_provider;
     GFileMonitor *css_monitor;
+    GFileMonitor *edit_monitor;
+    char *edit_path;
+    char *edit_watch_key;
+    bool edit_is_clip;
+    guint64 edit_last_mtime;
+    goffset edit_last_size;
+    guint tick_id;
+    guint sigusr1_id;
+    guint edit_debounce_id;
+    guint clip_suppress_id;
 
     GtkWidget *tab_btns[4];
     GtkWidget *cat_bar;
@@ -60,9 +72,9 @@ typedef struct {
     GtkWidget *sheet_add_cat_entry;
     GtkWidget *sheet_add_body_view;
     char sheet_kind[32];
-    char sheet_val_id[256];
-    char sheet_chars[256];
-    char sheet_hover[256];
+    char *sheet_val_id;
+    char *sheet_chars;
+    char *sheet_hover;
 
     GtkWidget *footer_label;
     GtkWidget *settings_btn;
@@ -81,6 +93,8 @@ typedef struct {
     GtkWidget *sw_always_on_top;
     GtkWidget *sw_hotkey;
     GtkWidget *sw_bg;
+    GtkWidget *sw_clipboard;
+    GtkWidget *sw_clip_clear_startup;
     bool syncing_settings;
 
     /* Runtime state */
@@ -99,6 +113,10 @@ typedef struct {
     bool close_on_pick;
     bool always_on_top;
     bool keep_in_background;
+    bool clipboard_enabled;
+    bool clipboard_clear_on_startup;
+    bool suppress_next_clip;
+    uint64_t clip_seq;
     bool esc_cleared_search;
     bool in_settings;
     bool in_shortcuts;
@@ -132,7 +150,14 @@ typedef struct {
 
 /* Core host commands & helpers (emocon_host.c) */
 void emocon_queue_cmd(AppCtx *ctx, const char *cmd);
+#if defined(__GNUC__) || defined(__clang__)
+void emocon_queue_cmdf(AppCtx *ctx, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#else
 void emocon_queue_cmdf(AppCtx *ctx, const char *fmt, ...);
+#endif
+char *emocon_escape_tsv(const char *s);
+char *emocon_unescape_tsv(const char *s);
+void emocon_utf8_truncate(char *buf, size_t max_bytes);
 void emocon_set_setting(AppCtx *ctx, const char *k, const char *v);
 void emocon_request_view(AppCtx *ctx, bool preserve_scroll);
 void emocon_request_recents(AppCtx *ctx);
@@ -142,6 +167,8 @@ void emocon_apply_theme(AppCtx *ctx);
 void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in);
 void emocon_sync_cols_for_width(AppCtx *ctx, int w);
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool invert_close);
+void emocon_flush_pending_edit(AppCtx *ctx);
+void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const char *watch_key);
 void emocon_activate_window_for_typing(AppCtx *ctx, guint32 ev_time);
 void emocon_on_entry_click_focus(GtkGestureClick *g, int n_press, double x, double y, gpointer data);
 void emocon_update_tab_indicators(AppCtx *ctx);
@@ -167,6 +194,13 @@ void emocon_draw_back_arrow(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpo
 void emocon_draw_chevron(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_cat_icon(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_resize_grip(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_icon_pin(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_icon_edit(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_icon_view(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_icon_save(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_icon_trash(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_icon_undo(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_icon_redo(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 GtkWidget *emocon_make_vector_btn(const char *css_class, int btn_sz, int icon_sz, GtkDrawingAreaDrawFunc fn, gpointer fn_data);
 GtkWidget *emocon_make_tone_strip(AppCtx *ctx, GtkWidget **out_areas);
 void emocon_redraw_tone_swatches(AppCtx *ctx);

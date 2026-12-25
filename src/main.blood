@@ -79,15 +79,21 @@ pub fn main() -> u8 {
             std.json.Bad { .. } => return 1,
         }
         let cfg = load_config()
+        let clip_dir = clip_cache_dir()
+        let clip_idx = load_clip_index(clip_dir)
+        let undo_st = UndoState {}
+        if cfg.clipboard_clear_on_startup {
+            clear_clip_history(clip_dir, mut clip_idx)
+        }
 
         if selftest {
             let hits = search_emojis(cat, query, cfg.custom_tags)
-            let tone_vis = false
-            for idx in hits {
+            let tone_vis = for idx in hits {
                 if is_tone_capable(cat, cat.all_emoji[idx].hexcode) {
-                    tone_vis = true
-                    break
+                    break true
                 }
+            } else {
+                false
             }
             let out = SelftestOut {
                 page: "emoji",
@@ -114,22 +120,23 @@ pub fn main() -> u8 {
             if handle == 0 {
                 return 1
             }
-            let cmd_buf: Vec<u8> = Vec.with_capacity(4096)
-            for _ in 0..4096 {
+            let cmd_buf: Vec<u8> = Vec.with_capacity(65536)
+            for _ in 0..65536 {
                 cmd_buf.push(0u8)
             }
             while EmoconHost.pump(handle) != 0 {
-                let n = EmoconHost.take_cmd(handle, mut cmd_buf.slice_mut(0, 4096))
+                let n = EmoconHost.take_cmd(handle, mut cmd_buf.slice_mut(0, 65536))
                 while n > 0 {
                     let raw = try { std.text.from_utf8_slice(cmd_buf.view_of()[0..n])? } catch { std.Malformed { .. } => "" }
                     if !raw.is_empty() {
-                        dispatch_host_cmd(handle, cat, mut cfg, raw)
+                        dispatch_host_cmd(handle, cat, mut cfg, mut clip_idx, mut undo_st, raw)
                     }
-                    n = EmoconHost.take_cmd(handle, mut cmd_buf.slice_mut(0, 4096))
+                    n = EmoconHost.take_cmd(handle, mut cmd_buf.slice_mut(0, 65536))
                 }
             }
             EmoconHost.close(handle)
         }
+        let _ = prune_clip_edit_files(clip_dir, "", false)
         0
     }
 }

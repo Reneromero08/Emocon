@@ -47,7 +47,7 @@ static bool bridge_insert_text_fast(const char *utf8_text) {
     GVariant *res = g_dbus_connection_call_sync(
         conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "InsertTextV2",
         g_variant_new("(s)", utf8_text), G_VARIANT_TYPE("(b)"),
-        G_DBUS_CALL_FLAGS_NONE, 120, NULL, &err);
+        G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
     if (err) {
         g_error_free(err);
         return false;
@@ -67,12 +67,9 @@ static void ensure_wayland_ibus_address(bool force) {
     if (!wl || !home) return;
 
     char pat[512];
-    const char *fmts[2] = {
-        "%s/.config/ibus/bus/*-unix-%s",
-        "%s/.config/ibus/bus/*-unix-wayland-%s"
-    };
     for (int f = 0; f < 2; f++) {
-        snprintf(pat, sizeof(pat), fmts[f], home, wl);
+        if (f == 0) snprintf(pat, sizeof(pat), "%s/.config/ibus/bus/*-unix-%s", home, wl);
+        else snprintf(pat, sizeof(pat), "%s/.config/ibus/bus/*-unix-wayland-%s", home, wl);
         glob_t gl;
         if (glob(pat, 0, NULL, &gl) == 0) {
             for (size_t i = 0; i < gl.gl_pathc; i++) {
@@ -268,6 +265,26 @@ bool emocon_bridge_focus_last(void) {
     GVariant *res = g_dbus_connection_call_sync(
         conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "FocusLastWindow",
         NULL, G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 150, NULL, &err);
+    if (err) {
+        g_error_free(err);
+        return false;
+    }
+    gboolean ok = FALSE;
+    if (res) {
+        g_variant_get(res, "(b)", &ok);
+        g_variant_unref(res);
+    }
+    return ok ? true : false;
+}
+
+bool emocon_bridge_paste_clipboard(void) {
+    if (!getenv("WAYLAND_DISPLAY")) return false;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return false;
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "PasteClipboard",
+        NULL, G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
     if (err) {
         g_error_free(err);
         return false;

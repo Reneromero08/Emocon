@@ -68,16 +68,27 @@ bool emocon_ibus_commit(const char *utf8_text) {
         return false;
     }
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
-    CGEventRef down = CGEventCreateKeyboardEvent(src, 0, true);
-    CGEventRef up = CGEventCreateKeyboardEvent(src, 0, false);
-    if (down && up) {
-        CGEventKeyboardSetUnicodeString(down, (UniCharCount)u16_len, (const UniChar *)u16);
-        CGEventKeyboardSetUnicodeString(up, (UniCharCount)u16_len, (const UniChar *)u16);
-        CGEventPost(kCGHIDEventTap, down);
-        CGEventPost(kCGHIDEventTap, up);
+    /* CoreGraphics caps CGEventKeyboardSetUnicodeString at 20 UTF-16 code units per event */
+    for (glong off = 0; off < u16_len; ) {
+        glong chunk = u16_len - off;
+        if (chunk > 20) chunk = 20;
+        /* Never split a UTF-16 surrogate pair across chunks */
+        if (chunk == 20 && off + chunk < u16_len
+            && u16[off + chunk - 1] >= 0xD800 && u16[off + chunk - 1] <= 0xDBFF) {
+            chunk--;
+        }
+        CGEventRef down = CGEventCreateKeyboardEvent(src, 0, true);
+        CGEventRef up = CGEventCreateKeyboardEvent(src, 0, false);
+        if (down && up) {
+            CGEventKeyboardSetUnicodeString(down, (UniCharCount)chunk, (const UniChar *)(u16 + off));
+            CGEventKeyboardSetUnicodeString(up, (UniCharCount)chunk, (const UniChar *)(u16 + off));
+            CGEventPost(kCGHIDEventTap, down);
+            CGEventPost(kCGHIDEventTap, up);
+        }
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        off += chunk;
     }
-    if (down) CFRelease(down);
-    if (up) CFRelease(up);
     if (src) CFRelease(src);
     g_free(u16);
     return true;
@@ -87,6 +98,25 @@ void emocon_ibus_restore_sync(void) {}
 
 bool emocon_bridge_focus_last(void) {
     return false;
+}
+
+bool emocon_bridge_paste_clipboard(void) {
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    /* kVK_ANSI_V = 9 */
+    CGEventRef down = CGEventCreateKeyboardEvent(src, (CGKeyCode)9, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(src, (CGKeyCode)9, false);
+    bool ok = false;
+    if (down && up) {
+        CGEventSetFlags(down, kCGEventFlagMaskCommand);
+        CGEventSetFlags(up, kCGEventFlagMaskCommand);
+        CGEventPost(kCGHIDEventTap, down);
+        CGEventPost(kCGHIDEventTap, up);
+        ok = true;
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    if (src) CFRelease(src);
+    return ok;
 }
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {

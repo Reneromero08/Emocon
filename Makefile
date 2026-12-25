@@ -7,7 +7,7 @@ test test-blood:
 	PATH="$(HOME)/.blood/bin:$(PATH)" blood check && PATH="$(HOME)/.blood/bin:$(PATH)" blood test
 
 test-ui: build
-	xvfb-run -a -s "-screen 0 1920x2160x24" ./emocon-blood --verify-ui
+	@bash -c 'set -euo pipefail; F=$$(mktemp); Xvfb -displayfd 3 -screen 0 1920x2160x24 -nolisten tcp 3>"$$F" >/dev/null 2>&1 & XPID=$$!; trap "kill $$XPID 2>/dev/null || true; rm -f \"$$F\"" EXIT; for _ in $$(seq 1 60); do [ -s "$$F" ] && break; sleep 0.05; done; DISPLAY=":$$(cat "$$F")" ./emocon-blood --verify-ui'
 
 run: build
 	./emocon-blood

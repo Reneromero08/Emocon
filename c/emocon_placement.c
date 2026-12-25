@@ -34,12 +34,9 @@ gboolean emocon_on_window_tick(gpointer data) {
     if (w >= 300 && h >= 300 && (w != ctx->panel_w || h != ctx->panel_h)) {
         ctx->panel_w = w; ctx->panel_h = h;
         changed = true;
-        uint64_t packed = emocon_blood_grid_cols((uint64_t)w);
-        int ec = (int)((packed >> 16) & 0xFF);
-        int kc = (int)((packed >> 8) & 0xFF);
-        int sc = (int)(packed & 0xFF);
-        if (ec != ctx->emoji_cols || kc != ctx->kao_cols || sc != ctx->sym_cols) {
-            ctx->emoji_cols = ec; ctx->kao_cols = kc; ctx->sym_cols = sc;
+        int prev_ec = ctx->emoji_cols, prev_kc = ctx->kao_cols, prev_sc = ctx->sym_cols;
+        emocon_sync_cols_for_width(ctx, w);
+        if (ctx->emoji_cols != prev_ec || ctx->kao_cols != prev_kc || ctx->sym_cols != prev_sc) {
             emocon_request_view(ctx, true);
         }
     }
@@ -106,16 +103,8 @@ static bool find_gdk_monitor_for_point(int px, int py, GdkRectangle *out) {
 static bool clamp_to_gdk_monitor(int x, int y, int w, int h, int *out_x, int *out_y) {
     GdkRectangle best;
     if (!find_gdk_monitor_for_point(x + w / 2, y + h / 2, &best)) return false;
-    int min_x = best.x + 12, min_y = best.y + 12;
-    int max_x = best.x + best.width - w - 12;
-    int max_y = best.y + best.height - h - 12;
-    if (max_x < min_x) max_x = min_x;
-    if (max_y < min_y) max_y = min_y;
-    if (x < min_x) x = min_x;
-    if (x > max_x) x = max_x;
-    if (y < min_y) y = min_y;
-    if (y > max_y) y = max_y;
-    *out_x = x; *out_y = y;
+    *out_x = (int)emocon_blood_clamp_axis(x, w, best.x, best.width, 12);
+    *out_y = (int)emocon_blood_clamp_axis(y, h, best.y, best.height, 12);
     return true;
 }
 
@@ -164,11 +153,8 @@ static bool compute_initial_pos(AppCtx *ctx, int *out_x, int *out_y) {
     if (got_mon && mw > 0 && mh > 0) {
         int tx = px - ctx->panel_w / 2;
         int ty = (py + 18 + ctx->panel_h + 12 <= my + mh) ? (py + 18) : (py - ctx->panel_h - 18);
-        if (tx < mx + 12) tx = mx + 12;
-        if (tx > mx + mw - ctx->panel_w - 12) tx = mx + mw - ctx->panel_w - 12;
-        if (ty < my + 12) ty = my + 12;
-        if (ty > my + mh - ctx->panel_h - 12) ty = my + mh - ctx->panel_h - 12;
-        *out_x = tx; *out_y = ty;
+        *out_x = (int)emocon_blood_clamp_axis(tx, ctx->panel_w, mx, mw, 12);
+        *out_y = (int)emocon_blood_clamp_axis(ty, ctx->panel_h, my, mh, 12);
         return true;
     }
     return false;
@@ -207,6 +193,7 @@ static gboolean activate_after_map_cb(gpointer data) {
 
 static gboolean reinforce_initial_pos_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || !ctx->running) return G_SOURCE_REMOVE;
     if (ctx->xid) {
         if (ctx->has_init_target) {
             emocon_x11_move_window(ctx->xid, ctx->init_tx, ctx->init_ty);

@@ -110,16 +110,32 @@ export class EmoconBridgeImpl {
         return true;
     }
 
-    FocusLastWindow() {
+    _focusTarget() {
         try {
             if (this._lastTargetWindow) {
                 this._lastTargetWindow.activate(global.get_current_time());
                 return true;
             }
         } catch (_e) {
+            this._lastTargetWindow = null;
+        }
+        try {
+            const wins = global.display.get_tab_list(Meta.TabList.NORMAL, null) || [];
+            for (const w of wins) {
+                if (w && !this._isEmoconWindow(w)) {
+                    this._lastTargetWindow = w;
+                    w.activate(global.get_current_time());
+                    return true;
+                }
+            }
+        } catch (_e) {
             // ignore
         }
         return false;
+    }
+
+    FocusLastWindow() {
+        return this._focusTarget();
     }
 
     GetPointerMonitor() {
@@ -152,14 +168,46 @@ export class EmoconBridgeImpl {
         return this.InsertTextV2(text);
     }
 
+    PasteClipboard() {
+        try {
+            this._focusTarget();
+            const seat = Clutter.get_default_backend().get_default_seat();
+            if (!seat)
+                return false;
+            if (!this._vkb)
+                this._vkb = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+            const vkb = this._vkb;
+            if (!vkb)
+                return false;
+            // Give Mutter/XWayland ~90ms to finish focus transfer + clipboard sync, then emit Ctrl+V natively
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 90, () => {
+                try {
+                    const now = GLib.get_monotonic_time();
+                    const KEY_LEFTCTRL = 29;
+                    const KEY_V = 47;
+                    vkb.notify_key(now, KEY_LEFTCTRL, Clutter.KeyState.PRESSED);
+                    vkb.notify_key(now + 1000, KEY_V, Clutter.KeyState.PRESSED);
+                    vkb.notify_key(now + 2000, KEY_V, Clutter.KeyState.RELEASED);
+                    vkb.notify_key(now + 3000, KEY_LEFTCTRL, Clutter.KeyState.RELEASED);
+                } catch (_e) {
+                    // ignore
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+            return true;
+        } catch (_e) {
+            return false;
+        }
+    }
+
     InsertTextV2(text) {
         if (!text)
             return false;
 
         try {
             const cur = global.display.get_focus_window();
-            if (this._isEmoconWindow(cur) && this._lastTargetWindow)
-                this._lastTargetWindow.activate(global.get_current_time());
+            if (this._isEmoconWindow(cur))
+                this._focusTarget();
         } catch (_e) {
             // ignore
         }
