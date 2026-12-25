@@ -110,16 +110,32 @@ export class EmoconBridgeImpl {
         return true;
     }
 
-    FocusLastWindow() {
+    _focusTarget() {
         try {
             if (this._lastTargetWindow) {
                 this._lastTargetWindow.activate(global.get_current_time());
                 return true;
             }
         } catch (_e) {
+            this._lastTargetWindow = null;
+        }
+        try {
+            const wins = global.display.get_tab_list(Meta.TabList.NORMAL, null) || [];
+            for (const w of wins) {
+                if (w && !this._isEmoconWindow(w)) {
+                    this._lastTargetWindow = w;
+                    w.activate(global.get_current_time());
+                    return true;
+                }
+            }
+        } catch (_e) {
             // ignore
         }
         return false;
+    }
+
+    FocusLastWindow() {
+        return this._focusTarget();
     }
 
     GetPointerMonitor() {
@@ -154,8 +170,7 @@ export class EmoconBridgeImpl {
 
     PasteClipboard() {
         try {
-            if (this._lastTargetWindow)
-                this._lastTargetWindow.activate(global.get_current_time());
+            this._focusTarget();
             const seat = Clutter.get_default_backend().get_default_seat();
             if (!seat)
                 return false;
@@ -164,8 +179,8 @@ export class EmoconBridgeImpl {
             const vkb = this._vkb;
             if (!vkb)
                 return false;
-            // Give Mutter ~55ms to deliver focus to the target window, then emit Ctrl+V natively
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 55, () => {
+            // Give Mutter/XWayland ~90ms to finish focus transfer + clipboard sync, then emit Ctrl+V natively
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 90, () => {
                 try {
                     const now = GLib.get_monotonic_time();
                     const KEY_LEFTCTRL = 29;
@@ -193,8 +208,8 @@ export class EmoconBridgeImpl {
 
         try {
             const cur = global.display.get_focus_window();
-            if (this._isEmoconWindow(cur) && this._lastTargetWindow)
-                this._lastTargetWindow.activate(global.get_current_time());
+            if (this._isEmoconWindow(cur))
+                this._focusTarget();
         } catch (_e) {
             // ignore
         }

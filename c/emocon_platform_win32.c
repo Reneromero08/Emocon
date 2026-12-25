@@ -192,6 +192,7 @@ bool emocon_bridge_focus_last(void) {
 
 bool emocon_bridge_paste_clipboard(void) {
     if (!emocon_bridge_focus_last()) return false;
+    Sleep(35);
     INPUT in[4];
     memset(in, 0, sizeof(in));
     in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = VK_CONTROL;

@@ -88,6 +88,27 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     if cfg.recent_items.len() > MAX_RECENTS {
         cfg.recent_items = cfg.recent_items.slice(0, MAX_RECENTS)
     }
+    if cfg.emoji_recent.len() > MAX_RECENTS {
+        cfg.emoji_recent = cfg.emoji_recent.slice(0, MAX_RECENTS)
+    }
+    if cfg.kaomoji_recent.len() > 24 {
+        cfg.kaomoji_recent = cfg.kaomoji_recent.slice(0, 24)
+    }
+    if cfg.symbols_recent.len() > 24 {
+        cfg.symbols_recent = cfg.symbols_recent.slice(0, 24)
+    }
+    if cfg.snippet_trash.len() > 25 {
+        cfg.snippet_trash = cfg.snippet_trash.slice(0, 25)
+    }
+    let clean_tones: Map<str, u64> = Map.new()
+    for k in cfg.emoji_tones.keys_view() {
+        if cfg.emoji_tones.lookup(k) is .Some(t) {
+            if t <= 5 {
+                clean_tones.insert(k.clone(), t)
+            }
+        }
+    }
+    cfg.emoji_tones = move clean_tones
     if !cfg.seeded_default_snippets {
         if cfg.text_snippets.is_empty() {
             cfg.text_snippets = [TextSnippet {
@@ -112,8 +133,7 @@ pub fn config_path() -> str needs { std.sys.Env } {
     std.path.join(config_dir(), "config.json")
 }
 
-pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } {
-    let p = config_path()
+pub fn load_config_from(p: str) -> Config needs { std.sys.Fs } {
     let raw = try { std.sys.Fs.read_text(p)? } catch {
         std.sys.IoError { .. } => return sanitize_config(Config {}),
         std.Malformed { .. } => return sanitize_config(Config {}),
@@ -124,9 +144,15 @@ pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } {
     sanitize_config(move decoded)
 }
 
-pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let dir = config_dir()
-    std.sys.Fs.make_dir_all(dir)?
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } {
+    load_config_from(config_path())
+}
+
+pub fn save_config_to(cfg: Config, p: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent_dir = try { std.path.parent(p)? } catch { std.NotFound { .. } => "" }
+    if !parent_dir.is_empty() {
+        std.sys.Fs.make_dir_all(parent_dir)?
+    }
     let clean = sanitize_config(move cfg.clone())
     let raw = std.json.encode(clean)
     let pretty = try { std.json.format_pretty(raw)? } catch {
@@ -134,26 +160,27 @@ pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { std.sy
     }
     let out = pretty
     out.push("\n")
-    std.sys.write_text(config_path(), out)?
+    std.sys.write_text(p, out)?
+}
+
+pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    save_config_to(cfg, config_path())?
 }
 
 pub fn export_backup(cfg: Config, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let clean = sanitize_config(move cfg.clone())
-    let raw = std.json.encode(clean)
-    let pretty = try { std.json.format_pretty(raw)? } catch {
-        std.json.Bad { .. } => raw,
-    }
-    let out = pretty
-    out.push("\n")
-    std.sys.write_text(path, out)?
+    save_config_to(cfg, path)?
+}
+
+pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Fs.read_text(src_path)?
+    let decoded = std.json.decode<Config>(raw)?
+    let clean = sanitize_config(move decoded)
+    save_config_to(clean, dst_cfg_path)?
+    clean
 }
 
 pub fn import_backup(path: str) -> Config needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let raw = std.sys.Fs.read_text(path)?
-    let decoded = std.json.decode<Config>(raw)?
-    let clean = sanitize_config(move decoded)
-    save_config(clean.clone())?
-    clean
+    import_backup_to(path, config_path())?
 }
 
 pub fn record_recent(mut cfg: Config, kind: str, value: str) {
@@ -248,6 +275,35 @@ pub fn remove_custom_snippet(mut cfg: Config, text: str) {
     cfg.custom_kaomoji = move kept
 }
 
+pub fn has_snippet_title(cfg: Config, title: str) -> bool {
+    for it in cfg.text_snippets {
+        if it.title == title {
+            return true
+        }
+    }
+    false
+}
+
+pub fn unique_snippet_title(cfg: Config, base: str) -> str {
+    let b = base.trim()
+    let stem = if b.is_empty() { "Untitled" } else { b }
+    if !has_snippet_title(cfg, stem) {
+        return stem
+    }
+    let n: u64 = 2
+    while n < 1000 {
+        let cand = stem.clone()
+        cand.push(" (")
+        cand.push(std.json.encode(n))
+        cand.push(")")
+        if !has_snippet_title(cfg, cand) {
+            return cand
+        }
+        n += 1
+    }
+    stem
+}
+
 pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, tags: Vec<str>) {
     let t = title.trim()
     let body = text.trim()
@@ -318,18 +374,45 @@ pub fn restore_text_snippet(mut cfg: Config, title: str) -> bool {
     false
 }
 
-pub fn purge_trashed_snippet(mut cfg: Config, title: str) {
+pub fn purge_trashed_snippet(mut cfg: Config, title: str) -> Option<str> {
+    let img_to_unlink: Option<str> = .None
     let kept: Vec<TextSnippet> = []
     for t in cfg.snippet_trash {
-        if t.title != title {
+        if t.title == title && img_to_unlink is .None {
+            if t.is_image && !t.text.is_empty() {
+                img_to_unlink = .Some(t.text.clone())
+            }
+        } else {
             kept.push(t.clone())
         }
     }
     cfg.snippet_trash = move kept
+    img_to_unlink
 }
 
-pub fn empty_snippet_trash(mut cfg: Config) {
+pub fn empty_snippet_trash(mut cfg: Config) -> Vec<str> {
+    let imgs: Vec<str> = []
+    for t in cfg.snippet_trash {
+        if t.is_image && !t.text.is_empty() {
+            imgs.push(t.text.clone())
+        }
+    }
     cfg.snippet_trash = []
+    imgs
+}
+
+pub fn is_image_path_referenced(cfg: Config, path: str) -> bool {
+    for sn in cfg.text_snippets {
+        if sn.is_image && sn.text == path {
+            return true
+        }
+    }
+    for sn in cfg.snippet_trash {
+        if sn.is_image && sn.text == path {
+            return true
+        }
+    }
+    false
 }
 
 pub fn update_text_snippet_body(mut cfg: Config, title: str, new_text: str) -> bool {
@@ -340,12 +423,15 @@ pub fn update_text_snippet_body(mut cfg: Config, title: str, new_text: str) -> b
     let updated = false
     let next: Vec<TextSnippet> = []
     for it in cfg.text_snippets {
-        if it.title == title {
+        if it.title == title && !it.is_image {
             next.push(TextSnippet {
                 title: it.title.clone(),
                 text: body.clone(),
                 category: it.category.clone(),
                 tags: it.tags.clone(),
+                is_image: it.is_image,
+                width: it.width,
+                height: it.height,
             })
             updated = true
         } else {
@@ -383,44 +469,59 @@ pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64,
 }
 
 pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str, category: str, tags: Vec<str>) -> bool {
-    let nt = new_title.trim()
-    if nt.is_empty() {
+    let raw_nt = new_title.trim()
+    if raw_nt.is_empty() {
         return false
     }
+    let nt = if raw_nt != old_title && has_snippet_title(cfg, raw_nt) {
+        unique_snippet_title(cfg, raw_nt)
+    } else {
+        raw_nt
+    }
     let cat = category.trim()
-    let clean_cat = if cat.is_empty() { "AI Prompts" } else { cat }
     let updated = false
     let next: Vec<TextSnippet> = []
     for it in cfg.text_snippets {
         if it.title == old_title {
+            let clean_cat = if !cat.is_empty() { cat.clone() } else if it.is_image { "Images" } else { "AI Prompts" }
             next.push(TextSnippet {
                 title: nt.clone(),
                 text: it.text.clone(),
-                category: clean_cat.clone(),
+                category: clean_cat,
                 tags: tags.clone(),
                 is_image: it.is_image,
                 width: it.width,
                 height: it.height,
             })
             updated = true
-        } else if it.title != nt {
+        } else {
             next.push(it.clone())
         }
     }
     if updated {
         cfg.text_snippets = move next
-    }
-    updated
-}
-
-pub fn remove_text_snippet(mut cfg: Config, title: str) {
-    let kept: Vec<TextSnippet> = []
-    for it in cfg.text_snippets {
-        if it.title != title {
-            kept.push(it.clone())
+        if old_title != nt {
+            let npins: Vec<RecentItem> = []
+            for p in cfg.pinned_items {
+                if p.kind == "snippet" && p.value == old_title {
+                    npins.push(RecentItem { kind: "snippet", value: nt.clone() })
+                } else {
+                    npins.push(p.clone())
+                }
+            }
+            cfg.pinned_items = move npins
+            let nrecs: Vec<RecentItem> = []
+            for r in cfg.recent_items {
+                if r.kind == "snippet" && r.value == old_title {
+                    nrecs.push(RecentItem { kind: "snippet", value: nt.clone() })
+                } else {
+                    nrecs.push(r.clone())
+                }
+            }
+            cfg.recent_items = move nrecs
         }
     }
-    cfg.text_snippets = move kept
+    updated
 }
 
 pub fn set_emoji_tone(mut cfg: Config, base_hex: str, tone_idx: u64) {

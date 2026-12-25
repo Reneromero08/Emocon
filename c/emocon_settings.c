@@ -735,7 +735,7 @@ GtkWidget *emocon_build_shortcuts_view(AppCtx *ctx) {
         { "Switch sub-menu",        "Ctrl + Shift + ←/→" },
         { "Pin, tones & tags",      "Right-click" },
         { "Clear search / hide",    "Esc" },
-        { "Undo / Redo delete",     "Ctrl + Z / Y" },
+        { "Undo / Redo",            "Ctrl + Z / Y" },
         { "Toggle shortcuts",       "Ctrl + /" },
         { "Quit Emocon",            "Ctrl + Q" },
     };

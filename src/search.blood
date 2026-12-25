@@ -123,12 +123,12 @@ pub fn search_emojis_ranked(
     let pinned_set: Set<str> = Set.new()
     for it in pinned_items {
         if it.kind == "emoji" {
-            let _ = pinned_set.insert(strip_tones(it.value))
+            let _ = pinned_set.insert(resolve_base_hex(cat, it.value))
         }
     }
     let recent_set: Set<str> = Set.new()
     for h in emoji_recent {
-        let _ = recent_set.insert(strip_tones(h))
+        let _ = recent_set.insert(resolve_base_hex(cat, h))
     }
 
     let tokens = q.split(" ")
@@ -158,7 +158,7 @@ pub fn search_emojis_ranked(
 
         // 2. Emoji name & CLDR keyword annotations (rank 6..10)
         if best > 6 {
-            let nl = e.name
+            let nl = ascii_lower(e.name)
             if nl == q {
                 best = 6
             } else {
@@ -179,8 +179,7 @@ pub fn search_emojis_ranked(
                 } else if nl.contains(q) || prefix_tag {
                     best = 9
                 } else {
-                    let all_tok = true
-                    for tok in tokens {
+                    let all_tok = for tok in tokens {
                         if tok.is_empty() {
                             continue
                         }
@@ -194,9 +193,20 @@ pub fn search_emojis_ranked(
                             }
                         }
                         if !tok_ok {
-                            all_tok = false
-                            break
+                            if custom_tags.lookup(e.hexcode) is .Some(utags) {
+                                for ut in utags {
+                                    if ascii_lower(ut).contains(tok) {
+                                        tok_ok = true
+                                        break
+                                    }
+                                }
+                            }
                         }
+                        if !tok_ok {
+                            break false
+                        }
+                    } else {
+                        true
                     }
                     if all_tok {
                         best = 10
@@ -221,7 +231,7 @@ pub fn search_emojis_ranked(
 
         if best < 99 {
             // Frecency boost: pinned items float up by 3 tiers, recent items by 2 tiers
-            let base_hex = strip_tones(e.hexcode)
+            let base_hex = resolve_base_hex(cat, e.hexcode)
             if pinned_set.contains(base_hex) {
                 best = if best >= 3 { best - 3 } else { 0 }
             } else if recent_set.contains(base_hex) {
@@ -287,7 +297,10 @@ pub fn search_kaomoji(cat: Catalog, query: str, custom_snippets: Vec<CustomSnipp
                 let hit = ascii_lower(item).contains(q) || cl.contains(q)
                 if !hit {
                     if cat.panels.kaomoji_tags.lookup(item) is .Some(tags) {
-                        if tokens_match(tags, tokens) || (tokens.len() == 1 && fuzzy_matches_text(tags, q)) {
+                        let comb = ascii_lower(tags)
+                        comb.push(" ")
+                        comb.push(cl)
+                        if tokens_match(comb, tokens) || (tokens.len() == 1 && fuzzy_matches_text(comb, q)) {
                             hit = true
                         }
                     }
@@ -323,8 +336,9 @@ pub fn search_symbols(cat: Catalog, query: str) -> Vec<str> {
                     is_exact = true
                 }
                 if cat.panels.symbol_names.lookup(sym) is .Some(nm) {
+                    let nml = ascii_lower(nm)
                     if !is_exact {
-                        for w in nm.split(" ") {
+                        for w in nml.split(" ") {
                             if w == q {
                                 is_exact = true
                                 hit = true
@@ -332,8 +346,13 @@ pub fn search_symbols(cat: Catalog, query: str) -> Vec<str> {
                             }
                         }
                     }
-                    if !hit && (tokens_match(nm, tokens) || (tokens.len() == 1 && fuzzy_matches_text(nm, q))) {
-                        hit = true
+                    if !hit {
+                        let comb = nml.clone()
+                        comb.push(" ")
+                        comb.push(cl)
+                        if tokens_match(comb, tokens) || (tokens.len() == 1 && fuzzy_matches_text(nml, q)) {
+                            hit = true
+                        }
                     }
                 }
                 if !hit && cl.contains(q) {
@@ -366,18 +385,41 @@ pub fn search_text_snippets(snippets: Vec<TextSnippet>, query: str) -> Vec<u64> 
         let sn = snippets[i]
         let tl = ascii_lower(sn.title)
         let cl = ascii_lower(sn.category)
-        let bl = ascii_lower(sn.text)
+        // Never search raw local file paths for image snippets
+        let bl = if sn.is_image {
+            let dims = std.json.encode(sn.width)
+            dims.push("x")
+            dims.push(std.json.encode(sn.height))
+            dims.push(" ")
+            dims.push(std.json.encode(sn.width))
+            dims.push("×")
+            dims.push(std.json.encode(sn.height))
+            dims.push(" image")
+            dims
+        } else {
+            ascii_lower(sn.text)
+        }
         let hit = tl.contains(q) || cl.contains(q) || bl.contains(q)
         if !hit {
+            let comb = tl.clone()
+            comb.push(" ")
+            comb.push(cl)
+            comb.push(" ")
+            comb.push(bl)
             for tg in sn.tags {
                 let tgl = ascii_lower(tg)
+                comb.push(" ")
+                comb.push(tgl)
                 if tgl.contains(q) || (tokens.len() == 1 && fuzzy_edit1(tgl, q)) {
                     hit = true
                     break
                 }
             }
+            if !hit && tokens_match(comb, tokens) {
+                hit = true
+            }
         }
-        if !hit && tokens.len() == 1 && fuzzy_matches_text(tl, q) {
+        if !hit && tokens.len() == 1 && (fuzzy_matches_text(tl, q) || fuzzy_matches_text(cl, q)) {
             hit = true
         }
         if hit {

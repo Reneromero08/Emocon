@@ -30,6 +30,7 @@ pub struct Catalog {
     pub base_emoji: Vec<EmojiEntry>
     pub by_hex: Map<str, u64>
     pub by_chars_base: Map<str, u64>
+    pub base_by_norm: Map<str, str>
     pub tone_variants: Map<str, Vec<u64>>
     pub categories: Map<str, Vec<u64>>
     pub category_order: Vec<str>
@@ -161,11 +162,18 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
         base_emoji: move base_emoji,
         by_hex: move by_hex,
         by_chars_base: move by_chars_base,
+        base_by_norm: move base_by_norm,
         tone_variants: move tone_variants,
         categories: move categories,
         category_order: move category_order,
         panels: move panels,
     }
+}
+
+pub fn resolve_base_hex(cat: Catalog, hexcode: str) -> str {
+    let stripped = strip_tones(hexcode)
+    let norm = strip_fe0f(stripped)
+    cat.base_by_norm.lookup(norm) ?? stripped
 }
 
 pub fn load_catalog(data_dir: str) -> Catalog needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {

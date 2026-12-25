@@ -67,12 +67,9 @@ static void ensure_wayland_ibus_address(bool force) {
     if (!wl || !home) return;
 
     char pat[512];
-    const char *fmts[2] = {
-        "%s/.config/ibus/bus/*-unix-%s",
-        "%s/.config/ibus/bus/*-unix-wayland-%s"
-    };
     for (int f = 0; f < 2; f++) {
-        snprintf(pat, sizeof(pat), fmts[f], home, wl);
+        if (f == 0) snprintf(pat, sizeof(pat), "%s/.config/ibus/bus/*-unix-%s", home, wl);
+        else snprintf(pat, sizeof(pat), "%s/.config/ibus/bus/*-unix-wayland-%s", home, wl);
         glob_t gl;
         if (glob(pat, 0, NULL, &gl) == 0) {
             for (size_t i = 0; i < gl.gl_pathc; i++) {

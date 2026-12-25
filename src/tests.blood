@@ -1,6 +1,6 @@
 namespace emocon
 
-test "layout_grid_cols_and_spans" {
+test "layout_grid_cols_spans_and_negative_monitor_clamping" {
     let c360 = compute_grid_cols(360)
     assert c360.emoji == 6
     assert c360.kaomoji == 3
@@ -9,22 +9,50 @@ test "layout_grid_cols_and_spans" {
     // Density-aware columns at 360px: Compact packs 7, Normal 6, Large 5 (no overflow!)
     let c_comp = compute_grid_cols_density(360, 1)
     assert c_comp.emoji == 7
+    assert c_comp.symbols == 7
     let c_large = compute_grid_cols_density(360, 2)
     assert c_large.emoji == 5
     assert c_large.kaomoji == 2
+    assert c_large.symbols == 5
 
+    // Narrow & tiny widths clamp safely to minimums
+    let c_tiny = compute_grid_cols_density(120, 2)
+    assert c_tiny.emoji >= 4
+    assert c_tiny.kaomoji >= 2
+    assert c_tiny.symbols >= 4
+
+    // Wide widths grow monotonically across all densities
     let c600 = compute_grid_cols(600)
     assert c600.emoji > 6
     assert c600.kaomoji > 3
+    assert compute_grid_cols_density(600, 1).emoji > c600.emoji
+    assert compute_grid_cols_density(600, 2).emoji < c600.emoji
 
+    // FFI bit-packing matches compute_grid_cols_density
+    let packed = export_grid_cols_density(360, 2)
+    assert ((packed >> 16) & 255) == 5
+    assert ((packed >> 8) & 255) == 2
+    assert (packed & 255) == 5
+
+    // Mixed Recents/Pinned spans
     assert mixed_item_span("emoji", "😀") == 1
     assert mixed_item_span("symbol", "→") == 1
     assert mixed_item_span("kaomoji", ":-)") == 1
     assert mixed_item_span("kaomoji", "¯\\_(ツ)_/¯") == 2
     assert mixed_item_span("kaomoji", "(ノω< °)ノ))☆.。") == 3
+
+    // Multi-monitor clamping: primary, negative-coord secondary, stacked bottom, and narrow monitor
+    let p1 = clamp_to_rect(-50, -50, 360, 400, 0, 0, 1920, 1080, 12)
+    assert p1.x == 12 && p1.y == 12
+    let p_neg = clamp_to_rect(-2000, -1200, 360, 400, -1920, -1080, 1920, 1080, 12)
+    assert p_neg.x == -1908 && p_neg.y == -1068
+    let p_bot = clamp_to_rect(900, 2200, 360, 400, 0, 1080, 1920, 1080, 12)
+    assert p_bot.x == 900 && p_bot.y == 1748
+    let p_narrow = clamp_to_rect(50, 50, 360, 400, 0, 0, 300, 300, 12)
+    assert p_narrow.x == 12 && p_narrow.y == 12
 }
 
-test "catalog_completeness_tones_and_cldr_search" {
+test "catalog_completeness_fe0f_tones_and_cldr_search" {
     provide { std.sys.Host } {
         let cat = try { load_catalog("data")? } catch {
             std.sys.IoError { .. } => { assert false; return },
@@ -43,8 +71,39 @@ test "catalog_completeness_tones_and_cldr_search" {
         for ch in must_have {
             assert cat.by_chars_base.contains(ch)
         }
-        // CLDR keyword search must find common slang & synonyms
+
+        // resolve_base_hex handles standard toned AND FE0F toned emojis (e.g. ✍️ 270D FE0F, ✌️ 270C FE0F)
+        assert resolve_base_hex(cat, "1F44D 1F3FE") == "1F44D"
+        assert resolve_base_hex(cat, "270D 1F3FB") == "270D FE0F"
+        assert resolve_base_hex(cat, "270C 1F3FD") == "270C FE0F"
+        assert resolve_base_hex(cat, "261D 1F3FF") == "261D FE0F"
+        assert is_tone_capable(cat, resolve_base_hex(cat, "270D 1F3FB"))
+
+        // display_index resolves tones 0..5 and safely clamps out-of-range
+        let thumb_idx = cat.by_hex.lookup("1F44D") ?? 0
+        assert display_index(cat, thumb_idx, 0) == thumb_idx
+        assert display_index(cat, thumb_idx, 3) != thumb_idx
+        assert display_index(cat, thumb_idx, 99) == thumb_idx
+        assert display_index(cat, 999999, 2) == 999999
+
+        // Uppercase-named emojis (388 entries like ZZZ, OK hand, SOS button, Santa Claus) must match case-insensitively!
         let empty_tags: Map<str, Vec<str>> = Map.new()
+        let zzz_hits = search_emojis(cat, "zzz", empty_tags)
+        assert !zzz_hits.is_empty()
+        assert cat.all_emoji[zzz_hits[0]].name == "ZZZ"
+
+        let ok_hits = search_emojis(cat, "ok hand", empty_tags)
+        assert !ok_hits.is_empty()
+        assert cat.all_emoji[ok_hits[0]].name == "OK hand"
+
+        let ok_upper = search_emojis(cat, "OK HAND", empty_tags)
+        assert !ok_upper.is_empty()
+        assert cat.all_emoji[ok_upper[0]].name == "OK hand"
+
+        assert !search_emojis(cat, "santa claus", empty_tags).is_empty()
+        assert !search_emojis(cat, "statue of liberty", empty_tags).is_empty()
+
+        // CLDR keyword search must find common slang & synonyms
         assert !search_emojis(cat, "laugh", empty_tags).is_empty()
         assert !search_emojis(cat, "pray", empty_tags).is_empty()
         assert !search_emojis(cat, "lmao", empty_tags).is_empty()
@@ -67,91 +126,602 @@ test "symbol_unicode_names_and_kaomoji_tags" {
 
         let omega_hits = search_symbols(cat, "omega")
         assert !omega_hits.is_empty()
+        let omega_up = search_symbols(cat, "OMEGA")
+        assert !omega_up.is_empty()
         let inf_hits = search_symbols(cat, "infinity")
         assert !inf_hits.is_empty()
+        // Multi-word symbol search (name + category)
+        assert !search_symbols(cat, "math infinity").is_empty()
 
         let empty_snip: Vec<CustomSnippet> = []
         assert !search_kaomoji(cat, "shrug", empty_snip).is_empty()
         assert !search_kaomoji(cat, "lenny", empty_snip).is_empty()
         assert !search_kaomoji(cat, "blush", empty_snip).is_empty()
+        // Custom kaomoji ranks #1 on tag match
+        let cust: Vec<CustomSnippet> = [CustomSnippet { text: "(づ｡◕‿‿◕｡)づ", tags: ["myhug"] }]
+        let chits = search_kaomoji(cat, "myhug", cust)
+        assert !chits.is_empty()
+        assert chits[0] == "(づ｡◕‿‿◕｡)づ"
     }
 }
 
-test "config_recents_pins_and_snippets" {
-    let cfg = Config {}
-    record_recent(mut cfg, "emoji", "1F600")
-    record_recent(mut cfg, "kaomoji", "¯\\_(ツ)_/¯")
-    assert cfg.recent_items.len() == 2
-    assert cfg.recent_items[0].kind == "kaomoji"
-
-    assert toggle_pin(mut cfg, "emoji", "1F600")
-    assert is_pinned(cfg, "emoji", "1F600")
-    assert !toggle_pin(mut cfg, "emoji", "1F600")
-    assert !is_pinned(cfg, "emoji", "1F600")
-
-    add_custom_snippet(mut cfg, "(づ｡◕‿‿◕｡)づ", ["hug", "cute"])
-    assert cfg.custom_kaomoji.len() == 1
-    remove_custom_snippet(mut cfg, "(づ｡◕‿‿◕｡)づ")
-    assert cfg.custom_kaomoji.is_empty()
-
-    // Custom text snippets (AI prompts) + live editor body update
-    add_text_snippet(mut cfg, "Code Review", "Review this diff for bugs and edge cases.", "AI Prompts", ["review", "prompt"])
-    assert cfg.text_snippets.len() == 1
-    assert update_text_snippet_body(mut cfg, "Code Review", "Updated prompt text from editor.")
-    assert cfg.text_snippets[0].text == "Updated prompt text from editor."
-    assert cfg.text_snippets[0].category == "AI Prompts"
-    assert !search_text_snippets(cfg.text_snippets, "updated").is_empty()
-    assert !search_text_snippets(cfg.text_snippets, "reivew").is_empty()
-    // Soft-delete to Trash & restore
-    assert trash_text_snippet(mut cfg, "Code Review") is .Some(_)
-    assert cfg.text_snippets.is_empty()
-    assert cfg.snippet_trash.len() == 1
-    assert restore_text_snippet(mut cfg, "Code Review")
-    assert cfg.text_snippets.len() == 1
-    assert cfg.snippet_trash.is_empty()
-    remove_text_snippet(mut cfg, "Code Review")
-    assert cfg.text_snippets.is_empty()
-
-    // Default starter snippet seeded once on fresh config and stays deleted if removed
-    let fresh = sanitize_config(Config {})
-    assert fresh.seeded_default_snippets
-    assert fresh.text_snippets.len() == 1
-    assert fresh.text_snippets[0].text == "Lets take a step back, is there anything we're not seeing? What is the big picture?"
-    let def_title = fresh.text_snippets[0].title.clone()
-    remove_text_snippet(mut fresh, def_title)
-    let after_del = sanitize_config(move fresh)
-    assert after_del.text_snippets.is_empty()
-
-    // Per-emoji remembered skin tone
-    assert effective_tone_index(cfg, "1F44D") == 0
-    set_emoji_tone(mut cfg, "1F44D", 4)
-    assert effective_tone_index(cfg, "1F44D") == 4
-    assert effective_tone_index(cfg, "1F44F") == 0
-}
-
-test "fuzzy_and_frecency_search" {
+test "fuzzy_frecency_custom_tags_and_snippet_search" {
     provide { std.sys.Host } {
         let cat = try { load_catalog("data")? } catch {
             std.sys.IoError { .. } => { assert false; return },
             std.Malformed { .. } => { assert false; return },
             std.json.Bad { .. } => { assert false; return },
         }
-        // Fuzzy typo tolerance
+        // Fuzzy edit distance <= 1 boundaries
         assert fuzzy_edit1("fire", "frie")
         assert fuzzy_edit1("laugh", "laught")
         assert fuzzy_edit1("shrug", "shrg")
+        assert fuzzy_edit1("smile", "smtle")
+        assert !fuzzy_edit1("cat", "car")      // length < 4 rejected
+        assert !fuzzy_edit1("fire", "fire")    // exact match is not edit1
+        assert !fuzzy_edit1("fire", "fxxx")    // 3 edits rejected
+        assert !fuzzy_edit1("fire", "firesx")  // len diff 2 rejected
+
         let empty_tags: Map<str, Vec<str>> = Map.new()
-        let frie_hits = search_emojis(cat, "frie", empty_tags)
-        assert !frie_hits.is_empty()
+        assert !search_emojis(cat, "frie", empty_tags).is_empty()
         let empty_snip: Vec<CustomSnippet> = []
         assert !search_kaomoji(cat, "shrg", empty_snip).is_empty()
 
-        // Frecency boost: pinned heart floats to #1 when searching "heart"
+        // Multi-word search combining custom tag + emoji name
+        let ctags: Map<str, Vec<str>> = Map.new()
+        ctags.insert("1F680", ["deploy"])
+        let dep_hits = search_emojis(cat, "deploy rocket", ctags)
+        assert !dep_hits.is_empty()
+        assert cat.all_emoji[dep_hits[0]].hexcode == "1F680"
+
+        // Frecency boost: pinned purple heart floats to #1 when searching "heart"
         let pins: Vec<RecentItem> = [RecentItem { kind: "emoji", value: "1F49C" }]
         let empty_rec: Vec<str> = []
         let ranked = search_emojis_ranked(cat, "heart", empty_tags, pins, empty_rec)
         assert !ranked.is_empty()
         assert cat.all_emoji[ranked[0]].hexcode == "1F49C"
+
+        // Frecency boost also works when pinned emoji is a toned FE0F variant (270D 1F3FB -> 270D FE0F)
+        let fe_pins: Vec<RecentItem> = [RecentItem { kind: "emoji", value: "270D 1F3FB" }]
+        let hand_ranked = search_emojis_ranked(cat, "hand", empty_tags, fe_pins, empty_rec)
+        assert !hand_ranked.is_empty()
+        assert cat.all_emoji[hand_ranked[0]].hexcode == "270D FE0F"
+
+        // Text & image snippet search: multi-word + fuzzy + never match image filesystem path!
+        let snips: Vec<TextSnippet> = [
+            TextSnippet {
+                title: "Step back",
+                text: "Lets take a step back, is there anything we're not seeing? What is the big picture?",
+                category: "Prompts",
+                tags: ["perspective", "review"],
+            },
+            TextSnippet {
+                title: "UI Diagram",
+                text: "/home/secretuser/.cache/emocon/clip/snippets/deadbeef.png",
+                category: "Images",
+                tags: ["architecture"],
+                is_image: true,
+                width: 1920,
+                height: 1080,
+            },
+        ]
+        assert search_text_snippets(snips, "step picture").len() == 1
+        assert search_text_snippets(snips, "reivew").len() == 1
+        // Image snippet matches title, tags, and dimensions, NEVER raw path segments
+        assert search_text_snippets(snips, "secretuser").is_empty()
+        assert search_text_snippets(snips, "deadbeef").is_empty()
+        assert search_text_snippets(snips, "1920x1080").len() == 1
+        assert search_text_snippets(snips, "architecture").len() == 1
+    }
+}
+
+test "config_sanitization_corruption_recovery_and_snippets_lifecycle" {
+    provide { std.sys.Host } {
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-cfg-test-"
+        tmp.push(pid)
+        let cfg_file = std.path.join(tmp, "config.json")
+        let bak_file = std.path.join(tmp, "backup.json")
+
+        // 1. Sanitization clamps bad enums, window dims, list sizes, and invalid tones
+        let bad = Config {
+            tone_index: 99,
+            recent_limit: 77,
+            clipboard_limit: 999,
+            theme: "neon",
+            density: "gigantic",
+            accent: "magenta",
+            placement_mode: "mars",
+            window_x: .Some(-1500),
+            window_y: .Some(-400),
+            window_w: .Some(50),
+            window_h: .Some(9999),
+        }
+        bad.emoji_tones.insert("1F44D", 4)
+        bad.emoji_tones.insert("1F44F", 99)
+        let clean = sanitize_config(move bad)
+        assert clean.tone_index == 0
+        assert clean.recent_limit == 24
+        assert clean.clipboard_limit == 25
+        assert clean.theme == "dark"
+        assert clean.density == "normal"
+        assert clean.accent == "crimson"
+        assert clean.placement_mode == "cursor"
+        assert clean.window_x == .Some(-1500)
+        assert clean.window_y == .Some(-400)
+        assert clean.window_w == .Some(320)
+        assert clean.window_h == .Some(1000)
+        assert clean.emoji_tones.lookup("1F44D") == .Some(4)
+        assert clean.emoji_tones.lookup("1F44F") is .None
+        assert clean.seeded_default_snippets
+        assert clean.text_snippets.len() == 1
+        assert clean.text_snippets[0].text == "Lets take a step back, is there anything we're not seeing? What is the big picture?"
+
+        // Negative window coordinates roundtrip through disk & encode_config_kv
+        let kv = encode_config_kv(clean)
+        let kv_str = try { kv.to_str()? } catch { std.Malformed { .. } => "" }
+        assert kv_str.contains("window_x=-1500")
+        assert kv_str.contains("window_y=-400")
+        let _ = try { save_config_to(clean, cfg_file)? } catch { std.sys.IoError { .. } => () }
+        let reloaded = load_config_from(cfg_file)
+        assert reloaded.window_x == .Some(-1500)
+        assert reloaded.window_y == .Some(-400)
+
+        // Corrupt JSON recovers safely without crashing
+        let _ = try { std.sys.write_text(cfg_file, "{broken json!!!")? } catch { std.sys.IoError { .. } => () }
+        let recov = load_config_from(cfg_file)
+        assert recov.theme == "dark"
+        assert recov.seeded_default_snippets
+
+        // 2. Default starter snippet stays deleted once trashed & purged
+        let cfg = sanitize_config(Config {})
+        let def_title = cfg.text_snippets[0].title.clone()
+        assert trash_text_snippet(mut cfg, def_title) is .Some(_)
+        let _ = purge_trashed_snippet(mut cfg, def_title)
+        let after_del = sanitize_config(move cfg)
+        assert after_del.text_snippets.is_empty()
+
+        // 3. Unique titles, rename preserving pins/recents & preventing collision clobber
+        let cfg2 = sanitize_config(Config {})
+        add_text_snippet(mut cfg2, "Alpha", "Body A", "Code", ["a"])
+        add_text_snippet(mut cfg2, "Beta", "Body B", "Code", ["b"])
+        assert unique_snippet_title(cfg2, "Alpha") == "Alpha (2)"
+        assert toggle_pin(mut cfg2, "snippet", "Alpha")
+        record_recent(mut cfg2, "snippet", "Alpha")
+        // Renaming Alpha -> Beta must NOT delete Beta; Alpha gets uniquified to "Beta (2)"
+        assert update_text_snippet_meta(mut cfg2, "Alpha", "Beta", "Work", ["renamed"])
+        assert has_snippet_title(cfg2, "Beta")
+        assert has_snippet_title(cfg2, "Beta (2)")
+        assert is_pinned(cfg2, "snippet", "Beta (2)")
+        assert !is_pinned(cfg2, "snippet", "Alpha")
+
+        // Image snippet body must NOT be overwritten by update_text_snippet_body
+        add_image_snippet(mut cfg2, "Shot", "/tmp/shot.png", 800, 600, "Images", ["ui"])
+        assert !update_text_snippet_body(mut cfg2, "Shot", "corrupted text")
+        assert update_text_snippet_meta(mut cfg2, "Shot", "Shot Renamed", "", ["screen"])
+        let found_cat = ""
+        for sn in cfg2.text_snippets {
+            if sn.title == "Shot Renamed" { found_cat = sn.category.clone() }
+        }
+        assert found_cat == "Images"
+
+        // Backup export & import roundtrip
+        let _ = try { export_backup(cfg2, bak_file)? } catch { std.sys.IoError { .. } => () }
+        let imp = try { import_backup_to(bak_file, cfg_file)? } catch {
+            std.sys.IoError { .. } => Config {},
+            std.Malformed { .. } => Config {},
+            std.json.Bad { .. } => Config {},
+        }
+        assert has_snippet_title(imp, "Beta")
+        assert has_snippet_title(imp, "Shot Renamed")
+
+        // Cleanup
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "clipboard_disk_backed_budget_unpin_trash_and_orphan_recovery" {
+    provide { std.sys.Host } {
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let dir = "/tmp/emocon-clip-test-"
+        dir.push(pid)
+        let idx = ClipIndex {}
+
+        // 0. Formatting & UTF-8 boundary truncation
+        assert format_byte_size(0) == "0 B"
+        assert format_byte_size(1023) == "1023 B"
+        assert format_byte_size(1024) == "1 KB"
+        assert format_byte_size(1048576) == "1.0 MB"
+        assert format_byte_size(1572864) == "1.5 MB"
+        assert format_byte_size(MAX_CLIP_CACHE_BYTES) == "50.0 MB"
+
+        // Multi-byte UTF-8 emojis (4 bytes each) never split mid-codepoint
+        let emojis = "😀😀😀😀😀😀😀😀😀😀" // 40 bytes
+        let capped = str_after_prefix_cap(emojis, 10)
+        assert capped == "😀😀" // 8 bytes, valid UTF-8
+        let long_mb = std.bytes.Bytes.with_capacity(200)
+        for _ in 0..40 { long_mb.push_str("🔥日本") }
+        let mb_str = try { long_mb.to_str()? } catch { std.Malformed { .. } => "" }
+        let mb_prev = make_clip_preview(mb_str)
+        assert mb_prev.len() <= 122
+        assert mb_prev.ends_with("…")
+        // Whitespace-only or control-only input rejected
+        assert !ingest_clip_text(dir, mut idx, "   \n\t\r  ", 5)
+
+        // 1. Large 128KB text stored intact on disk with bounded <= 122-byte preview
+        let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // 64 bytes
+        let big_buf = std.bytes.Bytes.with_capacity(131072)
+        for _ in 0..2048 { big_buf.push_str(chunk) }
+        let big = try { big_buf.to_str()? } catch { std.Malformed { .. } => "" }
+        assert big.len() == 131072
+        assert ingest_clip_text(dir, mut idx, big, 3)
+        assert idx.items.len() == 1
+        assert idx.items[0].bytes == 131072
+        assert idx.items[0].preview.len() <= 122
+        assert load_clip_text(dir, idx.items[0].id) == big
+
+        // 2. Pin first item, add 4 more with limit=3 -> pinned survives, oldest unpinned evicted
+        let big_id = idx.items[0].id.clone()
+        assert toggle_clip_pin(dir, mut idx, big_id, 3, MAX_CLIP_CACHE_BYTES)
+        assert ingest_clip_text(dir, mut idx, "alpha item", 3)
+        let alpha_id = idx.items[0].id.clone()
+        assert ingest_clip_text(dir, mut idx, "beta item", 3)
+        assert ingest_clip_text(dir, mut idx, "gamma item", 3)
+        assert ingest_clip_text(dir, mut idx, "delta item", 3)
+        assert load_clip_text(dir, alpha_id).is_empty()
+        assert load_clip_text(dir, big_id).len() == 131072
+
+        // 3. Deduplication bumps existing item to top without duplicating
+        let count_before = idx.items.len()
+        assert ingest_clip_text(dir, mut idx, "beta item", 3)
+        assert idx.items.len() == count_before
+        assert idx.items[0].preview == "beta item"
+
+        // 4. Byte-budget guard: rejects single oversized unpinned item WITHOUT wiping existing history!
+        assert ingest_clip_text_with_budget(dir, mut idx, "1234567890", 25, 18)
+        assert !ingest_clip_text_with_budget(dir, mut idx, "this-string-is-way-over-18-bytes", 25, 18)
+        assert idx.items[0].preview == "1234567890"
+        assert ingest_clip_text_with_budget(dir, mut idx, "abcdefghij", 25, 18)
+        assert load_clip_text(dir, big_id).len() == 131072
+        let unpinned_after_budget: u64 = 0
+        for it in idx.items {
+            if !it.pinned { unpinned_after_budget += 1 }
+        }
+        assert unpinned_after_budget == 1
+
+        // 5. Unpinning re-enforces byte/count limits (unpinning 128KB under 18B budget evicts it!)
+        assert !toggle_clip_pin(dir, mut idx, big_id, 25, 18)
+        assert load_clip_text(dir, big_id).is_empty()
+
+        // 6. Image clipboard ingest (PNG saved intact + dimensions + dedup + oversized rejected)
+        let img_tmp = std.path.join(dir, ".test-img.png")
+        let fake_png: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 1u8, 2u8, 3u8, 4u8]
+        let _ = try { std.sys.Fs.write(img_tmp, fake_png)? } catch { std.sys.IoError { .. } => () }
+        assert ingest_clip_image_file(dir, mut idx, img_tmp, 1920, 1080, 25, MAX_CLIP_CACHE_BYTES)
+        assert idx.items[0].is_image
+        assert idx.items[0].width == 1920
+        assert idx.items[0].height == 1080
+        let img_id = idx.items[0].id.clone()
+        let img_bytes = try { std.sys.Fs.read(clip_media_path(dir, img_id, true))? } catch { std.sys.IoError { .. } => [] }
+        assert img_bytes.len() == 12
+
+        // Multi-word search & image dimension search
+        assert ingest_clip_text(dir, mut idx, "hello brave new world", 25)
+        assert !search_clip_items(idx, "hello world").is_empty()
+        assert !search_clip_items(idx, "1920").is_empty()
+
+        // Live disk refresh updates text clip, never corrupts image clip
+        let txt_id = idx.items[0].id.clone()
+        let _ = try { std.sys.write_text(clip_file_path(dir, txt_id), "edited live text")? } catch { std.sys.IoError { .. } => () }
+        assert refresh_clip_from_disk(dir, mut idx, txt_id)
+        assert idx.items[0].preview == "edited live text"
+        assert !refresh_clip_from_disk(dir, mut idx, img_id)
+
+        // 7. Trash, restore, purge, and orphan crash-recovery pruning
+        assert trash_clip_item(dir, mut idx, txt_id)
+        assert idx.trash.len() == 1
+        assert restore_clip_item(dir, mut idx, txt_id, 25, MAX_CLIP_CACHE_BYTES)
+        assert idx.trash.is_empty()
+        assert idx.items[0].id == txt_id
+
+        // Create orphan files + a nested snippets/keep.png that must NOT be deleted
+        let orphan_txt = std.path.join(dir, "00000000deadbeef.txt")
+        let orphan_tmp = std.path.join(dir, ".incoming-999.tmp")
+        let sdir = std.path.join(dir, "snippets")
+        let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
+        let keep_snip = std.path.join(sdir, "keep.png")
+        let _ = try { std.sys.write_text(orphan_txt, "stale")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(orphan_tmp, "stale")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.write(keep_snip, fake_png)? } catch { std.sys.IoError { .. } => () }
+
+        let loaded_idx = load_clip_index(dir)
+        assert loaded_idx.items.len() == idx.items.len()
+        assert !(try { std.sys.Fs.exists(orphan_txt)? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(orphan_tmp)? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.exists(keep_snip)? } catch { std.sys.IoError { .. } => false })
+
+        // Corrupt index recovery prunes all now-untracked cache files
+        let _ = try { std.sys.write_text(clip_index_path(dir), "NOT JSON")? } catch { std.sys.IoError { .. } => () }
+        let recov_idx = load_clip_index(dir)
+        assert recov_idx.items.is_empty()
+        assert !(try { std.sys.Fs.exists(clip_file_path(dir, txt_id))? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.exists(keep_snip)? } catch { std.sys.IoError { .. } => false })
+
+        // Cleanup test dir
+        let _ = try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+fn reply_to_str(rep: Option<HostReply>) -> (str, str) {
+    if rep is .Some(r) {
+        let body = try { std.text.from_utf8_slice(r.payload.view_of())? } catch { std.Malformed { .. } => "" }
+        return (r.kind.clone(), body)
+    }
+    ("", "")
+}
+
+test "host_protocol_end_to_end_edge_cases" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-proto-test-"
+        tmp.push(pid)
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let _ = try { std.sys.Fs.make_dir_all(clip_dir)? } catch { std.sys.IoError { .. } => () }
+
+        let cfg = sanitize_config(Config {})
+        let clip_idx = ClipIndex {}
+        let undo_st = UndoState {}
+
+        // 1. TSV escaping roundtrips backslashes, tabs, newlines, and kaomoji cleanly
+        let tricky = "¯\\_(ツ)_/¯\tline1\nC:\\Users\\new\\test"
+        assert unescape_tsv(escape_tsv(tricky)) == tricky
+
+        // 2. ADDSNIP + EDIT_SNIP + UPDATESNIP_FILE + RENAMESNIP + DELSNIP with backslash in title!
+        let bs_title = "C:\\Prompts\\new"
+        let cmd_add = "ADDSNIP\t"
+        cmd_add.push(escape_tsv(bs_title))
+        cmd_add.push("\tWork\tpath, win\t")
+        cmd_add.push(escape_tsv("Line 1\nLine 2\tindented"))
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, cmd_add)
+        assert has_snippet_title(cfg, bs_title)
+
+        let cmd_edit = "EDIT_SNIP\t"
+        cmd_edit.push(escape_tsv(bs_title))
+        let (ek, ep) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, cmd_edit))
+        assert ek == "OPEN_EDITOR"
+        let eparts = ep.split("\t")
+        assert eparts.len() == 2
+        assert unescape_tsv(eparts[0]) == bs_title
+        let _ = try { std.sys.write_text(eparts[1], "Updated body from editor!")? } catch { std.sys.IoError { .. } => () }
+        let cmd_upd = "UPDATESNIP_FILE\t"
+        cmd_upd.push(escape_tsv(bs_title))
+        cmd_upd.push("\t")
+        cmd_upd.push(eparts[1])
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, cmd_upd)
+        let updated_ok = false
+        for sn in cfg.text_snippets {
+            if sn.title == bs_title && sn.text == "Updated body from editor!" { updated_ok = true }
+        }
+        assert updated_ok
+
+        // 3. Quick-saving two text clips with identical 40-byte prefix NEVER overwrites!
+        assert ingest_clip_text(clip_dir, mut clip_idx, "https://github.com/Reneromero08/Emocon/pull/1 first version", 25)
+        let id1 = clip_idx.items[0].id.clone()
+        assert ingest_clip_text(clip_dir, mut clip_idx, "https://github.com/Reneromero08/Emocon/pull/2 second version", 25)
+        let id2 = clip_idx.items[0].id.clone()
+        let q1 = "CLIP_SAVE_SNIP\t"; q1.push(id1)
+        let q2 = "CLIP_SAVE_SNIP\t"; q2.push(id2)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, q1)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, q2)
+        let saved_cat_cnt: u64 = 0
+        for sn in cfg.text_snippets {
+            if sn.category == "Saved" { saved_cat_cnt += 1 }
+        }
+        assert saved_cat_cnt == 2
+
+        // Explicitly categorized "Clipboard" snippet stays visible on the Clipboard chip even after CLIP_CLEAR!
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "ADDSNIP\tClipKeep\tClipboard\tsaved\tPersist me")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "CLIP_CLEAR")
+        let (vk, vp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "VIEW\tsnippets\tClipboard\t\t0"))
+        assert vk == "VIEW"
+        assert vp.contains("Saved from Clipboard")
+        assert vp.contains("ClipKeep")
+
+        // 4. Image clips: quick-save two images -> distinct titles, pin normalizes, INFO returns tags,
+        //    CLIP_PICK_IMG forwards invert_close, global search emits snippet_img, TRASH_PURGE deletes PNG!
+        let fake_png1: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 1u8, 1u8, 1u8, 1u8]
+        let fake_png2: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 2u8, 2u8, 2u8, 2u8]
+        let t1 = std.path.join(clip_dir, ".in1.png")
+        let t2 = std.path.join(clip_dir, ".in2.png")
+        let _ = try { std.sys.Fs.write(t1, fake_png1)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.write(t2, fake_png2)? } catch { std.sys.IoError { .. } => () }
+        let ci1 = "CLIP_INGEST_IMG\t"; ci1.push(t1); ci1.push("\t640\t480")
+        let ci2 = "CLIP_INGEST_IMG\t"; ci2.push(t2); ci2.push("\t1280\t720")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, ci1)
+        let img_id1 = clip_idx.items[0].id.clone()
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, ci2)
+        let img_id2 = clip_idx.items[0].id.clone()
+
+        let pick_cmd = "CLIP_PICK_IMG\t"; pick_cmd.push(img_id1); pick_cmd.push("\t1")
+        let (pk, pp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, pick_cmd))
+        assert pk == "CLIP_DELIVER_IMG"
+        assert pp.starts_with("1\t")
+
+        let qs1 = "CLIP_SAVE_SNIP\t"; qs1.push(img_id1)
+        let qs2 = "CLIP_SAVE_SNIP\t"; qs2.push(img_id2)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, qs1)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, qs2)
+        assert has_snippet_title(cfg, "Saved image")
+        assert has_snippet_title(cfg, "Saved image (2)")
+
+        // Pinning snippet_img normalizes to "snippet" and reflects in INFO and VIEW
+        let (pin_k, pin_p) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "PIN\tsnippet_img\tSaved image"))
+        assert pin_k == "PIN" && pin_p == "1"
+        assert is_pinned(cfg, "snippet", "Saved image")
+        let (ik, ip) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "INFO\tsnippet_img\tSaved image\tx\ty"))
+        assert ik == "INFO"
+        assert ip.contains("PIN\t1")
+        assert ip.contains("CAT\tImages")
+        assert ip.contains("TAGS\timage, clipboard")
+
+        // Global search on Emoji tab emits snippet_img (not plain snippet)
+        let (_, gvp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "VIEW\temoji\t\tSaved image\t0"))
+        assert gvp.contains("I\tsnippet_img\tSaved image\t")
+
+        // Trash & Purge image snippet removes copied PNG from disk and removes Trash chip when empty
+        let saved_png_path = ""
+        for sn in cfg.text_snippets {
+            if sn.title == "Saved image" { saved_png_path = sn.text.clone() }
+        }
+        assert (try { std.sys.Fs.exists(saved_png_path)? } catch { std.sys.IoError { .. } => false })
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "DELSNIP\tSaved image")
+        let (_, ch1) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "CHIPS\tsnippets"))
+        assert ch1.contains("Trash\n")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "TRASH_PURGE\ttrash_snip_img\tSaved image")
+        assert !(try { std.sys.Fs.exists(saved_png_path)? } catch { std.sys.IoError { .. } => true })
+        let (_, ch2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "CHIPS\tsnippets"))
+        assert !ch2.contains("Trash\n")
+
+        // 5. UNDO / REDO for both Add and Delete + empty-stack status
+        let undo_clean = UndoState {}
+        let (uk0, up0) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "UNDO"))
+        assert uk0 == "STATUS" && up0 == "Nothing to undo"
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "ADDSNIP\tTempNote\tWork\tt\tBody")
+        assert has_snippet_title(cfg, "TempNote")
+        let (uk1, up1) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "UNDO"))
+        assert uk1 == "STATUS" && up1.contains("Undid add")
+        assert !has_snippet_title(cfg, "TempNote")
+        let (rk1, rp1) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "REDO"))
+        assert rk1 == "STATUS" && rp1.contains("Redid add")
+        assert has_snippet_title(cfg, "TempNote")
+
+        let cdel = "CLIP_DEL\t"; cdel.push(img_id1)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, cdel)
+        assert clip_idx.trash.len() == 1
+        let (uk2, up2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "UNDO"))
+        assert uk2 == "STATUS" && up2.contains("Undid delete")
+        assert clip_idx.trash.is_empty()
+
+        // 6. TONE & TAGS on toned FE0F emoji (270D 1F3FB -> canonical 270D FE0F)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "TONE\t270D 1F3FB\t3")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "TAGS\t270D 1F3FB\tsignature, author")
+        assert effective_tone_index(cfg, "270D FE0F") == 3
+        let (_, fe_info) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "INFO\temoji\t270D 1F3FB\t✍🏻\twriting hand"))
+        assert fe_info.contains("TAGS\tsignature, author")
+
+        // 7. EXPORT & IMPORT command roundtrip
+        let exp_path = std.path.join(tmp, "exported.json")
+        let exp_cmd = "EXPORT\t"; exp_cmd.push(exp_path)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, exp_cmd)
+        let imp_cmd = "IMPORT\t"; imp_cmd.push(exp_path)
+        let (mk, mp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, imp_cmd))
+        assert mk == "CONFIG" && mp.contains("theme=dark")
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "view_payloads_settings_and_adversarial_queries" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let cfg = sanitize_config(Config {})
+        add_text_snippet(mut cfg, "Multi\tTab\\Title", "Body\twith\nnewlines\\and\\slashes", "Code", ["tag1", "tag2"])
+        add_image_snippet(mut cfg, "Arch Shot", "/tmp/arch.png", 1440, 900, "Images", ["diagram"])
+        add_custom_snippet(mut cfg, "¯\\_(ツ)_/¯", ["shrug"])
+        let _ = toggle_pin(mut cfg, "snippet", "Arch Shot")
+        let _ = toggle_pin(mut cfg, "emoji", "270D 1F3FB")
+        for i in 0..10 {
+            record_recent(mut cfg, "emoji", cat.base_emoji[i].hexcode)
+        }
+
+        // Verify recents collapsed (6 items) vs expanded (10 items) and pinned snippet_img in recents
+        cfg.recents_expanded = false
+        let rec_coll = try { build_recents_payload(cat, cfg).to_str()? } catch { std.Malformed { .. } => "" }
+        assert rec_coll.contains("I\tsnippet_img\tArch Shot\t")
+        let rec_coll_lines: u64 = 0
+        for ln in rec_coll.lines() {
+            if ln.starts_with("I\t") { rec_coll_lines += 1 }
+        }
+        // 2 pinned + 6 collapsed recents = 8 item lines
+        assert rec_coll_lines == 8
+
+        cfg.recents_expanded = true
+        let rec_exp = try { build_recents_payload(cat, cfg).to_str()? } catch { std.Malformed { .. } => "" }
+        let rec_exp_lines: u64 = 0
+        for ln in rec_exp.lines() {
+            if ln.starts_with("I\t") { rec_exp_lines += 1 }
+        }
+        // 2 pinned + 10 expanded recents = 12 item lines
+        assert rec_exp_lines == 12
+
+        // Verify ALL view payloads produce strictly 7-column TSV item lines (zero unescaped tabs/newlines!)
+        let clip_idx = ClipIndex {
+            items: [ClipItem { id: "a1b2c3d4", preview: "hello\tworld", bytes: 42, pinned: false }],
+            trash: [ClipItem { id: "e5f60708", preview: "trashed", bytes: 12, pinned: false }],
+        }
+        let views: Vec<(str, str, str)> = [
+            ("emoji", "Smiley faces and animals", ""),
+            ("emoji", "People", ""),
+            ("emoji", "", "arch"),
+            ("kaomoji", "", ""),
+            ("kaomoji", "", "shrug"),
+            ("symbols", "", ""),
+            ("symbols", "", "omega"),
+            ("snippets", "All", ""),
+            ("snippets", "Clipboard", ""),
+            ("snippets", "Trash", ""),
+            ("snippets", "", "multi"),
+        ]
+        for v in views {
+            let raw = try { build_view_payload(cat, cfg, clip_idx, "/tmp/clip", v.0, v.1, v.2).to_str()? } catch { std.Malformed { .. } => "" }
+            assert !raw.is_empty()
+            for ln in raw.lines() {
+                if ln.starts_with("I\t") {
+                    assert ln.split("\t").len() == 7
+                }
+            }
+        }
+
+        // Chips payload invariants: Custom on kaomoji when non-empty; Trash on snippets when clip_idx.trash non-empty
+        let kchips = try { build_chips_payload(cat, cfg, clip_idx, "kaomoji").to_str()? } catch { std.Malformed { .. } => "" }
+        assert kchips.starts_with("Custom\n")
+        let schips = try { build_chips_payload(cat, cfg, clip_idx, "snippets").to_str()? } catch { std.Malformed { .. } => "" }
+        assert schips.contains("\nTrash\n")
+
+        // apply_setting handles invalid numbers, overflow, negative coords, and resets safely
+        apply_setting(mut cfg, "recent_limit", "not_a_number")
+        assert cfg.recent_limit == 24
+        apply_setting(mut cfg, "tone_index", "99999999999999999999999999")
+        assert cfg.tone_index == 0
+        apply_setting(mut cfg, "window_pos", "-1920,-1080")
+        assert cfg.window_x == .Some(-1920) && cfg.window_y == .Some(-1080)
+        apply_setting(mut cfg, "reset_window", "1")
+        assert cfg.window_x is .None && cfg.window_w is .None
+        apply_setting(mut cfg, "clear_recents", "1")
+        assert cfg.recent_items.is_empty()
+
+        // Adversarial queries never panic and handle multi-space, punctuation, emoji, long strings
+        let empty_tags: Map<str, Vec<str>> = Map.new()
+        let empty_kao: Vec<CustomSnippet> = []
+        let adv: Vec<str> = ["", "     ", "  ok    hand  ", "!!! ???", "🔥", "\t\n\\{}", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+        for q in adv {
+            let _ = search_emojis(cat, q, empty_tags)
+            let _ = search_kaomoji(cat, q, empty_kao)
+            let _ = search_symbols(cat, q)
+            let _ = search_text_snippets(cfg.text_snippets, q)
+            let _ = search_clip_items(clip_idx, q)
+        }
+        assert !search_emojis(cat, "  ok    hand  ", empty_tags).is_empty()
     }
 }
 
@@ -169,83 +739,5 @@ test "emoji_font_zero_tofu" {
             }
         }
         assert bad == 0
-    }
-}
-
-test "clipboard_disk_backed_dedup_and_lru" {
-    provide { std.sys.Host } {
-        let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let dir = "/tmp/emocon-clip-test-"
-        dir.push(pid)
-        let idx = ClipIndex {}
-
-        // 1. Large 100KB+ text stored intact on disk with bounded <= 120-byte preview
-        let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // 64 bytes
-        let big_buf = std.bytes.Bytes.with_capacity(131072)
-        for _ in 0..2048 {
-            big_buf.push_str(chunk)
-        }
-        let big = try { big_buf.to_str()? } catch { std.Malformed { .. } => "" }
-        assert big.len() == 131072
-        assert ingest_clip_text(dir, mut idx, big, 3)
-        assert idx.items.len() == 1
-        assert idx.items[0].bytes == 131072
-        assert idx.items[0].preview.len() <= 122
-        let loaded = load_clip_text(dir, idx.items[0].id)
-        assert loaded.len() == 131072
-        assert loaded == big
-
-        // 2. Pin first item, then add 4 more items with limit=3 -> pinned survives, oldest unpinned evicted from disk
-        let big_id = idx.items[0].id.clone()
-        assert toggle_clip_pin(dir, mut idx, big_id)
-        assert ingest_clip_text(dir, mut idx, "alpha item", 3)
-        let alpha_id = idx.items[0].id.clone()
-        assert ingest_clip_text(dir, mut idx, "beta item", 3)
-        assert ingest_clip_text(dir, mut idx, "gamma item", 3)
-        assert ingest_clip_text(dir, mut idx, "delta item", 3)
-
-        // alpha_id should have been evicted from disk while big_id (pinned) remains
-        assert load_clip_text(dir, alpha_id).is_empty()
-        assert load_clip_text(dir, big_id).len() == 131072
-
-        // 3. Deduplication bumps existing item to top without duplicating
-        let count_before = idx.items.len()
-        assert ingest_clip_text(dir, mut idx, "beta item", 3)
-        assert idx.items.len() == count_before
-        assert idx.items[0].preview == "beta item"
-
-        // 4. Byte-budget anti-bloat guard evicts oldest unpinned when total bytes exceed budget
-        assert ingest_clip_text_with_budget(dir, mut idx, "1234567890", 25, 18)
-        assert ingest_clip_text_with_budget(dir, mut idx, "abcdefghij", 25, 18)
-        // Newest 10B kept, previous 10B evicted (10+10 > 18), pinned 128KB untouched
-        assert load_clip_text(dir, big_id).len() == 131072
-        let unpinned_after_budget: u64 = 0
-        for it in idx.items {
-            if !it.pinned { unpinned_after_budget += 1 }
-        }
-        assert unpinned_after_budget == 1
-
-        // 5. Image clipboard ingest (PNG saved intact on disk with dimensions + dedup)
-        let img_tmp = std.path.join(dir, ".test-img.png")
-        let fake_png: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 1u8, 2u8, 3u8, 4u8]
-        let _ = try { std.sys.Fs.write(img_tmp, fake_png)? } catch { std.sys.IoError { .. } => () }
-        assert ingest_clip_image_file(dir, mut idx, img_tmp, 1920, 1080, 25, MAX_CLIP_CACHE_BYTES)
-        assert idx.items[0].is_image
-        assert idx.items[0].width == 1920
-        assert idx.items[0].height == 1080
-        let img_id = idx.items[0].id.clone()
-        let img_bytes = try { std.sys.Fs.read(clip_media_path(dir, img_id, true))? } catch { std.sys.IoError { .. } => [] }
-        assert img_bytes.len() == 12
-
-        // 6. Search & clear unpinned
-        assert !search_clip_items(idx, "1920").is_empty()
-        clear_clip_history(dir, mut idx)
-        assert idx.items.len() == 1
-        assert idx.items[0].id == big_id
-
-        // Cleanup test dir
-        delete_clip_item(dir, mut idx, big_id)
-        let _ = try { std.sys.Fs.remove(clip_index_path(dir))? } catch { std.sys.IoError { .. } => () }
-        let _ = try { std.sys.Fs.remove(dir)? } catch { std.sys.IoError { .. } => () }
     }
 }

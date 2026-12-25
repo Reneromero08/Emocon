@@ -20,6 +20,7 @@
 
 extern uint64_t emocon_blood_grid_cols(uint64_t panel_w);
 extern uint64_t emocon_blood_grid_cols_density(uint64_t panel_w, uint64_t density_code);
+extern int64_t emocon_blood_clamp_axis(int64_t v, int64_t size, int64_t origin, int64_t span, int64_t margin);
 
 extern const char *EMOJI_CATS[6];
 
@@ -33,7 +34,11 @@ typedef struct {
     GFileMonitor *css_monitor;
     GFileMonitor *edit_monitor;
     char *edit_path;
-    char edit_snip_title[256];
+    char edit_snip_title[512];
+    guint tick_id;
+    guint sigusr1_id;
+    guint edit_debounce_id;
+    guint clip_suppress_id;
 
     GtkWidget *tab_btns[4];
     GtkWidget *cat_bar;
@@ -64,9 +69,9 @@ typedef struct {
     GtkWidget *sheet_add_cat_entry;
     GtkWidget *sheet_add_body_view;
     char sheet_kind[32];
-    char sheet_val_id[256];
-    char sheet_chars[256];
-    char sheet_hover[256];
+    char sheet_val_id[512];
+    char sheet_chars[512];
+    char sheet_hover[512];
 
     GtkWidget *footer_label;
     GtkWidget *settings_btn;
@@ -142,7 +147,14 @@ typedef struct {
 
 /* Core host commands & helpers (emocon_host.c) */
 void emocon_queue_cmd(AppCtx *ctx, const char *cmd);
+#if defined(__GNUC__) || defined(__clang__)
+void emocon_queue_cmdf(AppCtx *ctx, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#else
 void emocon_queue_cmdf(AppCtx *ctx, const char *fmt, ...);
+#endif
+char *emocon_escape_tsv(const char *s);
+char *emocon_unescape_tsv(const char *s);
+void emocon_utf8_truncate(char *buf, size_t max_bytes);
 void emocon_set_setting(AppCtx *ctx, const char *k, const char *v);
 void emocon_request_view(AppCtx *ctx, bool preserve_scroll);
 void emocon_request_recents(AppCtx *ctx);

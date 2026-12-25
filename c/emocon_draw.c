@@ -446,8 +446,9 @@ static void draw_thin_scrollbar(GtkDrawingArea *area, cairo_t *cr, int w, int h,
     double thumb_y = frac * ((double)h - thumb_h);
 
     if (so->dragging) {
-        if (so->ctx->is_dark) cairo_set_source_rgba(cr, 0.30, 0.76, 1.0, 0.88);
-        else cairo_set_source_rgba(cr, 0.0, 0.47, 0.83, 0.88);
+        double ar, ag, ab;
+        get_accent_rgb(so->ctx->accent, &ar, &ag, &ab);
+        cairo_set_source_rgba(cr, ar, ag, ab, 0.88);
     } else if (so->hovered) {
         if (so->ctx->is_dark) cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.50);
         else cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
@@ -580,6 +581,11 @@ uint64_t emocon_host_count_unknown_glyphs(const uint8_t *chars, size_t len) {
         PangoFontDescription *desc = pango_font_description_from_string("Noto Color Emoji 24");
         pango_layout_set_font_description(layout, desc);
         pango_font_description_free(desc);
+        /* Disable font fallback so Unifont Upper hex-box tofu glyphs don't mask missing emojis */
+        PangoAttrList *attrs = pango_attr_list_new();
+        pango_attr_list_insert(attrs, pango_attr_fallback_new(FALSE));
+        pango_layout_set_attributes(layout, attrs);
+        pango_attr_list_unref(attrs);
     }
     pango_layout_set_text(layout, (const char *)chars, (int)len);
     int unk = pango_layout_get_unknown_glyphs_count(layout);

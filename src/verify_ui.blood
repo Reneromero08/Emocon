@@ -26,6 +26,7 @@ fn sleep_ms(ms: u64) needs { std.sys.Clock } {
     std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
 }
 
+@derive(Copy)
 struct WinGeom {
     x: i64
     y: i64
@@ -92,10 +93,10 @@ fn find_wid_for_pid(pid: str, tries: u64) -> str needs { std.sys.Process, std.sy
     ""
 }
 
-fn verify_back_arrow_ppm(ppm_path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+fn verify_back_arrow_ppm(ppm_path: str, label: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     let raw = try { std.sys.Fs.read(ppm_path)? } catch {
         std.sys.IoError { .. } => {
-            print_err("FAIL: could not read settings PPM screenshot")
+            print_err("FAIL: could not read PPM screenshot")
             return false
         },
     }
@@ -162,7 +163,9 @@ fn verify_back_arrow_ppm(ppm_path: str) -> bool needs { std.sys.Fs, std.sys.Stdi
         y += 1
     }
     if px1 <= px0 || py1 <= py0 {
-        print_err("FAIL: could not locate Settings Back pill")
+        let msg = "FAIL: could not locate Back pill on "
+        msg.push(label)
+        print_err(msg)
         return false
     }
 
@@ -190,20 +193,26 @@ fn verify_back_arrow_ppm(ppm_path: str) -> bool needs { std.sys.Fs, std.sys.Stdi
         iy += 1
     }
     if ax1 <= ax0 || ay1 <= ay0 {
-        print_err("FAIL: could not locate arrow ink inside Back pill")
+        let msg = "FAIL: could not locate arrow ink inside Back pill on "
+        msg.push(label)
+        print_err(msg)
         return false
     }
 
-    // Compare doubled centers so we stay exact in integer math: |2*ac - 2*pc| <= 3 means delta <= 1.5px
+    // Compare doubled centers in integer math: |2*ac - 2*pc| <= 3 means delta <= 1.5px
     let dx2 = (ax0 + ax1) - (px0 + px1)
     let dy2 = (ay0 + ay1) - (py0 + py1)
     let adx2 = if dx2 < 0 { -dx2 } else { dx2 }
     let ady2 = if dy2 < 0 { -dy2 } else { dy2 }
     if adx2 > 3 || ady2 > 3 {
-        print_err("FAIL: Back arrow off-center by > 1.5px")
+        let msg = "FAIL: Back arrow off-center by > 1.5px on "
+        msg.push(label)
+        print_err(msg)
         return false
     }
-    print_out("ok: Back arrow centered (within <=1.5px)")
+    let ok_msg = "ok: Back arrow centered (<=1.5px) on "
+    ok_msg.push(label)
+    print_out(ok_msg)
     true
 }
 
@@ -245,15 +254,74 @@ fn capture_png(wid: str, path: str) needs { std.sys.Process } {
     let _ = run_sh(cmd)
 }
 
+fn capture_ppm(wid: str, path: str) needs { std.sys.Process } {
+    let cmd = "import -window "
+    cmd.push(wid)
+    cmd.push(" -depth 8 ppm:\"")
+    cmd.push(path)
+    cmd.push("\"")
+    let _ = run_sh(cmd)
+}
+
+fn click_at(x: i64, y: i64, button: str) needs { std.sys.Process } {
+    let cmd = "xdotool mousemove --sync "
+    cmd.push(i64_str(x))
+    cmd.push(" ")
+    cmd.push(i64_str(y))
+    cmd.push(" click ")
+    cmd.push(button)
+    let _ = run_sh(cmd)
+}
+
+fn seed_rich_fixture(tmp_home: str) needs { std.sys.Fs, std.sys.Process } {
+    let cfg_path = std.path.join(std.path.join(std.path.join(tmp_home, ".config"), "emocon"), "config.json")
+    let clip_dir = std.path.join(std.path.join(std.path.join(tmp_home, ".cache"), "emocon"), "clip")
+    let sdir = std.path.join(clip_dir, "snippets")
+    let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
+
+    // Generate two real 160x90 PNGs via ImageMagick so GTK renders real image thumbnails
+    let snip_png = std.path.join(sdir, "fixture_snip.png")
+    let clip_tmp_png = std.path.join(clip_dir, ".fixture_clip.png")
+    let mk1 = "convert -size 160x90 xc:'#C81E32' -fill white -draw 'circle 80,45 80,20' \""
+    mk1.push(snip_png)
+    mk1.push("\" 2>/dev/null || true")
+    let _ = run_sh(mk1)
+    let mk2 = "convert -size 160x90 xc:'#1e293b' -fill '#38bdf8' -draw 'rectangle 20,20 140,70' \""
+    mk2.push(clip_tmp_png)
+    mk2.push("\" 2>/dev/null || true")
+    let _ = run_sh(mk2)
+
+    let cfg = sanitize_config(Config {})
+    add_text_snippet(
+        mut cfg,
+        "Diff Review",
+        "Check every edge case: UTF-8 boundaries, memory safety, and C\\Windows paths 😀🔥🎉",
+        "AI Prompts",
+        ["review", "audit"],
+    )
+    add_image_snippet(mut cfg, "Brand Card", snip_png, 160, 90, "Images", ["logo", "fixture"])
+    add_text_snippet(mut cfg, "Old Prompt", "Temporary trashed prompt body", "Work", ["old"])
+    let _ = trash_text_snippet(mut cfg, "Old Prompt")
+    let _ = try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+
+    let cidx = ClipIndex {}
+    let _ = ingest_clip_text(clip_dir, mut cidx, "Copied multi-line text snippet\nwith tabs\tand UTF-8 🚀🔥 for card overflow testing.", 25)
+    let _ = ingest_clip_image_file(clip_dir, mut cidx, clip_tmp_png, 160, 90, 25, MAX_CLIP_CACHE_BYTES)
+    let _ = ingest_clip_text(clip_dir, mut cidx, "Trashed clipboard sample entry", 25)
+    let tid = cidx.items[0].id.clone()
+    let _ = trash_clip_item(clip_dir, mut cidx, tid)
+}
+
 pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let my_pid = u64_str(std.sys.Process.pid().to_u64())
     let tmp = "/tmp/emocon-ui-test-"
     tmp.push(my_pid)
     let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
+    seed_rich_fixture(tmp)
 
     let launch = "HOME=\""
     launch.push(tmp)
-    launch.push("\" GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
+    launch.push("\" EMOCON_SELFTEST=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
     let child_pid = run_sh(launch)
     if child_pid.is_empty() {
         print_err("FAIL: could not launch ./emocon-blood")
@@ -267,6 +335,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         ok = false
     }
 
+    // 1. All 4 top tabs with populated snippets/clipboard/image/trash fixtures
     if ok {
         sleep_ms(450)
         let tabs: Vec<(str, str)> = [
@@ -282,7 +351,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 let kcmd = "xdotool key "
                 kcmd.push(key)
                 let _ = run_sh(kcmd)
-                sleep_ms(250)
+                sleep_ms(260)
             }
             let g = get_win_geom(wid)
             if !check_geom_ok(name, g) {
@@ -299,29 +368,114 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         }
     }
 
+    // 2. Snippets sub-menus via Ctrl+Shift+Right: Clipboard (text + image cards) & Trash
     if ok {
-        // Ctrl+Shift+Right sub-menu switch check on Emoji
-        let _ = run_sh("xdotool key ctrl+1")
-        sleep_ms(200)
-        let _ = run_sh("xdotool key ctrl+shift+Right")
+        let g = get_win_geom(wid)
+        // Right-click top Snippet card (center of Brand Card at y ~235) -> verify Edit Snippet Details sheet fits <= 360x400
+        click_at(g.x + 120, g.y + 235, "3")
+        sleep_ms(300)
+        let gsh = get_win_geom(wid)
+        if !check_geom_ok("SnippetSheet", gsh) {
+            ok = false
+        }
+        if !snap_dir.is_empty() {
+            let sp = snap_dir.clone()
+            sp.push("/ui_sheet_snippet.png")
+            capture_png(wid, sp)
+        }
+        // Dismiss sheet with Escape -> window MUST remain open!
+        let _ = run_sh("xdotool key Escape")
         sleep_ms(250)
-        let gm = get_win_geom(wid)
-        if !check_geom_ok("SubMenu", gm) {
+        if find_wid_for_pid(child_pid, 5).is_empty() {
+            print_err("FAIL: SnippetSheet did not open (Escape closed window instead of dismissing sheet)")
             ok = false
         }
     }
 
     if ok {
-        // Click Settings gear icon
+        // Switch Snippets chip: All -> Clipboard
+        let _ = run_sh("xdotool key ctrl+shift+Right")
+        sleep_ms(260)
+        let gc = get_win_geom(wid)
+        if !check_geom_ok("SnippetsClipboard", gc) {
+            ok = false
+        }
+        if !snap_dir.is_empty() {
+            let cp = snap_dir.clone()
+            cp.push("/ui_snippets_clipboard.png")
+            capture_png(wid, cp)
+        }
+        // Right-click top Clipboard card -> verify Save-as-snippet sheet fits <= 360x400
+        if ok {
+            click_at(gc.x + 120, gc.y + 235, "3")
+            sleep_ms(300)
+            let gcs = get_win_geom(wid)
+            if !check_geom_ok("ClipboardSheet", gcs) {
+                ok = false
+            }
+            if !snap_dir.is_empty() {
+                let csp = snap_dir.clone()
+                csp.push("/ui_sheet_clip.png")
+                capture_png(wid, csp)
+            }
+            let _ = run_sh("xdotool key Escape")
+            sleep_ms(250)
+            if find_wid_for_pid(child_pid, 5).is_empty() {
+                print_err("FAIL: ClipboardSheet did not open (Escape closed window instead of dismissing sheet)")
+                ok = false
+            }
+        }
+    }
+
+    if ok {
+        // Switch Snippets chip: Clipboard -> Trash
+        let _ = run_sh("xdotool key ctrl+shift+Right")
+        sleep_ms(260)
+        let gt = get_win_geom(wid)
+        if !check_geom_ok("SnippetsTrash", gt) {
+            ok = false
+        }
+        if !snap_dir.is_empty() {
+            let tp = snap_dir.clone()
+            tp.push("/ui_snippets_trash.png")
+            capture_png(wid, tp)
+        }
+    }
+
+    // 3. Emoji Sub-menu switch (People) + right-click Emoji action sheet
+    if ok {
+        let _ = run_sh("xdotool key ctrl+1")
+        sleep_ms(220)
+        let _ = run_sh("xdotool key ctrl+shift+Right")
+        sleep_ms(250)
+        let gm = get_win_geom(wid)
+        if !check_geom_ok("SubMenuPeople", gm) {
+            ok = false
+        } else {
+            click_at(gm.x + 42, gm.y + 235, "3")
+            sleep_ms(300)
+            let ges = get_win_geom(wid)
+            if !check_geom_ok("EmojiSheet", ges) {
+                ok = false
+            }
+            if !snap_dir.is_empty() {
+                let esp = snap_dir.clone()
+                esp.push("/ui_sheet_emoji.png")
+                capture_png(wid, esp)
+            }
+            let _ = run_sh("xdotool key Escape")
+            sleep_ms(250)
+            if find_wid_for_pid(child_pid, 5).is_empty() {
+                print_err("FAIL: EmojiSheet did not open (Escape closed window instead of dismissing sheet)")
+                ok = false
+            }
+        }
+    }
+
+    // 4. Settings -> Shortcuts -> Back webpage stack + pixel Back-arrow centering on BOTH views
+    if ok {
         let g = get_win_geom(wid)
-        let gx = i64_str(g.x + g.w - 50)
-        let gy = i64_str(g.y + 22)
-        let mcmd = "xdotool mousemove --sync "
-        mcmd.push(gx)
-        mcmd.push(" ")
-        mcmd.push(gy)
-        mcmd.push(" click 1")
-        let _ = run_sh(mcmd)
+        click_at(g.x + g.w - 50, g.y + 22, "1")
         sleep_ms(350)
         let gs = get_win_geom(wid)
         if !check_geom_ok("Settings", gs) {
@@ -329,13 +483,8 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         } else {
             let ppm = tmp.clone()
             ppm.push("/ui_settings.ppm")
-            let pcmd = "import -window "
-            pcmd.push(wid)
-            pcmd.push(" -depth 8 ppm:\"")
-            pcmd.push(ppm)
-            pcmd.push("\"")
-            let _ = run_sh(pcmd)
-            if !verify_back_arrow_ppm(ppm) {
+            capture_ppm(wid, ppm)
+            if !verify_back_arrow_ppm(ppm, "Settings") {
                 ok = false
             }
             if !snap_dir.is_empty() {
@@ -345,82 +494,169 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
             }
         }
 
-        // Click Shortcuts button in Settings header -> turns Settings into Shortcuts view
+        // Open Shortcuts view from Settings header
         if ok {
-            let sx = i64_str(gs.x + gs.w - 46)
-            let sy = i64_str(gs.y + 88)
-            let scmd = "xdotool mousemove --sync "
-            scmd.push(sx)
-            scmd.push(" ")
-            scmd.push(sy)
-            scmd.push(" click 1")
-            let _ = run_sh(scmd)
+            click_at(gs.x + gs.w - 46, gs.y + 88, "1")
             sleep_ms(300)
             let gsc = get_win_geom(wid)
             if !check_geom_ok("Shortcuts", gsc) {
                 ok = false
+            } else {
+                let sc_ppm = tmp.clone()
+                sc_ppm.push("/ui_shortcuts.ppm")
+                capture_ppm(wid, sc_ppm)
+                if !verify_back_arrow_ppm(sc_ppm, "Shortcuts") {
+                    ok = false
+                }
             }
             if !snap_dir.is_empty() {
                 let scp = snap_dir.clone()
                 scp.push("/ui_shortcuts.png")
                 capture_png(wid, scp)
             }
-            // Click Back arrow on Shortcuts view -> returns to Settings (webpage stack!)
-            let bx = i64_str(gsc.x + 29)
-            let by = i64_str(gsc.y + 88)
-            let bcmd = "xdotool mousemove --sync "
-            bcmd.push(bx)
-            bcmd.push(" ")
-            bcmd.push(by)
-            bcmd.push(" click 1")
-            let _ = run_sh(bcmd)
-            sleep_ms(250)
 
-            // Test Large density in Settings (right-most pill of 2nd card, y ~214) -> must NOT overflow 360px!
-            let lx = i64_str(gs.x + gs.w - 60)
-            let ly = i64_str(gs.y + 214)
-            let lcmd = "xdotool mousemove --sync "
-            lcmd.push(lx)
-            lcmd.push(" ")
-            lcmd.push(ly)
-            lcmd.push(" click 1")
-            let _ = run_sh(lcmd)
-            sleep_ms(250)
+            // Click Back arrow on Shortcuts -> MUST land back on Settings (webpage stack!)
+            if ok {
+                click_at(gsc.x + 29, gsc.y + 88, "1")
+                sleep_ms(280)
+                let ret_ppm = tmp.clone()
+                ret_ppm.push("/ui_settings_return.ppm")
+                capture_ppm(wid, ret_ppm)
+                if !verify_back_arrow_ppm(ret_ppm, "SettingsReturn") {
+                    print_err("FAIL: Shortcuts Back button did not return to Settings")
+                    ok = false
+                }
+            }
 
-            // Click Back arrow in Settings -> returns to Main Emoji view with Large density active
-            let _ = run_sh(bcmd)
-            sleep_ms(300)
-            let gl = get_win_geom(wid)
-            if !check_geom_ok("Large", gl) {
-                ok = false
+            // Switch to Large density FIRST (while in Dark mode) and assert tone_bar did NOT leak into Settings!
+            if ok {
+                // Large pill (right of 2nd Density card, y ~214)
+                click_at(gs.x + gs.w - 60, gs.y + 214, "1")
+                sleep_ms(260)
+                let lg_ppm = tmp.clone()
+                lg_ppm.push("/ui_settings_large.ppm")
+                capture_ppm(wid, lg_ppm)
+                if !verify_back_arrow_ppm(lg_ppm, "SettingsAfterLarge") {
+                    print_err("FAIL: Density switch shifted Settings header (tone_bar leak regression)")
+                    ok = false
+                }
+            }
+            // Switch to Light mode in Settings -> Back -> verify ZERO overflow across Light + Large tabs!
+            if ok {
+                // Light pill (center of 1st Appearance card, y ~152)
+                click_at(gs.x + gs.w / 2, gs.y + 152, "1")
+                sleep_ms(250)
+                if !snap_dir.is_empty() {
+                    let slp = snap_dir.clone()
+                    slp.push("/ui_settings_light.png")
+                    capture_png(wid, slp)
+                }
+                // Click Back arrow -> returns to Main Emoji view in Light + Large mode
+                click_at(gs.x + 29, gs.y + 88, "1")
+                sleep_ms(300)
+                let gl = get_win_geom(wid)
+                if !check_geom_ok("LightLargeEmoji", gl) {
+                    ok = false
+                }
+                if !snap_dir.is_empty() {
+                    let lp = snap_dir.clone()
+                    lp.push("/ui_light_large.png")
+                    capture_png(wid, lp)
+                }
+                if ok {
+                    let _ = run_sh("xdotool key ctrl+2")
+                    sleep_ms(220)
+                    if !check_geom_ok("LightLargeKaomoji", get_win_geom(wid)) { ok = false }
+                }
+                if ok {
+                    let _ = run_sh("xdotool key ctrl+4")
+                    sleep_ms(220)
+                    if !check_geom_ok("LightLargeSnippets", get_win_geom(wid)) { ok = false }
+                }
             }
         }
     }
 
-    if ok {
-        // SIGUSR1 hide & re-show
-        let hcmd = "kill -USR1 "
-        hcmd.push(child_pid)
-        let _ = run_sh(hcmd)
-        sleep_ms(350)
-        if !find_wid_for_pid(child_pid, 4).is_empty() {
-            print_err("FAIL: SIGUSR1 did not hide window")
-            ok = false
-        } else {
-            let _ = run_sh(hcmd)
-            if find_wid_for_pid(child_pid, 40).is_empty() {
-                print_err("FAIL: SIGUSR1 did not re-show window")
-                ok = false
-            } else {
-                print_out("ok: SIGUSR1 background hide/re-show verified")
-            }
-        }
-    }
-
-    let kcmd = "kill "
+    // Cleanup first process (which had EMOCON_SELFTEST=1 to avoid live IBus commits)
+    let kcmd = "kill -TERM "
     kcmd.push(child_pid)
     kcmd.push(" 2>/dev/null || true")
     let _ = run_sh(kcmd)
+    sleep_ms(150)
+
+    // 5. Launch normal background-capable instance to verify 3-stage Esc flow + SIGUSR1 toggle!
+    if ok {
+        let launch2 = "HOME=\""
+        launch2.push(tmp)
+        launch2.push("\" GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
+        let pid2 = run_sh(launch2)
+        if pid2.is_empty() {
+            print_err("FAIL: could not launch second instance for Esc/SIGUSR1 check")
+            ok = false
+        } else {
+            let wid2 = find_wid_for_pid(pid2, 80)
+            if wid2.is_empty() {
+                print_err("FAIL: second Emocon window did not appear")
+                ok = false
+            } else {
+                sleep_ms(350)
+                // Type query -> 1st Esc clears query (stays visible), 2nd Esc unfocuses (stays visible), 3rd Esc hides!
+                let _ = run_sh("xdotool type --delay 20 fire")
+                sleep_ms(200)
+                let _ = run_sh("xdotool key Escape")
+                sleep_ms(200)
+                if find_wid_for_pid(pid2, 5).is_empty() {
+                    print_err("FAIL: 1st Esc (clear search) hid window prematurely")
+                    ok = false
+                }
+                if ok {
+                    let _ = run_sh("xdotool key Escape")
+                    sleep_ms(200)
+                    if find_wid_for_pid(pid2, 5).is_empty() {
+                        print_err("FAIL: 2nd Esc (exit search) hid window prematurely")
+                        ok = false
+                    }
+                }
+                if ok {
+                    let _ = run_sh("xdotool key Escape")
+                    sleep_ms(350)
+                    if !find_wid_for_pid(pid2, 4).is_empty() {
+                        print_err("FAIL: 3rd Esc did not hide window")
+                        ok = false
+                    } else {
+                        print_out("ok: 3-stage Esc (clear -> exit search -> hide) verified")
+                    }
+                }
+                // SIGUSR1 re-shows hidden window, and a second SIGUSR1 hides it again
+                if ok {
+                    let hcmd = "kill -USR1 "
+                    hcmd.push(pid2)
+                    let _ = run_sh(hcmd)
+                    let wid_re = find_wid_for_pid(pid2, 40)
+                    if wid_re.is_empty() {
+                        print_err("FAIL: SIGUSR1 did not re-show window after Esc hide")
+                        ok = false
+                    } else if !check_geom_ok("ReshowAfterEsc", get_win_geom(wid_re)) {
+                        ok = false
+                    } else {
+                        let _ = run_sh(hcmd)
+                        sleep_ms(350)
+                        if !find_wid_for_pid(pid2, 4).is_empty() {
+                            print_err("FAIL: SIGUSR1 did not hide window")
+                            ok = false
+                        } else {
+                            print_out("ok: SIGUSR1 background hide/re-show verified")
+                        }
+                    }
+                }
+            }
+            let k2 = "kill "
+            k2.push(pid2)
+            k2.push(" 2>/dev/null || true")
+            let _ = run_sh(k2)
+        }
+    }
+
     let rcmd = "rm -rf \""
     rcmd.push(tmp)
     rcmd.push("\"")

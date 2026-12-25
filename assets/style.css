@@ -655,8 +655,8 @@ window.emocon-root.light .emocon-closebtn:hover {
 }
 
 window.emocon-root.light .emocon-closebtn.active {
-  background-color: rgba(0, 120, 212, 0.12);
-  color: #0067b8;
+  background-color: rgba(200, 30, 50, 0.14);
+  color: #C81E32;
 }
 
 window.emocon-root.light .emocon-tabstrip {
@@ -693,19 +693,9 @@ window.emocon-root.light .emocon-scrollbtn:hover {
   color: #111111;
 }
 
-window.emocon-root.light .emocon-tabindicator,
-window.emocon-root.light .emocon-chipindicator {
-  background-color: #0078d4;
-}
-
-window.emocon-root.light .emocon-tabindicator.inactive,
-window.emocon-root.light .emocon-chipindicator.inactive {
-  background-color: transparent;
-}
-
 window.emocon-root.light .emocon-tab.active,
 window.emocon-root.light .emocon-chipbtn.active {
-  color: #111111;
+  color: #C81E32;
 }
 
 window.emocon-root.light .emocon-search {
@@ -716,7 +706,7 @@ window.emocon-root.light .emocon-search {
 
 window.emocon-root.light .emocon-search:focus-within {
   background-color: #ebebeb;
-  border-color: #0078d4;
+  border-color: #C81E32;
 }
 
 window.emocon-root.light .emocon-search image {
@@ -745,9 +735,9 @@ window.emocon-root.light .emocon-action-pill:hover {
 }
 
 window.emocon-root.light .emocon-action-pill.pinned {
-  background-color: rgba(0, 120, 212, 0.14);
-  border-color: rgba(0, 120, 212, 0.45);
-  color: #0067b8;
+  background-color: rgba(200, 30, 50, 0.14);
+  border-color: rgba(200, 30, 50, 0.45);
+  color: #C81E32;
 }
 
 window.emocon-root.light .emocon-section-divider {
@@ -760,7 +750,7 @@ window.emocon-root.light .emocon-cell:hover {
 
 window.emocon-root.light .emocon-cell:focus-visible,
 window.emocon-root.light .emocon-cell.cell-selected {
-  border-color: rgba(0, 120, 212, 0.55);
+  border-color: rgba(200, 30, 50, 0.55);
 }
 
 window.emocon-root.light .emocon-kaocell,
@@ -782,11 +772,11 @@ window.emocon-root.light .emocon-recent-emoji:hover {
 
 window.emocon-root.light .emocon-kaocell.cell-selected,
 window.emocon-root.light .emocon-symcell.cell-selected {
-  border-color: rgba(0, 120, 212, 0.75);
+  border-color: rgba(200, 30, 50, 0.75);
 }
 
 window.emocon-root.light .emocon-cell-flash {
-  background-color: rgba(0, 120, 212, 0.22);
+  background-color: rgba(200, 30, 50, 0.22);
 }
 
 window.emocon-root.light .emocon-settings-card {
@@ -799,8 +789,8 @@ window.emocon-root.light .emocon-choice-row:hover {
 }
 
 window.emocon-root.light .emocon-choice-row.active {
-  background-color: rgba(0, 120, 212, 0.12);
-  border-color: rgba(0, 120, 212, 0.42);
+  background-color: rgba(200, 30, 50, 0.12);
+  border-color: rgba(200, 30, 50, 0.42);
 }
 
 window.emocon-root.light .emocon-choice-dot {
@@ -808,8 +798,8 @@ window.emocon-root.light .emocon-choice-dot {
 }
 
 window.emocon-root.light .emocon-choice-row.active .emocon-choice-dot {
-  border-color: #0078d4;
-  background-color: #0078d4;
+  border-color: #C81E32;
+  background-color: #C81E32;
 }
 
 window.emocon-root.light .emocon-setting-name {
@@ -832,9 +822,9 @@ window.emocon-root.light .emocon-seg-pill:hover {
 }
 
 window.emocon-root.light .emocon-seg-pill.active {
-  background-color: rgba(0, 120, 212, 0.14);
-  border-color: rgba(0, 120, 212, 0.50);
-  color: #0067b8;
+  background-color: rgba(200, 30, 50, 0.14);
+  border-color: rgba(200, 30, 50, 0.50);
+  color: #C81E32;
 }
 
 window.emocon-root.light .emocon-danger-pill {
@@ -1085,16 +1075,20 @@ window.emocon-root.accent-blue .emocon-chipbtn.active,
 window.emocon-root.accent-blue .emocon-snippet-cat,
 window.emocon-root.accent-blue .emocon-card-meta,
 window.emocon-root.accent-blue .emocon-card-icon.pinned,
+window.emocon-root.accent-blue .emocon-action-pill.pinned,
 window.emocon-root.accent-blue .emocon-seg-pill.active,
 window.emocon-root.accent-blue .emocon-closebtn.active { color: #38bdf8; }
 window.emocon-root.accent-blue .emocon-search:focus-within,
-window.emocon-root.accent-blue .emocon-cell-selected,
 window.emocon-root.accent-blue .emocon-seg-pill.active,
+window.emocon-root.accent-blue .emocon-action-pill.pinned,
 window.emocon-root.accent-blue .emocon-choice-row.active { border-color: #38bdf8; }
 window.emocon-root.accent-blue .emocon-cell-selected { border-color: #1d6fa5; background-color: rgba(255, 255, 255, 0.06); }
+window.emocon-root.light.accent-blue .emocon-cell-selected { border-color: #1d6fa5; background-color: rgba(0, 0, 0, 0.05); }
 window.emocon-root.accent-blue .emocon-seg-pill.active,
 window.emocon-root.accent-blue .emocon-choice-row.active,
+window.emocon-root.accent-blue .emocon-action-pill.pinned,
 window.emocon-root.accent-blue .emocon-closebtn.active { background-color: rgba(56, 189, 248, 0.16); }
+window.emocon-root.accent-blue .emocon-cell-flash { background-color: rgba(56, 189, 248, 0.24); }
 window.emocon-root.accent-blue .emocon-choice-row.active .emocon-choice-dot,
 window.emocon-root.accent-blue switch.emocon-switch:checked { background-color: #38bdf8; border-color: #38bdf8; }
 
@@ -1104,16 +1098,20 @@ window.emocon-root.accent-purple .emocon-chipbtn.active,
 window.emocon-root.accent-purple .emocon-snippet-cat,
 window.emocon-root.accent-purple .emocon-card-meta,
 window.emocon-root.accent-purple .emocon-card-icon.pinned,
+window.emocon-root.accent-purple .emocon-action-pill.pinned,
 window.emocon-root.accent-purple .emocon-seg-pill.active,
 window.emocon-root.accent-purple .emocon-closebtn.active { color: #a855f7; }
 window.emocon-root.accent-purple .emocon-search:focus-within,
-window.emocon-root.accent-purple .emocon-cell-selected,
 window.emocon-root.accent-purple .emocon-seg-pill.active,
+window.emocon-root.accent-purple .emocon-action-pill.pinned,
 window.emocon-root.accent-purple .emocon-choice-row.active { border-color: #a855f7; }
 window.emocon-root.accent-purple .emocon-cell-selected { border-color: #7e22ce; background-color: rgba(255, 255, 255, 0.06); }
+window.emocon-root.light.accent-purple .emocon-cell-selected { border-color: #7e22ce; background-color: rgba(0, 0, 0, 0.05); }
 window.emocon-root.accent-purple .emocon-seg-pill.active,
 window.emocon-root.accent-purple .emocon-choice-row.active,
+window.emocon-root.accent-purple .emocon-action-pill.pinned,
 window.emocon-root.accent-purple .emocon-closebtn.active { background-color: rgba(168, 85, 247, 0.16); }
+window.emocon-root.accent-purple .emocon-cell-flash { background-color: rgba(168, 85, 247, 0.24); }
 window.emocon-root.accent-purple .emocon-choice-row.active .emocon-choice-dot,
 window.emocon-root.accent-purple switch.emocon-switch:checked { background-color: #a855f7; border-color: #a855f7; }
 
@@ -1123,16 +1121,20 @@ window.emocon-root.accent-green .emocon-chipbtn.active,
 window.emocon-root.accent-green .emocon-snippet-cat,
 window.emocon-root.accent-green .emocon-card-meta,
 window.emocon-root.accent-green .emocon-card-icon.pinned,
+window.emocon-root.accent-green .emocon-action-pill.pinned,
 window.emocon-root.accent-green .emocon-seg-pill.active,
 window.emocon-root.accent-green .emocon-closebtn.active { color: #22c55e; }
 window.emocon-root.accent-green .emocon-search:focus-within,
-window.emocon-root.accent-green .emocon-cell-selected,
 window.emocon-root.accent-green .emocon-seg-pill.active,
+window.emocon-root.accent-green .emocon-action-pill.pinned,
 window.emocon-root.accent-green .emocon-choice-row.active { border-color: #22c55e; }
 window.emocon-root.accent-green .emocon-cell-selected { border-color: #15803d; background-color: rgba(255, 255, 255, 0.06); }
+window.emocon-root.light.accent-green .emocon-cell-selected { border-color: #15803d; background-color: rgba(0, 0, 0, 0.05); }
 window.emocon-root.accent-green .emocon-seg-pill.active,
 window.emocon-root.accent-green .emocon-choice-row.active,
+window.emocon-root.accent-green .emocon-action-pill.pinned,
 window.emocon-root.accent-green .emocon-closebtn.active { background-color: rgba(34, 197, 94, 0.16); }
+window.emocon-root.accent-green .emocon-cell-flash { background-color: rgba(34, 197, 94, 0.24); }
 window.emocon-root.accent-green .emocon-choice-row.active .emocon-choice-dot,
 window.emocon-root.accent-green switch.emocon-switch:checked { background-color: #22c55e; border-color: #22c55e; }
 
@@ -1142,15 +1144,19 @@ window.emocon-root.accent-amber .emocon-chipbtn.active,
 window.emocon-root.accent-amber .emocon-snippet-cat,
 window.emocon-root.accent-amber .emocon-card-meta,
 window.emocon-root.accent-amber .emocon-card-icon.pinned,
+window.emocon-root.accent-amber .emocon-action-pill.pinned,
 window.emocon-root.accent-amber .emocon-seg-pill.active,
 window.emocon-root.accent-amber .emocon-closebtn.active { color: #f59e0b; }
 window.emocon-root.accent-amber .emocon-search:focus-within,
-window.emocon-root.accent-amber .emocon-cell-selected,
 window.emocon-root.accent-amber .emocon-seg-pill.active,
+window.emocon-root.accent-amber .emocon-action-pill.pinned,
 window.emocon-root.accent-amber .emocon-choice-row.active { border-color: #f59e0b; }
 window.emocon-root.accent-amber .emocon-cell-selected { border-color: #b45309; background-color: rgba(255, 255, 255, 0.06); }
+window.emocon-root.light.accent-amber .emocon-cell-selected { border-color: #b45309; background-color: rgba(0, 0, 0, 0.05); }
 window.emocon-root.accent-amber .emocon-seg-pill.active,
 window.emocon-root.accent-amber .emocon-choice-row.active,
+window.emocon-root.accent-amber .emocon-action-pill.pinned,
 window.emocon-root.accent-amber .emocon-closebtn.active { background-color: rgba(245, 158, 11, 0.16); }
+window.emocon-root.accent-amber .emocon-cell-flash { background-color: rgba(245, 158, 11, 0.24); }
 window.emocon-root.accent-amber .emocon-choice-row.active .emocon-choice-dot,
 window.emocon-root.accent-amber switch.emocon-switch:checked { background-color: #f59e0b; border-color: #f59e0b; }
