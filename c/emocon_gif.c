@@ -1,26 +1,126 @@
 /* Animated GIF engine for Emocon:
- * - EmoconGifPaintable (lightweight GdkPaintable wrapping GdkPixbufAnimationIter,
- *   decoding only the active frame and pausing when offscreen or hidden -> 0% idle CPU)
+ * - Lazy-loading EmoconGifPaintable (GdkPaintable wrapping GdkPixbufAnimationIter:
+ *   loads animations only when entering viewport and releases animation + texture
+ *   completely when offscreen or hidden -> 0% idle CPU & minimal RAM)
+ * - Bounded 64 KB chunked async stream copier (hard byte cap for HTTP & clipboard)
  * - GdkContentProvider union (GFile text/uri-list + raw image/gif bytes) paste with
- *   automatic previous-clipboard snapshot & restore
+ *   race-safe previous-clipboard snapshot & restore
  * - Zero-clipboard Drag-and-Drop (out to apps, in from file manager)
- * - Async libsoup-3.0 URL downloader & optional KLIPY/GIPHY online search */
+ * - Async libsoup-3.0 streaming URL downloader & optional KLIPY/GIPHY online search */
 #include "emocon_internal.h"
 
+#include <glib/gstdio.h>
 #include <libsoup/soup.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define EMOCON_MAX_GIF_DL_BYTES (25U * 1024U * 1024U)
+#define EMOCON_MAX_META_DL_BYTES (4U * 1024U * 1024U)
+#define EMOCON_STREAM_CHUNK_BYTES (64U * 1024U)
 
-/* ---- Lightweight GdkPaintable for animated GIFs ---- */
+/* ---- Shared Bounded Async Stream-to-File Copier (Zero Unbounded RAM/Disk) ---- */
+
+typedef struct {
+    GInputStream *in_stream;
+    FILE *fp;
+    char *dst_path;
+    gsize max_bytes;
+    gsize written;
+    GCancellable *cancellable;
+    EmoconBoundedCopyDone cb;
+    gpointer user_data;
+    uint8_t buf[EMOCON_STREAM_CHUNK_BYTES];
+} BoundedCopyJob;
+
+static void bounded_copy_finish(BoundedCopyJob *j, bool ok, bool oversize) {
+    if (j->fp) {
+        fclose(j->fp);
+        j->fp = NULL;
+    }
+    if (!ok && j->dst_path) {
+        g_unlink(j->dst_path);
+    }
+    g_input_stream_close(j->in_stream, NULL, NULL);
+    g_object_unref(j->in_stream);
+    if (j->cancellable) g_object_unref(j->cancellable);
+    g_free(j->dst_path);
+    EmoconBoundedCopyDone cb = j->cb;
+    gpointer ud = j->user_data;
+    gsize wr = j->written;
+    g_free(j);
+    if (cb) cb(ok, oversize, wr, ud);
+}
+
+static void on_bounded_chunk_read(GObject *src, GAsyncResult *res, gpointer data) {
+    BoundedCopyJob *j = (BoundedCopyJob *)data;
+    GError *err = NULL;
+    gssize n = g_input_stream_read_finish(G_INPUT_STREAM(src), res, &err);
+    if (err) {
+        g_error_free(err);
+        bounded_copy_finish(j, false, false);
+        return;
+    }
+    if (n == 0) {
+        bounded_copy_finish(j, true, false);
+        return;
+    }
+    if (n < 0) {
+        bounded_copy_finish(j, false, false);
+        return;
+    }
+    if (j->written + (gsize)n > j->max_bytes) {
+        bounded_copy_finish(j, false, true);
+        return;
+    }
+    if (fwrite(j->buf, 1, (size_t)n, j->fp) != (size_t)n) {
+        bounded_copy_finish(j, false, false);
+        return;
+    }
+    j->written += (gsize)n;
+    g_input_stream_read_async(
+        j->in_stream, j->buf, sizeof(j->buf), G_PRIORITY_DEFAULT,
+        j->cancellable, on_bounded_chunk_read, j);
+}
+
+void emocon_stream_copy_bounded_async(
+    GInputStream *in_stream,
+    const char *dst_path,
+    gsize max_bytes,
+    GCancellable *cancellable,
+    EmoconBoundedCopyDone cb,
+    gpointer user_data)
+{
+    if (!in_stream || !dst_path || !*dst_path || max_bytes == 0) {
+        if (cb) cb(false, false, 0, user_data);
+        return;
+    }
+    FILE *fp = g_fopen(dst_path, "wb");
+    if (!fp) {
+        if (cb) cb(false, false, 0, user_data);
+        return;
+    }
+    BoundedCopyJob *j = g_new0(BoundedCopyJob, 1);
+    j->in_stream = g_object_ref(in_stream);
+    j->fp = fp;
+    j->dst_path = g_strdup(dst_path);
+    j->max_bytes = max_bytes;
+    j->cancellable = cancellable ? g_object_ref(cancellable) : NULL;
+    j->cb = cb;
+    j->user_data = user_data;
+    g_input_stream_read_async(
+        j->in_stream, j->buf, sizeof(j->buf), G_PRIORITY_DEFAULT,
+        j->cancellable, on_bounded_chunk_read, j);
+}
+
+/* ---- Lazy-Loading Lightweight GdkPaintable for Animated GIFs ---- */
 
 #define EMOCON_TYPE_GIF_PAINTABLE (emocon_gif_paintable_get_type())
 G_DECLARE_FINAL_TYPE(EmoconGifPaintable, emocon_gif_paintable, EMOCON, GIF_PAINTABLE, GObject)
 
 struct _EmoconGifPaintable {
     GObject parent_instance;
+    char *path;
     GdkPixbufAnimation *anim;
     GdkPixbufAnimationIter *iter;
     GdkTexture *cur_tex;
@@ -28,6 +128,7 @@ struct _EmoconGifPaintable {
     int nat_w;
     int nat_h;
     bool playing;
+    bool load_failed;
 };
 
 static void gif_paintable_iface_init(GdkPaintableInterface *iface);
@@ -46,6 +147,47 @@ static void gif_paintable_refresh_texture(EmoconGifPaintable *self) {
         self->cur_tex = nt;
     }
     G_GNUC_END_IGNORE_DEPRECATIONS
+}
+
+static bool gif_paintable_ensure_loaded(EmoconGifPaintable *self) {
+    if (!self) return false;
+    if (self->anim && self->iter) {
+        if (!self->cur_tex) gif_paintable_refresh_texture(self);
+        return true;
+    }
+    if (self->load_failed || !self->path || !*self->path) return false;
+    GError *err = NULL;
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    GdkPixbufAnimation *anim = gdk_pixbuf_animation_new_from_file(self->path, &err);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+    if (err) g_error_free(err);
+    if (!anim) {
+        self->load_failed = true;
+        return false;
+    }
+    self->anim = anim;
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    int aw = gdk_pixbuf_animation_get_width(anim);
+    int ah = gdk_pixbuf_animation_get_height(anim);
+    if (aw > 0) self->nat_w = aw;
+    if (ah > 0) self->nat_h = ah;
+    self->iter = gdk_pixbuf_animation_get_iter(anim, NULL);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+    gif_paintable_refresh_texture(self);
+    gdk_paintable_invalidate_contents(GDK_PAINTABLE(self));
+    return true;
+}
+
+static void gif_paintable_unload(EmoconGifPaintable *self) {
+    if (!self) return;
+    self->playing = false;
+    if (self->timer_id) {
+        g_source_remove(self->timer_id);
+        self->timer_id = 0;
+    }
+    g_clear_object(&self->cur_tex);
+    g_clear_object(&self->iter);
+    g_clear_object(&self->anim);
 }
 
 static gboolean gif_paintable_tick(gpointer data);
@@ -76,13 +218,14 @@ static gboolean gif_paintable_tick(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
-static void gif_paintable_set_playing(EmoconGifPaintable *self, bool play, bool drop_tex) {
+static void gif_paintable_set_state(EmoconGifPaintable *self, bool in_view, bool play) {
     if (!self) return;
+    if (!in_view) {
+        gif_paintable_unload(self);
+        return;
+    }
+    if (!gif_paintable_ensure_loaded(self)) return;
     if (play) {
-        if (!self->cur_tex && self->iter) {
-            gif_paintable_refresh_texture(self);
-            gdk_paintable_invalidate_contents(GDK_PAINTABLE(self));
-        }
         if (self->playing) return;
         self->playing = true;
         if (!self->timer_id) gif_paintable_schedule(self);
@@ -92,21 +235,18 @@ static void gif_paintable_set_playing(EmoconGifPaintable *self, bool play, bool 
             g_source_remove(self->timer_id);
             self->timer_id = 0;
         }
-        if (drop_tex) {
-            g_clear_object(&self->cur_tex);
-        }
     }
 }
 
 static void gif_paintable_snapshot(GdkPaintable *paintable, GdkSnapshot *snapshot, double width, double height) {
     EmoconGifPaintable *self = EMOCON_GIF_PAINTABLE(paintable);
-    if (!self->cur_tex && self->iter) {
-        gif_paintable_refresh_texture(self);
+    if (!self->cur_tex) {
+        gif_paintable_ensure_loaded(self);
     }
     if (self->cur_tex) {
         gdk_paintable_snapshot(GDK_PAINTABLE(self->cur_tex), snapshot, width, height);
     } else {
-        GdkRGBA bg = { 0.12f, 0.12f, 0.12f, 1.0f };
+        GdkRGBA bg = { 0.10f, 0.10f, 0.10f, 1.0f };
         gtk_snapshot_append_color(snapshot, &bg, &GRAPHENE_RECT_INIT(0.0f, 0.0f, (float)width, (float)height));
     }
 }
@@ -136,9 +276,8 @@ static void gif_paintable_iface_init(GdkPaintableInterface *iface) {
 
 static void emocon_gif_paintable_dispose(GObject *obj) {
     EmoconGifPaintable *self = EMOCON_GIF_PAINTABLE(obj);
-    gif_paintable_set_playing(self, false, true);
-    g_clear_object(&self->iter);
-    g_clear_object(&self->anim);
+    gif_paintable_unload(self);
+    g_clear_pointer(&self->path, g_free);
     G_OBJECT_CLASS(emocon_gif_paintable_parent_class)->dispose(obj);
 }
 
@@ -152,22 +291,12 @@ static void emocon_gif_paintable_init(EmoconGifPaintable *self) {
     self->nat_h = 100;
 }
 
-static EmoconGifPaintable *gif_paintable_new_from_file(const char *path) {
+static EmoconGifPaintable *gif_paintable_new_lazy(const char *path, int w, int h) {
     if (!path || !*path) return NULL;
-    GError *err = NULL;
-    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-    GdkPixbufAnimation *anim = gdk_pixbuf_animation_new_from_file(path, &err);
-    G_GNUC_END_IGNORE_DEPRECATIONS
-    if (err) g_error_free(err);
-    if (!anim) return NULL;
     EmoconGifPaintable *self = g_object_new(EMOCON_TYPE_GIF_PAINTABLE, NULL);
-    self->anim = anim;
-    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-    self->nat_w = gdk_pixbuf_animation_get_width(anim);
-    self->nat_h = gdk_pixbuf_animation_get_height(anim);
-    self->iter = gdk_pixbuf_animation_get_iter(anim, NULL);
-    G_GNUC_END_IGNORE_DEPRECATIONS
-    gif_paintable_refresh_texture(self);
+    self->path = g_strdup(path);
+    self->nat_w = w > 0 ? w : 160;
+    self->nat_h = h > 0 ? h : 100;
     return self;
 }
 
@@ -193,7 +322,7 @@ static void gif_slot_free(gpointer p) {
         s->mot = NULL;
     }
     if (s->paintable) {
-        gif_paintable_set_playing(s->paintable, false, true);
+        gif_paintable_unload(s->paintable);
         g_object_unref(s->paintable);
     }
     g_free(s);
@@ -215,6 +344,26 @@ static void on_gif_card_leave(GtkEventControllerMotion *m, gpointer data) {
     emocon_gif_sync_playback(s->ctx);
 }
 
+static void gif_slot_attach(AppCtx *ctx, GtkWidget *card, EmoconGifPaintable *p) {
+    if (!p) return;
+    if (!ctx || !ctx->gif_slots) {
+        g_object_unref(p);
+        return;
+    }
+    GifSlot *slot = g_new0(GifSlot, 1);
+    slot->ctx = ctx;
+    slot->card = card;
+    slot->paintable = p; /* takes ownership */
+    if (card) {
+        GtkEventController *mot = gtk_event_controller_motion_new();
+        slot->mot = g_object_ref(mot);
+        slot->enter_id = g_signal_connect(mot, "enter", G_CALLBACK(on_gif_card_enter), slot);
+        slot->leave_id = g_signal_connect(mot, "leave", G_CALLBACK(on_gif_card_leave), slot);
+        gtk_widget_add_controller(card, mot);
+    }
+    g_ptr_array_add(ctx->gif_slots, slot);
+}
+
 void emocon_gif_init(AppCtx *ctx) {
     if (!ctx) return;
     if (!ctx->gif_slots) {
@@ -227,12 +376,13 @@ void emocon_gif_clear_slots(AppCtx *ctx) {
     g_ptr_array_set_size(ctx->gif_slots, 0);
 }
 
-void emocon_gif_pause_all(AppCtx *ctx, bool drop_textures) {
+void emocon_gif_pause_all(AppCtx *ctx, bool unload_animations) {
     if (!ctx || !ctx->gif_slots) return;
     for (guint i = 0; i < ctx->gif_slots->len; i++) {
         GifSlot *s = (GifSlot *)g_ptr_array_index(ctx->gif_slots, i);
         if (s && s->paintable) {
-            gif_paintable_set_playing(s->paintable, false, drop_textures);
+            if (unload_animations) gif_paintable_unload(s->paintable);
+            else gif_paintable_set_state(s->paintable, true, false);
         }
     }
 }
@@ -257,12 +407,15 @@ void emocon_gif_sync_playback(AppCtx *ctx) {
     for (guint i = 0; i < ctx->gif_slots->len; i++) {
         GifSlot *s = (GifSlot *)g_ptr_array_index(ctx->gif_slots, i);
         if (!s || !s->paintable || !s->card) continue;
-        bool in_view = true;
+        bool in_view = false;
         if (ctx->content_box && gtk_widget_get_mapped(s->card)) {
+            int h = gtk_widget_get_height(s->card);
+            if (h <= 0) {
+                /* Wait for first GTK layout allocation before loading offscreen cards */
+                continue;
+            }
             graphene_point_t pt;
             if (gtk_widget_compute_point(s->card, ctx->content_box, &GRAPHENE_POINT_INIT(0.0f, 0.0f), &pt)) {
-                int h = gtk_widget_get_height(s->card);
-                if (h < 20) h = 100;
                 in_view = ((double)pt.y + (double)h >= view_top) && ((double)pt.y <= view_bot);
             }
         }
@@ -270,11 +423,11 @@ void emocon_gif_sync_playback(AppCtx *ctx) {
         if (hover_only) {
             should_play = in_view && (s->hovered || gtk_widget_has_css_class(s->card, "emocon-cell-selected"));
         }
-        gif_paintable_set_playing(s->paintable, should_play, !in_view);
+        gif_paintable_set_state(s->paintable, in_view, should_play);
     }
 }
 
-GtkWidget *emocon_gif_create_picture(AppCtx *ctx, GtkWidget *card, const char *gif_path, int target_h) {
+GtkWidget *emocon_gif_create_picture(AppCtx *ctx, GtkWidget *card, const char *gif_path, int target_h, int img_w, int img_h) {
     GtkWidget *pic = gtk_picture_new();
     gtk_picture_set_content_fit(GTK_PICTURE(pic), GTK_CONTENT_FIT_COVER);
     gtk_picture_set_can_shrink(GTK_PICTURE(pic), TRUE);
@@ -283,25 +436,10 @@ GtkWidget *emocon_gif_create_picture(AppCtx *ctx, GtkWidget *card, const char *g
     gtk_widget_set_hexpand(pic, TRUE);
     gtk_widget_set_overflow(pic, GTK_OVERFLOW_HIDDEN);
 
-    EmoconGifPaintable *p = gif_paintable_new_from_file(gif_path);
+    EmoconGifPaintable *p = gif_paintable_new_lazy(gif_path, img_w, img_h);
     if (p) {
         gtk_picture_set_paintable(GTK_PICTURE(pic), GDK_PAINTABLE(p));
-        if (ctx && ctx->gif_slots) {
-            GifSlot *slot = g_new0(GifSlot, 1);
-            slot->ctx = ctx;
-            slot->card = card;
-            slot->paintable = p; /* takes ownership */
-            g_ptr_array_add(ctx->gif_slots, slot);
-            if (card) {
-                GtkEventController *mot = gtk_event_controller_motion_new();
-                slot->mot = g_object_ref(mot);
-                slot->enter_id = g_signal_connect(mot, "enter", G_CALLBACK(on_gif_card_enter), slot);
-                slot->leave_id = g_signal_connect(mot, "leave", G_CALLBACK(on_gif_card_leave), slot);
-                gtk_widget_add_controller(card, mot);
-            }
-        } else {
-            g_object_unref(p);
-        }
+        gif_slot_attach(ctx, card, p);
     }
     return pic;
 }
@@ -350,6 +488,15 @@ void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path) {
     gtk_widget_add_controller(w, GTK_EVENT_CONTROLLER(ds));
 }
 
+static bool file_within_gif_limit(GFile *gf) {
+    if (!gf) return false;
+    GFileInfo *fi = g_file_query_info(gf, G_FILE_ATTRIBUTE_STANDARD_SIZE, G_FILE_QUERY_INFO_NONE, NULL, NULL);
+    if (!fi) return false;
+    goffset sz = g_file_info_get_size(fi);
+    g_object_unref(fi);
+    return (sz > 14 && (gsize)sz <= EMOCON_MAX_GIF_DL_BYTES);
+}
+
 static gboolean on_gif_drop_files(GtkDropTarget *dt, const GValue *val, double x, double y, gpointer data) {
     (void)dt; (void)x; (void)y;
     AppCtx *ctx = (AppCtx *)data;
@@ -358,8 +505,13 @@ static gboolean on_gif_drop_files(GtkDropTarget *dt, const GValue *val, double x
     if (!fl) return FALSE;
     GSList *files = gdk_file_list_get_files(fl);
     int imported = 0;
+    int skipped_large = 0;
     for (GSList *l = files; l != NULL; l = l->next) {
         GFile *gf = G_FILE(l->data);
+        if (!file_within_gif_limit(gf)) {
+            skipped_large++;
+            continue;
+        }
         char *p = gf ? g_file_get_path(gf) : NULL;
         if (p) {
             char *ep = emocon_escape_tsv(p);
@@ -380,6 +532,9 @@ static gboolean on_gif_drop_files(GtkDropTarget *dt, const GValue *val, double x
         }
         return TRUE;
     }
+    if (skipped_large > 0 && ctx->footer_label) {
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Skipped file > 25 MB GIF limit");
+    }
     return FALSE;
 }
 
@@ -390,7 +545,7 @@ void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target) {
     gtk_widget_add_controller(target, GTK_EVENT_CONTROLLER(dt));
 }
 
-/* ---- Transient Animated GIF File Place + Automatic Previous-Clipboard Restore ---- */
+/* ---- Race-Safe Animated GIF Paste + Automatic Previous-Clipboard Restore ---- */
 
 static void clear_saved_clipboard(AppCtx *ctx) {
     if (!ctx) return;
@@ -398,33 +553,77 @@ static void clear_saved_clipboard(AppCtx *ctx) {
         g_source_remove(ctx->gif_restore_clip_id);
         ctx->gif_restore_clip_id = 0;
     }
+    if (ctx->gif_close_after_id) {
+        g_source_remove(ctx->gif_close_after_id);
+        ctx->gif_close_after_id = 0;
+    }
+    ctx->gif_clip_active = false;
+    ctx->gif_close_after_restore = false;
     g_clear_pointer(&ctx->saved_clip_text, g_free);
     g_clear_object(&ctx->saved_clip_tex);
+}
+
+void emocon_gif_cancel_pending_restore(AppCtx *ctx) {
+    if (!ctx || !ctx->gif_clip_active) return;
+    bool close_now = ctx->gif_close_after_restore;
+    clear_saved_clipboard(ctx);
+    if (close_now && ctx->running) {
+        emocon_hide_or_quit(ctx);
+    }
+}
+
+static gboolean finish_close_after_restore_cb(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx) return G_SOURCE_REMOVE;
+    ctx->gif_close_after_id = 0;
+    if (ctx->running) {
+        emocon_hide_or_quit(ctx);
+    }
+    return G_SOURCE_REMOVE;
 }
 
 static gboolean restore_saved_clipboard_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx) return G_SOURCE_REMOVE;
     ctx->gif_restore_clip_id = 0;
+    bool should_close = ctx->gif_close_after_restore;
+    bool still_ours = ctx->gif_clip_active;
+    ctx->gif_clip_active = false;
+    ctx->gif_close_after_restore = false;
+
     if (!ctx->running) {
         clear_saved_clipboard(ctx);
         return G_SOURCE_REMOVE;
     }
     GdkDisplay *disp = gdk_display_get_default();
     GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
-    if (cb) {
+    /* Only overwrite clipboard if our placed GIF still owns it (user didn't copy something new!) */
+    bool restored = false;
+    if (cb && still_ours && gdk_clipboard_is_local(cb)) {
         if (ctx->saved_clip_tex) {
             emocon_arm_clip_suppress(ctx);
             gdk_clipboard_set_texture(cb, ctx->saved_clip_tex);
             if (disp) gdk_display_flush(disp);
+            restored = true;
         } else if (ctx->saved_clip_text) {
             emocon_arm_clip_suppress(ctx);
             gdk_clipboard_set_text(cb, ctx->saved_clip_text);
             if (disp) gdk_display_flush(disp);
+            restored = true;
         }
     }
     g_clear_pointer(&ctx->saved_clip_text, g_free);
     g_clear_object(&ctx->saved_clip_tex);
+
+    if (should_close) {
+        if (ctx->keep_in_background || !restored) {
+            emocon_hide_or_quit(ctx);
+        } else {
+            /* Give the session clipboard manager a brief window to claim the restored selection before exit */
+            if (ctx->gif_close_after_id) g_source_remove(ctx->gif_close_after_id);
+            ctx->gif_close_after_id = g_timeout_add(150, finish_close_after_restore_cb, ctx);
+        }
+    }
     return G_SOURCE_REMOVE;
 }
 
@@ -457,20 +656,51 @@ static void gif_deliver_now(AppCtx *ctx, const char *path, bool invert_close, bo
     }
 
     bool should_close = invert_close ? !ctx->close_on_pick : ctx->close_on_pick;
+    bool has_saved = restore_clipboard && (ctx->saved_clip_text != NULL || ctx->saved_clip_tex != NULL);
+    /* Defer auto-close when we plan to restore the prior clipboard so we finish restoring BEFORE quitting! */
     bool auto_pasted = emocon_finish_clipboard_paste_delivery(
-        ctx, had_focus, should_close,
-        restore_clipboard ? "GIF placed ✓ (clipboard preserved)" : "GIF pasted ✓",
+        ctx, had_focus, has_saved ? false : should_close,
+        has_saved ? "GIF placed ✓ (clipboard preserved)" : "GIF pasted ✓",
         "GIF copied · press Ctrl+V to paste");
 
     /* Only restore the user's prior clipboard when automated paste fired; on plain X11
      * where the user must press Ctrl+V manually, leave the GIF on the clipboard! */
-    if (auto_pasted && restore_clipboard && (ctx->saved_clip_text || ctx->saved_clip_tex)) {
+    if (auto_pasted && has_saved) {
+        ctx->gif_clip_active = true;
+        ctx->gif_close_after_restore = should_close;
         if (ctx->gif_restore_clip_id) g_source_remove(ctx->gif_restore_clip_id);
         ctx->gif_restore_clip_id = g_timeout_add(450, restore_saved_clipboard_cb, ctx);
     } else {
+        clear_saved_clipboard(ctx);
+        if (should_close && auto_pasted) {
+            emocon_hide_or_quit(ctx);
+        }
+    }
+}
+
+static void finish_snapshot_and_deliver(GifDeliverReq *req, char *txt, GdkTexture *tex) {
+    AppCtx *ctx = req->ctx;
+    if (ctx && ctx->running) {
+        ctx->gif_snap_in_flight = false;
         g_clear_pointer(&ctx->saved_clip_text, g_free);
         g_clear_object(&ctx->saved_clip_tex);
+        ctx->saved_clip_text = txt;
+        ctx->saved_clip_tex = tex;
+        /* If user clicked a second GIF while snapshot was in flight, deliver the latest one */
+        char *deliver_path = req->path;
+        bool deliver_inv = req->invert_close;
+        if (ctx->gif_pending_path) {
+            deliver_path = ctx->gif_pending_path;
+            deliver_inv = ctx->gif_pending_invert;
+        }
+        gif_deliver_now(ctx, deliver_path, deliver_inv, req->restore_clipboard);
+        g_clear_pointer(&ctx->gif_pending_path, g_free);
+    } else {
+        g_free(txt);
+        if (tex) g_object_unref(tex);
     }
+    g_free(req->path);
+    g_free(req);
 }
 
 static void on_saved_clip_text_ready(GObject *src, GAsyncResult *res, gpointer data) {
@@ -482,22 +712,17 @@ static void on_saved_clip_text_ready(GObject *src, GAsyncResult *res, gpointer d
         g_error_free(err);
         g_free(txt);
         if (cancelled) {
+            if (req->ctx) {
+                req->ctx->gif_snap_in_flight = false;
+                g_clear_pointer(&req->ctx->gif_pending_path, g_free);
+            }
             g_free(req->path);
             g_free(req);
             return;
         }
         txt = NULL;
     }
-    if (req->ctx && req->ctx->running) {
-        g_clear_pointer(&req->ctx->saved_clip_text, g_free);
-        g_clear_object(&req->ctx->saved_clip_tex);
-        req->ctx->saved_clip_text = txt;
-        gif_deliver_now(req->ctx, req->path, req->invert_close, req->restore_clipboard);
-    } else {
-        g_free(txt);
-    }
-    g_free(req->path);
-    g_free(req);
+    finish_snapshot_and_deliver(req, txt, NULL);
 }
 
 static void on_saved_clip_tex_ready(GObject *src, GAsyncResult *res, gpointer data) {
@@ -509,27 +734,44 @@ static void on_saved_clip_tex_ready(GObject *src, GAsyncResult *res, gpointer da
         g_error_free(err);
         if (tex) g_object_unref(tex);
         if (cancelled) {
+            if (req->ctx) {
+                req->ctx->gif_snap_in_flight = false;
+                g_clear_pointer(&req->ctx->gif_pending_path, g_free);
+            }
             g_free(req->path);
             g_free(req);
             return;
         }
         tex = NULL;
     }
-    if (req->ctx && req->ctx->running) {
-        g_clear_pointer(&req->ctx->saved_clip_text, g_free);
-        g_clear_object(&req->ctx->saved_clip_tex);
-        req->ctx->saved_clip_tex = tex;
-        gif_deliver_now(req->ctx, req->path, req->invert_close, req->restore_clipboard);
-    } else if (tex) {
-        g_object_unref(tex);
-    }
-    g_free(req->path);
-    g_free(req);
+    finish_snapshot_and_deliver(req, NULL, tex);
 }
 
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard) {
     if (!ctx || !path || !*path || getenv("EMOCON_SELFTEST")) return;
+
     if (restore_clipboard) {
+        /* Consecutive GIF pick before restore fired: preserve original saved clipboard & restart delay! */
+        if (ctx->gif_clip_active && (ctx->saved_clip_text != NULL || ctx->saved_clip_tex != NULL)) {
+            if (ctx->gif_restore_clip_id) {
+                g_source_remove(ctx->gif_restore_clip_id);
+                ctx->gif_restore_clip_id = 0;
+            }
+            if (ctx->gif_close_after_id) {
+                g_source_remove(ctx->gif_close_after_id);
+                ctx->gif_close_after_id = 0;
+            }
+            gif_deliver_now(ctx, path, invert_close, true);
+            return;
+        }
+        /* Snapshot already in flight: update pending target instead of re-reading our own GIF */
+        if (ctx->gif_snap_in_flight) {
+            g_free(ctx->gif_pending_path);
+            ctx->gif_pending_path = g_strdup(path);
+            ctx->gif_pending_invert = invert_close;
+            return;
+        }
+
         GdkDisplay *disp = gdk_display_get_default();
         GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
         GdkContentFormats *fmts = cb ? gdk_clipboard_get_formats(cb) : NULL;
@@ -541,6 +783,7 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, b
                 if (gdk_content_formats_contain_gtype(fmts, GDK_TYPE_TEXTURE)
                     || gdk_content_formats_contain_mime_type(fmts, "image/png")
                     || gdk_content_formats_contain_mime_type(fmts, "image/jpeg")) {
+                    ctx->gif_snap_in_flight = true;
                     GifDeliverReq *req = g_new0(GifDeliverReq, 1);
                     req->ctx = ctx;
                     req->path = g_strdup(path);
@@ -552,6 +795,7 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, b
                 if (gdk_content_formats_contain_gtype(fmts, G_TYPE_STRING)
                     || gdk_content_formats_contain_mime_type(fmts, "text/plain;charset=utf-8")
                     || gdk_content_formats_contain_mime_type(fmts, "text/plain")) {
+                    ctx->gif_snap_in_flight = true;
                     GifDeliverReq *req = g_new0(GifDeliverReq, 1);
                     req->ctx = ctx;
                     req->path = g_strdup(path);
@@ -584,9 +828,15 @@ static void on_gif_files_chosen(GObject *src, GAsyncResult *res, gpointer data) 
     }
     guint n = g_list_model_get_n_items(files);
     int added = 0;
+    int skipped = 0;
     for (guint i = 0; i < n; i++) {
         GFile *gf = G_FILE(g_list_model_get_item(files, i));
         if (!gf) continue;
+        if (!file_within_gif_limit(gf)) {
+            skipped++;
+            g_object_unref(gf);
+            continue;
+        }
         char *p = g_file_get_path(gf);
         if (p) {
             char *ep = emocon_escape_tsv(p);
@@ -602,6 +852,8 @@ static void on_gif_files_chosen(GObject *src, GAsyncResult *res, gpointer data) 
         emocon_dismiss_action_sheet(ctx);
         emocon_request_chips(ctx, "gifs");
         emocon_request_view(ctx, false);
+    } else if (skipped > 0 && ctx->footer_label) {
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Selected file exceeds 25 MB GIF limit");
     }
 }
 
@@ -625,7 +877,7 @@ void emocon_gif_open_file_chooser(AppCtx *ctx) {
     g_object_unref(dlg);
 }
 
-/* ---- Lazy Async libsoup-3.0 HTTP Helpers (URL Import + Optional Online Search) ---- */
+/* ---- Lazy Async Streaming libsoup-3.0 Helpers (Zero Unbounded Buffering) ---- */
 
 static SoupSession *get_soup_session(AppCtx *ctx) {
     if (!ctx) return NULL;
@@ -653,9 +905,8 @@ static char *gif_cache_dir_path(void) {
 typedef struct {
     AppCtx *ctx;
     SoupMessage *msg;
-    GCancellable *cancel;
     GCancellable *parent_cancel;
-    bool rejected_oversize;
+    char *tmp_path;
     char *url;
     char *title;
     char *cat;
@@ -665,8 +916,8 @@ typedef struct {
 static void gif_download_job_free(GifDownloadJob *j) {
     if (!j) return;
     if (j->msg) g_object_unref(j->msg);
-    if (j->cancel) g_object_unref(j->cancel);
     if (j->parent_cancel) g_object_unref(j->parent_cancel);
+    g_free(j->tmp_path);
     g_free(j->url);
     g_free(j->title);
     g_free(j->cat);
@@ -674,48 +925,64 @@ static void gif_download_job_free(GifDownloadJob *j) {
     g_free(j);
 }
 
-static void on_gif_dl_got_headers(SoupMessage *msg, gpointer data) {
+static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer data) {
     GifDownloadJob *job = (GifDownloadJob *)data;
-    if (!job || !msg) return;
-    SoupMessageHeaders *hdrs = soup_message_get_response_headers(msg);
-    if (!hdrs) return;
-    goffset clen = soup_message_headers_get_content_length(hdrs);
-    if (clen > (goffset)EMOCON_MAX_GIF_DL_BYTES) {
-        job->rejected_oversize = true;
-        if (job->cancel) g_cancellable_cancel(job->cancel);
-    }
-}
-
-static void on_gif_url_downloaded(GObject *src, GAsyncResult *res, gpointer data) {
-    GifDownloadJob *job = (GifDownloadJob *)data;
-    GError *err = NULL;
-    GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(src), res, &err);
-    if (err) {
-        bool app_alive = !(job->parent_cancel && g_cancellable_is_cancelled(job->parent_cancel));
-        if (app_alive && job->rejected_oversize && job->ctx && job->ctx->running && job->ctx->footer_label) {
-            gtk_label_set_text(GTK_LABEL(job->ctx->footer_label), "Download rejected (>25 MB)");
-        } else if (app_alive && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)
-            && job->ctx && job->ctx->running && job->ctx->footer_label) {
-            gtk_label_set_text(GTK_LABEL(job->ctx->footer_label), "GIF download failed — check URL");
-        }
-        g_error_free(err);
-        if (bytes) g_bytes_unref(bytes);
+    bool alive = !(job->parent_cancel && g_cancellable_is_cancelled(job->parent_cancel))
+        && job->ctx && job->ctx->running;
+    if (!alive) {
+        if (job->tmp_path) g_unlink(job->tmp_path);
         gif_download_job_free(job);
         return;
     }
-    if (!bytes || !job->ctx || !job->ctx->running) {
-        if (bytes) g_bytes_unref(bytes);
+    if (!ok || written < 14) {
+        if (job->tmp_path) g_unlink(job->tmp_path);
+        if (job->ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(job->ctx->footer_label),
+                oversize ? "GIF download rejected (>25 MB)" : "GIF download failed — check URL");
+        }
+        gif_download_job_free(job);
+        return;
+    }
+    char *ep = emocon_escape_tsv(job->tmp_path);
+    char *et = emocon_escape_tsv(job->title ? job->title : "");
+    char *ec = emocon_escape_tsv((job->cat && *job->cat) ? job->cat : "Reactions");
+    char *eg = emocon_escape_tsv(job->tags ? job->tags : "");
+    char *eu = emocon_escape_tsv(job->url ? job->url : "");
+    emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1", ep, et, ec, eg, eu);
+    g_free(ep); g_free(et); g_free(ec); g_free(eg); g_free(eu);
+    if (strcmp(job->ctx->page, "gifs") == 0) {
+        emocon_request_chips(job->ctx, "gifs");
+        if (strcmp(job->ctx->active_cat, "Online") != 0) {
+            emocon_request_view(job->ctx, false);
+        }
+    }
+    gif_download_job_free(job);
+}
+
+static void on_gif_url_sent(GObject *src, GAsyncResult *res, gpointer data) {
+    GifDownloadJob *job = (GifDownloadJob *)data;
+    GError *err = NULL;
+    GInputStream *is = soup_session_send_finish(SOUP_SESSION(src), res, &err);
+    bool alive = !(job->parent_cancel && g_cancellable_is_cancelled(job->parent_cancel))
+        && job->ctx && job->ctx->running;
+    if (err || !is || !alive) {
+        if (alive && err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED) && job->ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(job->ctx->footer_label), "GIF download failed — check URL");
+        }
+        if (err) g_error_free(err);
+        if (is) g_object_unref(is);
         gif_download_job_free(job);
         return;
     }
     guint status = soup_message_get_status(job->msg);
-    gsize len = 0;
-    const void *ptr = g_bytes_get_data(bytes, &len);
-    if (status < 200 || status >= 300 || !ptr || len < 14 || len > EMOCON_MAX_GIF_DL_BYTES) {
+    SoupMessageHeaders *hdrs = soup_message_get_response_headers(job->msg);
+    goffset clen = hdrs ? soup_message_headers_get_content_length(hdrs) : 0;
+    if (status < 200 || status >= 300 || clen > (goffset)EMOCON_MAX_GIF_DL_BYTES) {
         if (job->ctx->footer_label) {
-            gtk_label_set_text(GTK_LABEL(job->ctx->footer_label), "Download rejected (HTTP error or >25 MB)");
+            gtk_label_set_text(GTK_LABEL(job->ctx->footer_label),
+                clen > (goffset)EMOCON_MAX_GIF_DL_BYTES ? "GIF download rejected (>25 MB)" : "Download rejected (HTTP error)");
         }
-        g_bytes_unref(bytes);
+        g_object_unref(is);
         gif_download_job_free(job);
         return;
     }
@@ -725,26 +992,13 @@ static void on_gif_url_downloaded(GObject *src, GAsyncResult *res, gpointer data
     job->ctx->gif_dl_seq++;
     char fname[64];
     snprintf(fname, sizeof(fname), ".dl-%lu.tmp", (unsigned long)job->ctx->gif_dl_seq);
-    char *tmp_path = g_build_filename(dir, fname, NULL);
-    if (g_file_set_contents(tmp_path, (const char *)ptr, (gssize)len, NULL)) {
-        char *ep = emocon_escape_tsv(tmp_path);
-        char *et = emocon_escape_tsv(job->title ? job->title : "");
-        char *ec = emocon_escape_tsv((job->cat && *job->cat) ? job->cat : "Reactions");
-        char *eg = emocon_escape_tsv(job->tags ? job->tags : "");
-        char *eu = emocon_escape_tsv(job->url ? job->url : "");
-        emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1", ep, et, ec, eg, eu);
-        g_free(ep); g_free(et); g_free(ec); g_free(eg); g_free(eu);
-        if (strcmp(job->ctx->page, "gifs") == 0) {
-            emocon_request_chips(job->ctx, "gifs");
-            if (strcmp(job->ctx->active_cat, "Online") != 0) {
-                emocon_request_view(job->ctx, false);
-            }
-        }
-    }
-    g_free(tmp_path);
+    job->tmp_path = g_build_filename(dir, fname, NULL);
     g_free(dir);
-    g_bytes_unref(bytes);
-    gif_download_job_free(job);
+
+    emocon_stream_copy_bounded_async(
+        is, job->tmp_path, EMOCON_MAX_GIF_DL_BYTES,
+        job->parent_cancel, on_gif_url_copied, job);
+    g_object_unref(is);
 }
 
 void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags) {
@@ -765,64 +1019,76 @@ void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, co
     GifDownloadJob *job = g_new0(GifDownloadJob, 1);
     job->ctx = ctx;
     job->msg = msg; /* takes ref */
-    job->cancel = g_cancellable_new();
     job->parent_cancel = g_object_ref(ctx->gif_cancellable);
     job->url = g_strdup(url);
     job->title = g_strdup(title ? title : "");
     job->cat = g_strdup(cat ? cat : "Reactions");
     job->tags = g_strdup(tags ? tags : "");
-    g_signal_connect(msg, "got-headers", G_CALLBACK(on_gif_dl_got_headers), job);
     if (ctx->footer_label) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Downloading GIF into vault…");
     }
-    soup_session_send_and_read_async(sess, msg, G_PRIORITY_DEFAULT, job->cancel, on_gif_url_downloaded, job);
+    soup_session_send_async(sess, msg, G_PRIORITY_DEFAULT, job->parent_cancel, on_gif_url_sent, job);
 }
 
-/* ---- Optional Online Provider Search (KLIPY v2 / GIPHY v1, only when API key is configured) ---- */
+/* ---- Optional Online Provider Search (KLIPY v2 / GIPHY v1, Bounded Streaming) ---- */
 
 typedef struct {
     AppCtx *ctx;
     SoupMessage *msg;
+    GCancellable *cancel;
     char *provider;
+    char *json_path;
 } GifSearchJob;
 
-static void on_gif_search_done(GObject *src, GAsyncResult *res, gpointer data) {
+static void gif_search_job_free(GifSearchJob *j) {
+    if (!j) return;
+    if (j->msg) g_object_unref(j->msg);
+    if (j->cancel) g_object_unref(j->cancel);
+    g_free(j->provider);
+    g_free(j->json_path);
+    g_free(j);
+}
+
+static void on_gif_search_copied(bool ok, bool oversize, gsize written, gpointer data) {
+    (void)oversize;
+    GifSearchJob *job = (GifSearchJob *)data;
+    bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
+        && job->ctx && job->ctx->running;
+    if (alive && ok && written > 0) {
+        emocon_queue_cmdf(job->ctx, "GIF_ONLINE_PARSE\t%s\t%s", job->provider, job->json_path);
+    } else if (job->json_path) {
+        g_unlink(job->json_path);
+    }
+    gif_search_job_free(job);
+}
+
+static void on_gif_search_sent(GObject *src, GAsyncResult *res, gpointer data) {
     GifSearchJob *job = (GifSearchJob *)data;
     GError *err = NULL;
-    GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(src), res, &err);
-    if (err) {
-        if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)
-            && job->ctx && job->ctx->running && job->ctx->footer_label) {
+    GInputStream *is = soup_session_send_finish(SOUP_SESSION(src), res, &err);
+    bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
+        && job->ctx && job->ctx->running;
+    if (err || !is || !alive || soup_message_get_status(job->msg) != 200) {
+        if (alive && err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED) && job->ctx->footer_label) {
             gtk_label_set_text(GTK_LABEL(job->ctx->footer_label), "Online GIF search failed");
         }
-        g_error_free(err);
-        if (bytes) g_bytes_unref(bytes);
-        g_object_unref(job->msg);
-        g_free(job->provider);
-        g_free(job);
+        if (err) g_error_free(err);
+        if (is) g_object_unref(is);
+        gif_search_job_free(job);
         return;
     }
-    if (bytes && job->ctx && job->ctx->running && soup_message_get_status(job->msg) == 200) {
-        gsize len = 0;
-        const void *ptr = g_bytes_get_data(bytes, &len);
-        if (ptr && len > 0) {
-            char *cdir = gif_cache_dir_path();
-            g_mkdir_with_parents(cdir, 0700);
-            job->ctx->gif_dl_seq++;
-            char fn[64];
-            snprintf(fn, sizeof(fn), ".search-%lu.json", (unsigned long)job->ctx->gif_dl_seq);
-            char *jp = g_build_filename(cdir, fn, NULL);
-            if (g_file_set_contents(jp, (const char *)ptr, (gssize)len, NULL)) {
-                emocon_queue_cmdf(job->ctx, "GIF_ONLINE_PARSE\t%s\t%s", job->provider, jp);
-            }
-            g_free(jp);
-            g_free(cdir);
-        }
-    }
-    if (bytes) g_bytes_unref(bytes);
-    g_object_unref(job->msg);
-    g_free(job->provider);
-    g_free(job);
+    char *cdir = gif_cache_dir_path();
+    g_mkdir_with_parents(cdir, 0700);
+    job->ctx->gif_dl_seq++;
+    char fn[64];
+    snprintf(fn, sizeof(fn), ".search-%lu.json", (unsigned long)job->ctx->gif_dl_seq);
+    job->json_path = g_build_filename(cdir, fn, NULL);
+    g_free(cdir);
+
+    emocon_stream_copy_bounded_async(
+        is, job->json_path, EMOCON_MAX_META_DL_BYTES,
+        job->cancel, on_gif_search_copied, job);
+    g_object_unref(is);
 }
 
 void emocon_gif_http_search(AppCtx *ctx, const char *provider, const char *url) {
@@ -841,8 +1107,9 @@ void emocon_gif_http_search(AppCtx *ctx, const char *provider, const char *url) 
     GifSearchJob *job = g_new0(GifSearchJob, 1);
     job->ctx = ctx;
     job->msg = msg;
+    job->cancel = g_object_ref(ctx->gif_search_cancellable);
     job->provider = g_strdup(provider ? provider : "klipy");
-    soup_session_send_and_read_async(sess, msg, G_PRIORITY_DEFAULT, ctx->gif_search_cancellable, on_gif_search_done, job);
+    soup_session_send_async(sess, msg, G_PRIORITY_DEFAULT, job->cancel, on_gif_search_sent, job);
 }
 
 typedef struct {
@@ -867,7 +1134,6 @@ static void on_online_hit_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
     OnlineHitData *d = (OnlineHitData *)data;
     if (!d || !d->ctx || !d->gif_url) return;
-    /* Download directly into the user's permanent Local GIF Vault! */
     emocon_gif_download_url(d->ctx, d->gif_url, d->title, "Reactions", d->tags);
 }
 
@@ -876,49 +1142,61 @@ typedef struct {
     GtkWidget *pic;
     GtkWidget *card;
     SoupMessage *msg;
+    GCancellable *cancel;
     char *cache_path;
+    int img_w;
+    int img_h;
 } ThumbFetchJob;
 
-static void on_thumb_fetched(GObject *src, GAsyncResult *res, gpointer data) {
+static void thumb_fetch_job_free(ThumbFetchJob *j) {
+    if (!j) return;
+    if (j->pic) g_object_unref(j->pic);
+    if (j->card) g_object_unref(j->card);
+    if (j->msg) g_object_unref(j->msg);
+    if (j->cancel) g_object_unref(j->cancel);
+    g_free(j->cache_path);
+    g_free(j);
+}
+
+static void on_thumb_copied(bool ok, bool oversize, gsize written, gpointer data) {
+    (void)oversize;
+    ThumbFetchJob *job = (ThumbFetchJob *)data;
+    bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
+        && job->ctx && job->ctx->running;
+    if (alive && ok && written >= 14 && GTK_IS_PICTURE(job->pic) && gtk_widget_get_parent(job->card) != NULL) {
+        EmoconGifPaintable *p = gif_paintable_new_lazy(job->cache_path, job->img_w, job->img_h);
+        if (p) {
+            gtk_picture_set_paintable(GTK_PICTURE(job->pic), GDK_PAINTABLE(p));
+            gif_slot_attach(job->ctx, job->card, p);
+            emocon_gif_sync_playback(job->ctx);
+        }
+    } else if ((!ok || written < 14) && job->cache_path) {
+        g_unlink(job->cache_path);
+    }
+    thumb_fetch_job_free(job);
+}
+
+static void on_thumb_sent(GObject *src, GAsyncResult *res, gpointer data) {
     ThumbFetchJob *job = (ThumbFetchJob *)data;
     GError *err = NULL;
-    GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(src), res, &err);
-    if (err) {
-        g_error_free(err);
-    } else if (bytes && job->ctx && job->ctx->running && soup_message_get_status(job->msg) == 200) {
-        gsize len = 0;
-        const void *ptr = g_bytes_get_data(bytes, &len);
-        if (ptr && len >= 14 && len <= 4U * 1024U * 1024U) {
-            if (g_file_set_contents(job->cache_path, (const char *)ptr, (gssize)len, NULL)) {
-                EmoconGifPaintable *p = gif_paintable_new_from_file(job->cache_path);
-                if (p && GTK_IS_PICTURE(job->pic) && gtk_widget_get_parent(job->card) != NULL) {
-                    gtk_picture_set_paintable(GTK_PICTURE(job->pic), GDK_PAINTABLE(p));
-                    if (job->ctx->gif_slots) {
-                        GifSlot *slot = g_new0(GifSlot, 1);
-                        slot->ctx = job->ctx;
-                        slot->card = job->card;
-                        slot->paintable = p;
-                        g_ptr_array_add(job->ctx->gif_slots, slot);
-                        emocon_gif_sync_playback(job->ctx);
-                    } else {
-                        g_object_unref(p);
-                    }
-                } else if (p) {
-                    g_object_unref(p);
-                }
-            }
-        }
+    GInputStream *is = soup_session_send_finish(SOUP_SESSION(src), res, &err);
+    bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
+        && job->ctx && job->ctx->running;
+    if (err || !is || !alive || soup_message_get_status(job->msg) != 200) {
+        if (err) g_error_free(err);
+        if (is) g_object_unref(is);
+        thumb_fetch_job_free(job);
+        return;
     }
-    if (bytes) g_bytes_unref(bytes);
-    g_object_unref(job->pic);
-    g_object_unref(job->card);
-    g_object_unref(job->msg);
-    g_free(job->cache_path);
-    g_free(job);
+    emocon_stream_copy_bounded_async(
+        is, job->cache_path, EMOCON_MAX_META_DL_BYTES,
+        job->cancel, on_thumb_copied, job);
+    g_object_unref(is);
 }
 
 void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
     if (!ctx || !ctx->gif_online_box || !buf) return;
+    emocon_gif_clear_slots(ctx);
     emocon_clear_box(ctx->gif_online_box);
     int cols = ctx->gif_cols >= 2 ? ctx->gif_cols : 2;
     int col_w = (ctx->panel_w - 28 - (cols - 1) * 6) / cols;
@@ -987,9 +1265,12 @@ void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
         gtk_widget_add_css_class(tl, "emocon-gif-title");
         gtk_label_set_xalign(GTK_LABEL(tl), 0.0f);
         gtk_label_set_ellipsize(GTK_LABEL(tl), PANGO_ELLIPSIZE_END);
+        gtk_label_set_max_width_chars(GTK_LABEL(tl), 1);
         gtk_box_append(GTK_BOX(vbox), tl);
         gtk_button_set_child(GTK_BUTTON(btn), vbox);
 
+        /* Wire both click AND keyboard navigation (Ctrl+Arrows + Enter -> save to Vault) */
+        emocon_attach_cell_data(ctx, btn, "gif_online", title[0] ? title : "GIF", gif_url, tags);
         OnlineHitData *od = g_new0(OnlineHitData, 1);
         od->ctx = ctx;
         od->title = g_strdup(title);
@@ -1007,18 +1288,10 @@ void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
             char *cp = g_build_filename(tdir, clean_fn, NULL);
             g_free(clean_fn);
             if (g_file_test(cp, G_FILE_TEST_EXISTS)) {
-                EmoconGifPaintable *gp = gif_paintable_new_from_file(cp);
+                EmoconGifPaintable *gp = gif_paintable_new_lazy(cp, w > 0 ? w : 160, h > 0 ? h : 100);
                 if (gp) {
                     gtk_picture_set_paintable(GTK_PICTURE(pic), GDK_PAINTABLE(gp));
-                    if (ctx->gif_slots) {
-                        GifSlot *slot = g_new0(GifSlot, 1);
-                        slot->ctx = ctx;
-                        slot->card = btn;
-                        slot->paintable = gp;
-                        g_ptr_array_add(ctx->gif_slots, slot);
-                    } else {
-                        g_object_unref(gp);
-                    }
+                    gif_slot_attach(ctx, btn, gp);
                 }
                 g_free(cp);
             } else {
@@ -1029,8 +1302,11 @@ void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
                     tj->pic = g_object_ref(pic);
                     tj->card = g_object_ref(btn);
                     tj->msg = msg;
+                    tj->cancel = g_object_ref(ctx->gif_search_cancellable);
                     tj->cache_path = cp;
-                    soup_session_send_and_read_async(sess, msg, G_PRIORITY_LOW, ctx->gif_search_cancellable, on_thumb_fetched, tj);
+                    tj->img_w = w > 0 ? w : 160;
+                    tj->img_h = h > 0 ? h : 100;
+                    soup_session_send_async(sess, msg, G_PRIORITY_LOW, tj->cancel, on_thumb_sent, tj);
                 } else {
                     g_free(cp);
                 }
@@ -1040,12 +1316,16 @@ void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
     }
     g_free(tdir);
     g_free(cdir);
+    emocon_rebuild_nav_cells(ctx, 0);
     emocon_gif_sync_playback(ctx);
 }
 
 void emocon_gif_cleanup(AppCtx *ctx) {
     if (!ctx) return;
     clear_saved_clipboard(ctx);
+    ctx->gif_snap_in_flight = false;
+    g_clear_pointer(&ctx->gif_pending_path, g_free);
+    g_clear_pointer(&ctx->last_auto_gif_url, g_free);
     if (ctx->gif_search_cancellable) {
         g_cancellable_cancel(ctx->gif_search_cancellable);
         g_clear_object(&ctx->gif_search_cancellable);

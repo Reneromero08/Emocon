@@ -1045,13 +1045,19 @@ test "gif_vault_parser_protocol_and_online_parsers" {
         let idx = GifIndex {}
         let src1 = std.path.join(tmp, "party_blob.gif")
         let _ = try { std.sys.Fs.write(src1, g1_bytes)? } catch { std.sys.IoError { .. } => () }
-        let gid1 = ingest_gif_file(gif_dir, mut idx, src1, "", "Reactions", ["party"], "", false) ?? ""
+        let gid1 = if ingest_gif_file(gif_dir, mut idx, src1, "", "Reactions", ["party"], "", false) is .Some(r) {
+            assert r.added_new
+            r.id
+        } else { "" }
         assert !gid1.is_empty()
         assert idx.items.len() == 1
         assert idx.items[0].title == "party blob"
         assert idx.items[0].width == 320 && idx.items[0].height == 240
-        // Re-importing same content merges new tags & source_url without duplicating
-        let gid1_dup = ingest_gif_file(gif_dir, mut idx, src1, "", "Reactions", ["hype", "party"], "https://cdn.example.com/party.gif", false) ?? ""
+        // Re-importing same content merges new tags & source_url without duplicating and reports added_new=false
+        let gid1_dup = if ingest_gif_file(gif_dir, mut idx, src1, "", "Reactions", ["hype", "party"], "https://cdn.example.com/party.gif", false) is .Some(r) {
+            assert !r.added_new
+            r.id
+        } else { "" }
         assert gid1_dup == gid1
         assert idx.items.len() == 1
         assert idx.items[0].tags.len() == 2
@@ -1065,7 +1071,7 @@ test "gif_vault_parser_protocol_and_online_parsers" {
         // 4. Second GIF + ranked/fuzzy/pin search
         let src2 = std.path.join(tmp, "ship_it.gif")
         let _ = try { std.sys.Fs.write(src2, make_minimal_gif(200, 260, 2u8))? } catch { std.sys.IoError { .. } => () }
-        let gid2 = ingest_gif_file(gif_dir, mut idx, src2, "Ship It Rocket", "Code", ["deploy", "launch"], "", false) ?? ""
+        let gid2 = if ingest_gif_file(gif_dir, mut idx, src2, "Ship It Rocket", "Code", ["deploy", "launch"], "", false) is .Some(r) { r.id } else { "" }
         assert !gid2.is_empty()
         assert toggle_gif_pin(gif_dir, mut idx, gid2)
         assert is_gif_pinned(idx, gid2)
@@ -1078,7 +1084,7 @@ test "gif_vault_parser_protocol_and_online_parsers" {
         for oi in 0..27 {
             let p = std.path.join(tmp, "ov.gif")
             let _ = try { std.sys.Fs.write(p, make_minimal_gif(64, 64, (oi + 10).to_u8()))? } catch { std.sys.IoError { .. } => () }
-            let oid = ingest_gif_file(gif_dir, mut idx, p, "Ov", "Reactions", [], "", true) ?? ""
+            let oid = if ingest_gif_file(gif_dir, mut idx, p, "Ov", "Reactions", [], "", true) is .Some(r) { r.id } else { "" }
             assert trash_gif_item(gif_dir, mut idx, oid)
         }
         assert idx.trash.len() == 25
@@ -1160,6 +1166,88 @@ test "gif_vault_parser_protocol_and_online_parsers" {
         let (ok_k, ok_p) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, parse_cmd))
         assert ok_k == "GIF_ONLINE_RESULTS" && ok_p.contains("R\tk1\tHappy Cat\t")
         assert !(try { std.sys.Fs.exists(jtmp)? } catch { std.sys.IoError { .. } => true })
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "gif_recovery_duplicate_undo_and_browser_capture" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-gif-edge-"
+        tmp.push(pid)
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let _ = try { std.sys.Fs.make_dir_all(clip_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(gif_dir)? } catch { std.sys.IoError { .. } => () }
+
+        // 1. Corrupt or missing index.json must NEVER delete saved vault .gif files!
+        let idx = GifIndex {}
+        let src = std.path.join(tmp, "keep_me.gif")
+        let _ = try { std.sys.Fs.write(src, make_minimal_gif(180, 120, 77u8))? } catch { std.sys.IoError { .. } => () }
+        let gid = if ingest_gif_file(gif_dir, mut idx, src, "Keep Me", "Reactions", ["safe"], "", false) is .Some(r) { r.id } else { "" }
+        assert !gid.is_empty()
+        let saved_path = gif_file_path(gif_dir, gid)
+        assert (try { std.sys.Fs.exists(saved_path)? } catch { std.sys.IoError { .. } => false })
+        let _ = try { std.sys.write_text(gif_index_path(gif_dir), "{corrupted json!!!")? } catch { std.sys.IoError { .. } => () }
+        let recov = load_gif_index(gif_dir)
+        assert recov.items.is_empty()
+        assert (try { std.sys.Fs.exists(saved_path)? } catch { std.sys.IoError { .. } => false })
+
+        // 2. Duplicate GIF_IMPORT must NOT push an undo "add" op (Ctrl+Z must not trash existing saved GIF!)
+        let cfg = sanitize_config(Config {})
+        let clip_idx = ClipIndex {}
+        let undo_st = UndoState {}
+        let cmd_dup = "GIF_IMPORT\t"; cmd_dup.push(escape_tsv(src)); cmd_dup.push("\t\tClipboard\textra\t\t0")
+        let (dk, dp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, cmd_dup))
+        assert dk == "STATUS" && dp.contains("already in vault")
+        assert idx.items[0].category == "Reactions" // Clipboard auto-capture preserves user's custom category!
+        let (uk, up) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert uk == "STATUS" && up == "Nothing to undo"
+        assert idx.items.len() == 1
+
+        // 3. Direct GIF URL detection & Browser "Copy Image" HTML <img src="...gif"> extraction
+        assert is_direct_gif_url("https://media4.giphy.com/media/v1/giphy.gif?cid=abc&ep=v1")
+        assert is_direct_gif_url("https://media1.tenor.com/m/xyz/OFFICE.GIF")
+        assert is_direct_gif_url("https://i.redd.it/cool_cat.gif#frag")
+        assert !is_direct_gif_url("https://example.com/photo.png")
+        assert !is_direct_gif_url("https://example.com/page?next=foo.gif")
+        assert !is_direct_gif_url("https://example.com/.gif")
+        assert !is_direct_gif_url("file:///tmp/local.gif")
+        assert !is_direct_gif_url("https://example.com/a b.gif")
+
+        let chrome_html = "<meta charset='utf-8'><img src=\"https://media.giphy.com/media/123/giphy.gif?cid=99&amp;ep=v1\" alt=\"Michael Scott No\"/>"
+        let h1 = extract_gif_url_from_html(chrome_html)
+        assert h1 is .Some(_)
+        if h1 is .Some(hit) {
+            assert hit.url == "https://media.giphy.com/media/123/giphy.gif?cid=99&ep=v1"
+            assert hit.alt == "Michael Scott No"
+        }
+        let single_q = "<IMG data-src='https://cdn.klipy.com/ii/party.gif' alt='Party Time'>"
+        assert extract_gif_url_from_html(single_q) is .Some(_)
+        let png_html = "<img src=\"https://example.com/screenshot.png\" alt=\"Static PNG\">"
+        assert extract_gif_url_from_html(png_html) is .None
+
+        // 4. Protocol roundtrip for CLIP_CHECK_HTML_GIF & CLIP_INGEST direct .gif URL auto-capture
+        let hcmd = "CLIP_CHECK_HTML_GIF\t"; hcmd.push(escape_tsv(chrome_html))
+        let (hk, hp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, hcmd))
+        assert hk == "GIF_AUTO_DL" && hp == "https://media.giphy.com/media/123/giphy.gif?cid=99&ep=v1\tMichael Scott No"
+        let pcmd = "CLIP_CHECK_HTML_GIF\t"; pcmd.push(escape_tsv(png_html))
+        let (pk, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, pcmd))
+        assert pk == "CLIP_FALLBACK_IMG"
+
+        let url_tmp = std.path.join(clip_dir, ".copied-gif-url.tmp")
+        let _ = try { std.sys.write_text(url_tmp, "https://media.giphy.com/media/abc/giphy.gif?cid=42")? } catch { std.sys.IoError { .. } => () }
+        let icmd = "CLIP_INGEST\t"; icmd.push(url_tmp)
+        let (ck, cp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, icmd))
+        assert ck == "GIF_AUTO_DL" && cp == "https://media.giphy.com/media/abc/giphy.gif?cid=42\t"
+        assert !clip_idx.items.is_empty() // URL is ALSO kept in text Clipboard history!
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }

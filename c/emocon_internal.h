@@ -45,6 +45,7 @@ typedef struct {
     guint edit_debounce_id;
     guint clip_suppress_id;
     guint gif_restore_clip_id;
+    guint gif_close_after_id;
     guint gif_sync_idle_id;
 
     GtkWidget *tab_btns[5];
@@ -90,6 +91,13 @@ typedef struct {
     GCancellable *gif_search_cancellable;
     char *saved_clip_text;
     GdkTexture *saved_clip_tex;
+    bool gif_clip_active;
+    bool gif_close_after_restore;
+    bool gif_snap_in_flight;
+    char *gif_pending_path;
+    bool gif_pending_invert;
+    char *last_auto_gif_url;
+    gint64 last_auto_gif_us;
     uint64_t gif_dl_seq;
 
     GtkWidget *footer_label;
@@ -204,6 +212,8 @@ void emocon_on_entry_click_focus(GtkGestureClick *g, int n_press, double x, doub
 void emocon_update_tab_indicators(AppCtx *ctx);
 void emocon_update_cat_indicators(AppCtx *ctx);
 void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view);
+void emocon_attach_cell_data(AppCtx *ctx, GtkWidget *w, const char *kind, const char *val_id, const char *chars, const char *hover);
+void emocon_rebuild_nav_cells(AppCtx *ctx, int preferred_idx);
 void emocon_on_tone_clicked(GtkButton *btn, gpointer data);
 void emocon_quit(AppCtx *ctx);
 void emocon_hide_or_quit(AppCtx *ctx);
@@ -245,12 +255,21 @@ void emocon_open_add_snippet_sheet(AppCtx *ctx);
 void emocon_open_add_text_snippet_sheet(AppCtx *ctx);
 void emocon_open_add_gif_sheet(AppCtx *ctx);
 
-/* Animated GIF playback, masonry, URL download & auto-restore paste (emocon_gif.c) */
+/* Animated GIF playback, masonry, bounded streaming & auto-restore paste (emocon_gif.c) */
+typedef void (*EmoconBoundedCopyDone)(bool ok, bool oversize, gsize written, gpointer user_data);
+void emocon_stream_copy_bounded_async(
+    GInputStream *in_stream,
+    const char *dst_path,
+    gsize max_bytes,
+    GCancellable *cancellable,
+    EmoconBoundedCopyDone cb,
+    gpointer user_data);
 void emocon_gif_init(AppCtx *ctx);
-GtkWidget *emocon_gif_create_picture(AppCtx *ctx, GtkWidget *card, const char *gif_path, int target_h);
+GtkWidget *emocon_gif_create_picture(AppCtx *ctx, GtkWidget *card, const char *gif_path, int target_h, int img_w, int img_h);
 void emocon_gif_clear_slots(AppCtx *ctx);
 void emocon_gif_sync_playback(AppCtx *ctx);
-void emocon_gif_pause_all(AppCtx *ctx, bool drop_textures);
+void emocon_gif_pause_all(AppCtx *ctx, bool unload_animations);
+void emocon_gif_cancel_pending_restore(AppCtx *ctx);
 void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
 void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard);

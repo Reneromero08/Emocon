@@ -824,6 +824,12 @@ void emocon_open_add_gif_sheet(AppCtx *ctx) {
     ctx->sheet_gif_url_entry = eu;
     gtk_box_append(GTK_BOX(ctx->sheet_card), eu);
 
+    GtkWidget *tip = gtk_label_new("Tip: Right-click → Copy Image or .gif link in your browser to auto-save");
+    gtk_widget_add_css_class(tip, "emocon-setting-desc");
+    gtk_label_set_xalign(GTK_LABEL(tip), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(tip), TRUE);
+    gtk_box_append(GTK_BOX(ctx->sheet_card), tip);
+
     GtkWidget *row1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     GtkWidget *et = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(et), "Title (optional)");

@@ -9,6 +9,16 @@ pub struct GifDims {
     pub height: u64
 }
 
+pub struct GifIngestResult {
+    pub id: str
+    pub added_new: bool
+}
+
+pub struct HtmlGifHit {
+    pub url: str
+    pub alt: str
+}
+
 @derive(std.Json, Eq)
 pub struct GifItem {
     pub id: str
@@ -151,6 +161,191 @@ pub fn is_valid_http_url(raw: str) -> bool {
     true
 }
 
+pub fn is_direct_gif_url(raw: str) -> bool {
+    let s = raw.trim()
+    if !is_valid_http_url(s) {
+        return false
+    }
+    // Strip query string / fragment and verify path ends with ".gif" (case-insensitive)
+    let end = s.len()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 63 || b == 35 { // '?' or '#'
+            end = i
+            break
+        }
+    }
+    let scheme_end: u64 = if s.starts_with("https://") { 8 } else { 7 }
+    let first_slash = end
+    for i in scheme_end..end {
+        if s.byte(i) == 47 { // '/'
+            first_slash = i
+            break
+        }
+    }
+    if first_slash >= end || end - first_slash < 6 {
+        return false
+    }
+    // Must not end with "/.gif"
+    if s.byte(end - 5) == 47 {
+        return false
+    }
+    let b0 = s.byte(end - 4)
+    let b1 = s.byte(end - 3)
+    let b2 = s.byte(end - 2)
+    let b3 = s.byte(end - 1)
+    let l1 = if b1 >= 65 && b1 <= 90 { b1 + 32 } else { b1 }
+    let l2 = if b2 >= 65 && b2 <= 90 { b2 + 32 } else { b2 }
+    let l3 = if b3 >= 65 && b3 <= 90 { b3 + 32 } else { b3 }
+    b0 == 46 && l1 == 103 && l2 == 105 && l3 == 102 // ".gif"
+}
+
+fn str_byte_slice(s: str, start: u64, end: u64) -> str {
+    let e = if end > s.len() { s.len() } else { end }
+    if start >= e {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(e - start)
+    for i in start..e {
+        out.push_byte(s.byte(i))
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn str_starts_at(s: str, idx: u64, lit: str) -> bool {
+    if idx + lit.len() > s.len() {
+        return false
+    }
+    for k in 0..lit.len() {
+        if s.byte(idx + k) != lit.byte(k) {
+            return false
+        }
+    }
+    true
+}
+
+fn unescape_html_basic(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 38 { // '&'
+            if str_starts_at(s, i, "&amp;") {
+                out.push_byte(38)
+                i += 5
+                continue
+            } else if str_starts_at(s, i, "&quot;") {
+                out.push_byte(34)
+                i += 6
+                continue
+            } else if str_starts_at(s, i, "&#39;") {
+                out.push_byte(39)
+                i += 5
+                continue
+            } else if str_starts_at(s, i, "&apos;") {
+                out.push_byte(39)
+                i += 6
+                continue
+            } else if str_starts_at(s, i, "&lt;") {
+                out.push_byte(60)
+                i += 4
+                continue
+            } else if str_starts_at(s, i, "&gt;") {
+                out.push_byte(62)
+                i += 4
+                continue
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+fn extract_tag_attr(tag: str, attr_lower: str) -> str {
+    let low = ascii_lower(tag)
+    let alen = attr_lower.len()
+    let i: u64 = 0
+    while i + alen + 1 < low.len() {
+        let matched = true
+        for k in 0..alen {
+            if low.byte(i + k) != attr_lower.byte(k) {
+                matched = false
+                break
+            }
+        }
+        let boundary_ok = (i == 0) || {
+            let prev = low.byte(i - 1)
+            prev <= 32 || prev == 60 || prev == 47
+        }
+        if matched && boundary_ok {
+            let p = i + alen
+            while p < tag.len() && tag.byte(p) <= 32 { p += 1 }
+            if p < tag.len() && tag.byte(p) == 61 { // '='
+                p += 1
+                while p < tag.len() && tag.byte(p) <= 32 { p += 1 }
+                if p < tag.len() {
+                    let q = tag.byte(p)
+                    if q == 34 || q == 39 { // '"' or '\''
+                        let start = p + 1
+                        let e = start
+                        while e < tag.len() && tag.byte(e) != q { e += 1 }
+                        return unescape_html_basic(str_byte_slice(tag, start, e)).trim()
+                    } else {
+                        let start = p
+                        let e = start
+                        while e < tag.len() && tag.byte(e) > 32 && tag.byte(e) != 62 { e += 1 }
+                        return unescape_html_basic(str_byte_slice(tag, start, e)).trim()
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+pub fn extract_gif_url_from_html(html: str) -> Option<HtmlGifHit> {
+    if html.is_empty() || html.len() > 65536 {
+        return .None
+    }
+    let low = ascii_lower(html)
+    let i: u64 = 0
+    while i + 5 < low.len() {
+        if low.byte(i) == 60 && low.byte(i + 1) == 105 && low.byte(i + 2) == 109 && low.byte(i + 3) == 103
+            && (low.byte(i + 4) <= 32 || low.byte(i + 4) == 47 || low.byte(i + 4) == 62) {
+            let end = i + 4
+            let in_q: u8 = 0
+            while end < html.len() {
+                let c = html.byte(end)
+                if in_q != 0 {
+                    if c == in_q { in_q = 0 }
+                } else if c == 34 || c == 39 {
+                    in_q = c
+                } else if c == 62 { // '>'
+                    break
+                }
+                end += 1
+            }
+            let tag = str_byte_slice(html, i, end)
+            let src = extract_tag_attr(tag, "src")
+            let cand = if is_direct_gif_url(src) {
+                src
+            } else {
+                let dsrc = extract_tag_attr(tag, "data-src")
+                if is_direct_gif_url(dsrc) { dsrc } else { "" }
+            }
+            if !cand.is_empty() {
+                let alt = extract_tag_attr(tag, "alt")
+                return .Some(HtmlGifHit { url: cand, alt: alt })
+            }
+            i = end + 1
+            continue
+        }
+        i += 1
+    }
+    .None
+}
+
 pub fn title_from_path_or_url(src: str) -> str {
     let s = src.trim()
     // Strip query string and fragment
@@ -230,20 +425,14 @@ pub fn prune_orphan_gif_files(dir: str, idx: GifIndex) -> u64 needs { std.sys.Fs
 
 pub fn load_gif_index(dir: str) -> GifIndex needs { std.sys.Fs } {
     let p = gif_index_path(dir)
+    // Never prune saved GIFs when index.json is missing, unreadable, or malformed so
+    // a damaged index can never cause permanent loss of the user's vault files.
     let raw = try { std.sys.Fs.read_text(p)? } catch {
-        std.sys.IoError { .. } => {
-            let empty = GifIndex {}
-            let _ = prune_orphan_gif_files(dir, empty)
-            return empty
-        },
-        std.Malformed { .. } => {
-            let empty = GifIndex {}
-            let _ = prune_orphan_gif_files(dir, empty)
-            return empty
-        },
+        std.sys.IoError { .. } => return GifIndex {},
+        std.Malformed { .. } => return GifIndex {},
     }
     let idx = try { std.json.decode<GifIndex>(raw)? } catch {
-        std.json.Bad { .. } => GifIndex {},
+        std.json.Bad { .. } => return GifIndex {},
     }
     let _ = prune_orphan_gif_files(dir, idx)
     idx
@@ -265,7 +454,7 @@ pub fn ingest_gif_file(
     tags: Vec<str>,
     source_url: str,
     remove_src: bool,
-) -> Option<str> needs { std.sys.Fs } {
+) -> Option<GifIngestResult> needs { std.sys.Fs } {
     let raw = try { std.sys.Fs.read(src_path)? } catch {
         std.sys.IoError { .. } => {
             if remove_src {
@@ -296,6 +485,7 @@ pub fn ingest_gif_file(
     let req_cat = category.trim()
     let clean_url = if is_valid_http_url(source_url) { source_url.trim() } else { "" }
 
+    let existed = false
     let prev_pinned = false
     let prev_uses: u64 = 0
     let prev_title = ""
@@ -307,6 +497,7 @@ pub fn ingest_gif_file(
     let rest: Vec<GifItem> = []
     for g in idx.items {
         if g.id == id {
+            existed = true
             prev_pinned = g.pinned
             prev_uses = g.use_count
             prev_title = g.title.clone()
@@ -338,7 +529,9 @@ pub fn ingest_gif_file(
     } else {
         title_from_path_or_url(src_path)
     }
-    let final_cat = if !req_cat.is_empty() {
+    let final_cat = if !prev_cat.is_empty() && (req_cat.is_empty() || req_cat == "Clipboard") {
+        prev_cat
+    } else if !req_cat.is_empty() {
         req_cat
     } else if !prev_cat.is_empty() {
         prev_cat
@@ -364,7 +557,7 @@ pub fn ingest_gif_file(
     }
     idx.items = move next
     save_gif_index(dir, idx)
-    .Some(id)
+    .Some(GifIngestResult { id: id, added_new: !existed })
 }
 
 pub fn is_gif_pinned(idx: GifIndex, id: str) -> bool {

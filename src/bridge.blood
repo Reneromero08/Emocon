@@ -865,9 +865,30 @@ pub fn handle_host_cmd(
         }
     } else if op == "CLIP_INGEST" && parts.len() >= 2 {
         if cfg.clipboard_enabled {
-            let _ = ingest_clip_file(clip_dir, mut clip_idx, parts[1], cfg.clipboard_limit)
+            let ok = ingest_clip_file(clip_dir, mut clip_idx, parts[1], cfg.clipboard_limit)
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
+            if ok && !clip_idx.items.is_empty() && !clip_idx.items[0].is_image && clip_idx.items[0].bytes <= 2048 {
+                let prev = clip_idx.items[0].preview
+                if prev.starts_with("http://") || prev.starts_with("https://") {
+                    let full_u = load_clip_text(clip_dir, clip_idx.items[0].id).trim()
+                    if is_direct_gif_url(full_u) {
+                        let resp = escape_tsv(full_u)
+                        resp.push("\t")
+                        return reply_str("GIF_AUTO_DL", resp)
+                    }
+                }
+            }
         }
+    } else if op == "CLIP_CHECK_HTML_GIF" && parts.len() >= 2 {
+        if cfg.clipboard_enabled {
+            if extract_gif_url_from_html(unescape_tsv(parts[1])) is .Some(hit) {
+                let resp = escape_tsv(hit.url)
+                resp.push("\t")
+                resp.push(escape_tsv(hit.alt))
+                return reply_str("GIF_AUTO_DL", resp)
+            }
+        }
+        return reply_str("CLIP_FALLBACK_IMG", "")
     } else if op == "CLIP_INGEST_IMG" && parts.len() >= 4 {
         if cfg.clipboard_enabled {
             let w = try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
@@ -1229,10 +1250,13 @@ pub fn handle_host_cmd(
             if !t.is_empty() { tags.push(move t) }
         }
         let remove_src = (parts[6] == "1")
-        if ingest_gif_file(gif_dir, mut gif_idx, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags, unescape_tsv(parts[5]), remove_src) is .Some(gid) {
-            undo_st.undo.push(UndoOp { action: "add", kind: "gif", id: gid })
-            undo_st.redo = []
-            return reply_str("STATUS", "GIF saved to vault ✓")
+        if ingest_gif_file(gif_dir, mut gif_idx, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags, unescape_tsv(parts[5]), remove_src) is .Some(res) {
+            if res.added_new {
+                undo_st.undo.push(UndoOp { action: "add", kind: "gif", id: res.id })
+                undo_st.redo = []
+                return reply_str("STATUS", "GIF saved to vault ✓")
+            }
+            return reply_str("STATUS", "GIF already in vault (updated) ✓")
         }
         return reply_str("STATUS", "Not a valid GIF file (must be GIF87a/89a <= 25 MB)")
     } else if op == "GIF_PICK" && parts.len() >= 3 {

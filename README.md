@@ -12,7 +12,7 @@ A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker
 - **Search that actually works** — Includes all **3,943 rendered Unicode Emoji 17.0** glyphs enriched with **5,594 CLDR English keywords and everyday slang** (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.), case-insensitive uppercase names (`zzz`, `ok hand`), **fuzzy typo tolerance** (`frie` → 🔥, `shrg` → `¯\_(ツ)_/¯`), **frecency boosting** (pinned & recent items float to #1), **multi-word cross-tab unified search** (Emoji + Snippets + Saved GIFs + Kaomoji + Symbols), and custom user tags.
 - **Full keyboard flow** — Opens with the search bar focused and cell 0 selected: move with **`Ctrl+Arrows`** (or `Up`/`Down`), insert with **`Enter`** (`Shift+Enter` / `Shift+Click` to invert close-on-pick), switch tabs with **`Ctrl+1..5`** / **`Ctrl+Tab`**, switch sub-menus with **`Ctrl+Shift+←/→`**, undo/redo snippet, clipboard, and GIF deletes with **`Ctrl+Z` / `Ctrl+Y`**, and view all shortcuts with **`Ctrl+/`**.
 - **Local-First Animated GIF Vault (Zero API Keys Required)** — Dedicated **`GIFs`** tab with a permanent personal `.gif` database (`~/.local/share/emocon/gifs/`), 2-column Pinterest-style masonry, and 0.0% idle CPU:
-  - Add GIFs via **multi-file picker**, **drag-and-drop onto Emocon**, **direct `.gif` URL download** (`libsoup-3.0`), or automatic **animated `image/gif` clipboard capture** (without flattening to static PNG).
+  - Add GIFs via **multi-file picker**, **drag-and-drop onto Emocon**, **direct `.gif` URL download** (bounded streaming `libsoup-3.0`), or **smart browser clipboard auto-capture** (captures raw `image/gif`, Chrome/Firefox **Copy Image** `<img src="...gif">` HTML, and copied direct `.gif` links without flattening to static PNG).
   - **Click / `Enter`** places true multi-frame animated GIFs (`GFile` + raw `image/gif` union) via native `PasteClipboard()` and **auto-restores your prior clipboard** afterwards; **drag any GIF tile** straight into Discord, Slack, Chrome, or Telegram for 100% zero-clipboard placement; or **Insert URL** for zero-upload embeds.
   - Custom categories, search tags, **Favorites/Pin**, 25-item **Trash** with `Ctrl+Z`/`Ctrl+Y` Undo/Redo, **Visible vs Hover-only** animation toggle, and optional **KLIPY / GIPHY** online search in Settings if you ever enter an API key.
 - **Custom Snippets, AI Prompts & Disk-Backed Clipboard History** — Dedicated **`Snippets`** tab combining reusable text & image snippets (`AI Prompts`, `Code`, `Work`, `General`, `Saved`, `Images`) with a cross-platform **Clipboard** history:
@@ -110,8 +110,8 @@ src/                           100% Blood core, catalog builder, tests, and UI v
   layout.blood                 Density-aware column math, GIF masonry heights, mixed recents spans, multi-monitor clamping
   config.blood                 JSON config, recents, pins, text/image snippets, GIF prefs, Trash, backup export/import
   build_data.blood             Pure Blood catalog builder (`./emocon-blood --build-data`)
-  verify_ui.blood              Pure Blood 26-check Xvfb geometry, animated GIF, centering, Esc & SIGUSR1 verifier (`--verify-ui`)
-  tests.blood                  11 Blood unit, protocol, clipboard, GIF vault, and 3,943-emoji 0-tofu font test suites
+  verify_ui.blood              Pure Blood 27-check Xvfb geometry, live animated GIF, centering, Esc & SIGUSR1 verifier (`--verify-ui`)
+  tests.blood                  12 Blood unit, protocol, clipboard, GIF vault, and 3,943-emoji 0-tofu font test suites
 c/                             Modular C11 GTK4 / libadwaita host & cross-OS backends
   emocon_internal.h            Shared AppCtx & module prototypes
   emocon_host.c                Grid, GIF masonry, snippet/clip cards, clipboard capture, editor watcher, shortcuts, Blood loop
@@ -139,8 +139,8 @@ data/
 ## Development & Verification
 
 ```bash
-make test            # Run `blood check` and all 11 `blood test` suites (incl. GIF vault & 3,943-emoji 0-tofu check)
-make test-ui         # Build and run the 26-check Xvfb UI & geometry governance suite
+make test            # Run `blood check` and all 12 `blood test` suites (incl. GIF vault & 3,943-emoji 0-tofu check)
+make test-ui         # Build and run the 27-check Xvfb UI & geometry governance suite
 make build           # Compile native ./emocon-blood (-O2)
 make build-data      # Rebuild data/emoji.json from emoji-test.txt + system CLDR emoji-en.dict
 make install-bridge  # Install & enable GNOME Shell bridge extension

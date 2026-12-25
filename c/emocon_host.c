@@ -387,6 +387,12 @@ static void cell_data_free(gpointer p, GClosure *c) {
     g_free(p);
 }
 
+void emocon_attach_cell_data(AppCtx *ctx, GtkWidget *w, const char *kind, const char *val_id, const char *chars, const char *hover) {
+    if (!ctx || !w) return;
+    CellData *cd = cell_data_new(ctx, kind ? kind : "", val_id ? val_id : "", chars ? chars : "", hover ? hover : "");
+    g_object_set_data_full(G_OBJECT(w), "cell_data", cd, g_free);
+}
+
 static CellData *find_cell_data_at(GtkWidget *container, double x, double y) {
     GtkWidget *w = gtk_widget_pick(container, x, y, GTK_PICK_DEFAULT);
     while (w && w != container) {
@@ -437,7 +443,11 @@ static void on_clipboard_texture_ready(GObject *src, GAsyncResult *res, gpointer
     AppCtx *ctx = (AppCtx *)data;
     GError *err = NULL;
     GdkTexture *tex = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(src), res, &err);
-    if (err) g_error_free(err);
+    if (err) {
+        g_error_free(err);
+        if (tex) g_object_unref(tex);
+        return;
+    }
     if (!tex || !ctx || !ctx->running || !ctx->clipboard_enabled) {
         if (tex) g_object_unref(tex);
         return;
@@ -466,23 +476,15 @@ static void on_clipboard_texture_ready(GObject *src, GAsyncResult *res, gpointer
 
 typedef struct {
     AppCtx *ctx;
+    GCancellable *cancel;
     char *tmp_path;
-} ClipGifSpliceJob;
+} ClipGifCopyJob;
 
-static void on_clipboard_gif_spliced(GObject *src, GAsyncResult *res, gpointer data) {
-    ClipGifSpliceJob *job = (ClipGifSpliceJob *)data;
-    GError *err = NULL;
-    gssize written = g_output_stream_splice_finish(G_OUTPUT_STREAM(src), res, &err);
-    if (err) {
-        bool cancelled = g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED);
-        g_error_free(err);
-        g_unlink(job->tmp_path);
-        g_free(job->tmp_path);
-        g_free(job);
-        (void)cancelled;
-        return;
-    }
-    if (written > 14 && job->ctx && job->ctx->running && job->ctx->clipboard_enabled) {
+static void on_clipboard_gif_copied(bool ok, bool oversize, gsize written, gpointer data) {
+    ClipGifCopyJob *job = (ClipGifCopyJob *)data;
+    bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
+        && job->ctx && job->ctx->running && job->ctx->clipboard_enabled;
+    if (alive && ok && written > 14) {
         char *ep = emocon_escape_tsv(job->tmp_path);
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t\tClipboard\tclipboard\t\t1", ep);
         g_free(ep);
@@ -493,8 +495,12 @@ static void on_clipboard_gif_spliced(GObject *src, GAsyncResult *res, gpointer d
             }
         }
     } else {
+        if (alive && oversize && job->ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(job->ctx->footer_label), "Copied GIF skipped (>25 MB limit)");
+        }
         g_unlink(job->tmp_path);
     }
+    if (job->cancel) g_object_unref(job->cancel);
     g_free(job->tmp_path);
     g_free(job);
 }
@@ -524,37 +530,99 @@ static void on_clipboard_gif_ready(GObject *src, GAsyncResult *res, gpointer dat
     char *tmp_path = g_build_filename(dir, fname, NULL);
     g_free(dir);
 
-    GFile *gf = g_file_new_for_path(tmp_path);
-    GFileOutputStream *fos = g_file_replace(gf, NULL, FALSE, G_FILE_CREATE_PRIVATE, NULL, NULL);
-    g_object_unref(gf);
-    if (!fos) {
-        g_free(tmp_path);
-        g_object_unref(is);
+    if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
+    ClipGifCopyJob *job = g_new0(ClipGifCopyJob, 1);
+    job->ctx = ctx;
+    job->cancel = g_object_ref(ctx->gif_cancellable);
+    job->tmp_path = tmp_path;
+    emocon_stream_copy_bounded_async(
+        is, tmp_path, 25U * 1024U * 1024U,
+        job->cancel, on_clipboard_gif_copied, job);
+    g_object_unref(is);
+}
+
+typedef struct {
+    AppCtx *ctx;
+    GdkClipboard *cb;
+    GCancellable *cancel;
+} ClipHtmlReadJob;
+
+static void clip_html_job_free(ClipHtmlReadJob *j) {
+    if (!j) return;
+    if (j->cb) g_object_unref(j->cb);
+    if (j->cancel) g_object_unref(j->cancel);
+    g_free(j);
+}
+
+static void on_clipboard_html_bytes_ready(GObject *src, GAsyncResult *res, gpointer data) {
+    ClipHtmlReadJob *job = (ClipHtmlReadJob *)data;
+    GError *err = NULL;
+    GBytes *gb = g_input_stream_read_bytes_finish(G_INPUT_STREAM(src), res, &err);
+    g_input_stream_close(G_INPUT_STREAM(src), NULL, NULL);
+    bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
+        && job->ctx && job->ctx->running && job->ctx->clipboard_enabled;
+    if (err) {
+        g_error_free(err);
+        if (gb) g_bytes_unref(gb);
+        if (alive) {
+            gdk_clipboard_read_texture_async(job->cb, job->cancel, on_clipboard_texture_ready, job->ctx);
+        }
+        clip_html_job_free(job);
         return;
     }
-    if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
-    ClipGifSpliceJob *job = g_new0(ClipGifSpliceJob, 1);
-    job->ctx = ctx;
-    job->tmp_path = tmp_path;
-    g_output_stream_splice_async(
-        G_OUTPUT_STREAM(fos),
-        is,
-        G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE | G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET,
-        G_PRIORITY_DEFAULT,
-        ctx->gif_cancellable,
-        on_clipboard_gif_spliced,
-        job);
-    g_object_unref(fos);
+    bool queued = false;
+    if (alive && gb) {
+        gsize len = 0;
+        const char *ptr = (const char *)g_bytes_get_data(gb, &len);
+        if (ptr && len > 0 && len <= 65536 && g_utf8_validate(ptr, (gssize)len, NULL)) {
+            char *html = g_strndup(ptr, len);
+            char *eh = emocon_escape_tsv(html);
+            emocon_queue_cmdf(job->ctx, "CLIP_CHECK_HTML_GIF\t%s", eh);
+            g_free(eh);
+            g_free(html);
+            queued = true;
+        }
+    }
+    if (gb) g_bytes_unref(gb);
+    if (alive && !queued) {
+        gdk_clipboard_read_texture_async(job->cb, job->cancel, on_clipboard_texture_ready, job->ctx);
+    }
+    clip_html_job_free(job);
+}
+
+static void on_clipboard_html_stream_ready(GObject *src, GAsyncResult *res, gpointer data) {
+    ClipHtmlReadJob *job = (ClipHtmlReadJob *)data;
+    GError *err = NULL;
+    const char *out_mime = NULL;
+    GInputStream *is = gdk_clipboard_read_finish(GDK_CLIPBOARD(src), res, &out_mime, &err);
+    bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
+        && job->ctx && job->ctx->running && job->ctx->clipboard_enabled;
+    if (err || !is || !alive) {
+        if (err) g_error_free(err);
+        if (is) g_object_unref(is);
+        if (alive) {
+            gdk_clipboard_read_texture_async(job->cb, job->cancel, on_clipboard_texture_ready, job->ctx);
+        }
+        clip_html_job_free(job);
+        return;
+    }
+    g_input_stream_read_bytes_async(
+        is, 65536, G_PRIORITY_DEFAULT, job->cancel,
+        on_clipboard_html_bytes_ready, job);
     g_object_unref(is);
 }
 
 static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
-    if (!ctx || !ctx->running || !ctx->clipboard_enabled) return;
+    if (!ctx || !ctx->running) return;
     if (ctx->suppress_next_clip) {
         ctx->suppress_next_clip = false;
         return;
     }
+    /* An external copy replaced the clipboard — cancel any delayed GIF restore so we never overwrite it! */
+    emocon_gif_cancel_pending_restore(ctx);
+    if (!ctx->clipboard_enabled) return;
+
     GdkContentFormats *fmts = gdk_clipboard_get_formats(cb);
     if (fmts) {
         if (gdk_content_formats_contain_mime_type(fmts, "x-kde-passwordManagerHint")
@@ -568,10 +636,23 @@ static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
             gdk_clipboard_read_async(cb, mimes, G_PRIORITY_DEFAULT, ctx->gif_cancellable, on_clipboard_gif_ready, ctx);
             return;
         }
-        if (gdk_content_formats_contain_gtype(fmts, GDK_TYPE_TEXTURE)
+        bool has_img = gdk_content_formats_contain_gtype(fmts, GDK_TYPE_TEXTURE)
             || gdk_content_formats_contain_mime_type(fmts, "image/png")
-            || gdk_content_formats_contain_mime_type(fmts, "image/jpeg")) {
-            gdk_clipboard_read_texture_async(cb, NULL, on_clipboard_texture_ready, ctx);
+            || gdk_content_formats_contain_mime_type(fmts, "image/jpeg");
+        if (has_img) {
+            if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
+            /* Browsers (Chrome/Firefox) put <img src="...gif"> in text/html on "Copy Image" while
+             * flattening image/png to frame 1 — inspect text/html first to grab the real animated GIF! */
+            if (gdk_content_formats_contain_mime_type(fmts, "text/html")) {
+                ClipHtmlReadJob *job = g_new0(ClipHtmlReadJob, 1);
+                job->ctx = ctx;
+                job->cb = g_object_ref(cb);
+                job->cancel = g_object_ref(ctx->gif_cancellable);
+                const char *hmimes[2] = { "text/html", NULL };
+                gdk_clipboard_read_async(cb, hmimes, G_PRIORITY_DEFAULT, job->cancel, on_clipboard_html_stream_ready, job);
+                return;
+            }
+            gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_clipboard_texture_ready, ctx);
             return;
         }
     }
@@ -878,6 +959,10 @@ static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool invert_close) {
         gtk_widget_add_css_class(btn, "emocon-cell-flash");
         g_timeout_add(130, clear_cell_flash_cb, g_object_ref(btn));
     }
+    if (strcmp(d->kind, "gif_online") == 0) {
+        emocon_gif_download_url(d->ctx, d->chars, d->val_id, "Reactions", d->hover);
+        return;
+    }
     if (strcmp(d->kind, "gif") == 0) {
         emocon_queue_cmdf(d->ctx, "GIF_PICK\t%s\t%d\t", d->val_id, invert_close ? 1 : 0);
         return;
@@ -986,6 +1071,8 @@ void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view) {
             format_gif_footer(d->hover, true, msg, sizeof(msg));
         } else if (strcmp(d->kind, "gif") == 0) {
             format_gif_footer(d->hover, false, msg, sizeof(msg));
+        } else if (strcmp(d->kind, "gif_online") == 0) {
+            snprintf(msg, sizeof(msg), "%s · Enter or Click to save to Vault", d->val_id);
         } else if (strncmp(d->kind, "trash_", 6) == 0) {
             snprintf(msg, sizeof(msg), "In Trash (%s) · Use Restore or Delete forever", d->hover);
         } else if (strcmp(d->kind, "snippet_img") == 0) {
@@ -1025,7 +1112,7 @@ static void on_content_right_click(GtkGestureClick *g, int n_press, double x, do
     (void)g; (void)n_press;
     AppCtx *ctx = (AppCtx *)user_data;
     CellData *d = find_cell_data_at(ctx->content_box, x, y);
-    if (d && strncmp(d->kind, "trash_", 6) != 0) {
+    if (d && strncmp(d->kind, "trash_", 6) != 0 && strcmp(d->kind, "gif_online") != 0) {
         emocon_request_item_sheet(ctx, d->kind, d->val_id, d->chars, d->hover);
     }
 }
@@ -1040,6 +1127,8 @@ static void on_content_motion(GtkEventControllerMotion *m, double x, double y, g
             format_gif_footer(d->hover, true, msg, sizeof(msg));
         } else if (strcmp(d->kind, "gif") == 0) {
             format_gif_footer(d->hover, false, msg, sizeof(msg));
+        } else if (strcmp(d->kind, "gif_online") == 0) {
+            snprintf(msg, sizeof(msg), "%s · Click to save to Vault", d->val_id);
         } else if (strncmp(d->kind, "trash_", 6) == 0) {
             snprintf(msg, sizeof(msg), "In Trash (%s) · Click Restore or Delete forever", d->hover);
         } else if (strcmp(d->kind, "snippet_img") == 0) {
@@ -1540,7 +1629,7 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 gtk_widget_add_css_class(body_btn, "emocon-card-body");
                 gtk_widget_set_can_focus(body_btn, FALSE);
                 gtk_widget_set_hexpand(body_btn, TRUE);
-                GtkWidget *pic = emocon_gif_create_picture(ctx, card, chars, th);
+                GtkWidget *pic = emocon_gif_create_picture(ctx, card, chars, th, img_w, img_h);
                 gtk_button_set_child(GTK_BUTTON(body_btn), pic);
 
                 CellData *cd = cell_data_new(ctx, kind, val_id, chars, hover);
@@ -1871,7 +1960,7 @@ static void collect_nav_cells_rec(GtkWidget *w, GPtrArray *out) {
     }
 }
 
-static void rebuild_nav_cells(AppCtx *ctx, int preferred_idx) {
+void emocon_rebuild_nav_cells(AppCtx *ctx, int preferred_idx) {
     if (!ctx || !ctx->nav_cells) return;
     g_ptr_array_set_size(ctx->nav_cells, 0);
     ctx->sel_idx = -1;
@@ -1926,7 +2015,7 @@ static void apply_recents_buf(AppCtx *ctx, char *buf) {
     if (old_h > 0) gtk_widget_set_size_request(ctx->recents_box, -1, old_h);
     emocon_clear_box(ctx->recents_box);
     populate_sections_from_buf(ctx, buf, ctx->recents_box, NULL);
-    rebuild_nav_cells(ctx, prev_sel >= 0 ? prev_sel : 0);
+    emocon_rebuild_nav_cells(ctx, prev_sel >= 0 ? prev_sel : 0);
     RecentsScrollFix *fix = g_new0(RecentsScrollFix, 1);
     fix->ctx = ctx; fix->old_val = old_v; fix->old_recents_h = old_h;
     g_idle_add(fix_recents_scroll_cb, fix);
@@ -1961,7 +2050,7 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
     emocon_clear_box(ctx->main_box);
     if (ctx->section_widgets) g_hash_table_remove_all(ctx->section_widgets);
     populate_sections_from_buf(ctx, buf, ctx->recents_box, ctx->main_box);
-    rebuild_nav_cells(ctx, prev_sel >= 0 ? prev_sel : 0);
+    emocon_rebuild_nav_cells(ctx, prev_sel >= 0 ? prev_sel : 0);
     if (preserve_scroll && adj && saved_v > 0.0) {
         ScrollRestore *sr1 = g_new0(ScrollRestore, 1);
         sr1->ctx = ctx; sr1->adj = g_object_ref(adj); sr1->val = saved_v;
@@ -2824,6 +2913,34 @@ void emocon_host_apply_response(
     }
     else if (strcmp(kind, "GIF_ONLINE_RESULTS") == 0) {
         emocon_gif_apply_online_results(ctx, buf);
+    }
+    else if (strcmp(kind, "GIF_AUTO_DL") == 0) {
+        char *t1 = strchr(buf, '\t');
+        if (t1) *t1 = '\0';
+        char *url = emocon_unescape_tsv(buf);
+        char *alt = t1 ? emocon_unescape_tsv(t1 + 1) : g_strdup("");
+        gint64 now_us = g_get_monotonic_time();
+        bool recent_dup = ctx->last_auto_gif_url && strcmp(ctx->last_auto_gif_url, url) == 0
+            && (now_us - ctx->last_auto_gif_us) < (3 * G_USEC_PER_SEC);
+        if (url && url[0] && !recent_dup) {
+            g_free(ctx->last_auto_gif_url);
+            ctx->last_auto_gif_url = g_strdup(url);
+            ctx->last_auto_gif_us = now_us;
+            char tags_buf[300];
+            if (ctx->query[0]) snprintf(tags_buf, sizeof(tags_buf), "clipboard, %s", ctx->query);
+            else snprintf(tags_buf, sizeof(tags_buf), "clipboard");
+            emocon_gif_download_url(ctx, url, alt, "Clipboard", tags_buf);
+        }
+        g_free(url);
+        g_free(alt);
+    }
+    else if (strcmp(kind, "CLIP_FALLBACK_IMG") == 0) {
+        GdkDisplay *disp = gdk_display_get_default();
+        GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+        if (cb && ctx->clipboard_enabled) {
+            if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
+            gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_clipboard_texture_ready, ctx);
+        }
     }
     else if (strcmp(kind, "OPEN_EDITOR") == 0) {
         char *t1 = strchr(buf, '\t');
