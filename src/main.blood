@@ -81,6 +81,8 @@ pub fn main() -> u8 {
         let cfg = load_config()
         let clip_dir = clip_cache_dir()
         let clip_idx = load_clip_index(clip_dir)
+        let gif_dir = gif_vault_dir()
+        let gif_idx = load_gif_index(gif_dir)
         let undo_st = UndoState {}
         if cfg.clipboard_clear_on_startup {
             clear_clip_history(clip_dir, mut clip_idx)
@@ -129,7 +131,7 @@ pub fn main() -> u8 {
                 while n > 0 {
                     let raw = try { std.text.from_utf8_slice(cmd_buf.view_of()[0..n])? } catch { std.Malformed { .. } => "" }
                     if !raw.is_empty() {
-                        dispatch_host_cmd(handle, cat, mut cfg, mut clip_idx, mut undo_st, raw)
+                        dispatch_host_cmd(handle, cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, raw)
                     }
                     n = EmoconHost.take_cmd(handle, mut cmd_buf.slice_mut(0, 65536))
                 }

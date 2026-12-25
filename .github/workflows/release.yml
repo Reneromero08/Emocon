@@ -28,6 +28,7 @@ jobs:
             libgtk-4-dev \
             libadwaita-1-dev \
             libibus-1.0-dev \
+            libsoup-3.0-dev \
             ibus-data \
             libx11-dev \
             fonts-noto-color-emoji
@@ -67,8 +68,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install GTK4 & libadwaita via Homebrew
-        run: brew install gtk4 libadwaita pkg-config
+      - name: Install GTK4, libadwaita & libsoup via Homebrew
+        run: brew install gtk4 libadwaita libsoup pkg-config
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
@@ -79,8 +80,8 @@ jobs:
           ln -sf "$BLOOD_BIN" "$HOME/.blood/bin/blood"
           rm -f /tmp/blood.tar.gz
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | paste -sd: -)"
-          LIBS="$(pkg-config --libs-only-L gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-L//' | paste -sd: -)"
+          INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 libsoup-3.0 | tr ' ' '\n' | sed 's/^-I//' | paste -sd: -)"
+          LIBS="$(pkg-config --libs-only-L gtk4 libadwaita-1 libsoup-3.0 | tr ' ' '\n' | sed 's/^-L//' | paste -sd: -)"
           echo "C_INCLUDE_PATH=$INCS" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$LIBS" >> "$GITHUB_ENV"
 
@@ -123,6 +124,7 @@ jobs:
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-gtk4
             mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-libsoup3
             unzip
             zip
 
@@ -139,7 +141,7 @@ jobs:
             cp "$f" "/ucrt64/lib/${base#lib}.lib"
           done
           UCRT_LIB="$(cygpath -w /ucrt64/lib)"
-          PKG_INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 | tr ' ' '\n' | sed 's/^-I//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
+          PKG_INCS="$(pkg-config --cflags-only-I gtk4 libadwaita-1 libsoup-3.0 | tr ' ' '\n' | sed 's/^-I//' | xargs -r -n1 cygpath -w | paste -sd';' -)"
           echo "INCLUDE=${INCLUDE};${PKG_INCS}" >> "$GITHUB_ENV"
           echo "LIB=${LIB};${UCRT_LIB}" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=${UCRT_LIB}" >> "$GITHUB_ENV"

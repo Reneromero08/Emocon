@@ -1,6 +1,6 @@
 # <img src="assets/emocon.svg" width="32" align="absmiddle" alt="Emocon" /> Emocon
 
-A fast, lightweight **emoji, kaomoji, symbol, snippet, and clipboard picker** that types directly into whatever app you're using — without stealing focus, blinking, or clobbering your clipboard.
+A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker** that types directly into whatever app you're using — without stealing focus, blinking, or clobbering your clipboard.
 
 <img width="1150" height="400" alt="image" src="https://github.com/user-attachments/assets/94e84065-2bb3-4880-ad4e-5585de6bce6d" />
 
@@ -9,8 +9,12 @@ A fast, lightweight **emoji, kaomoji, symbol, snippet, and clipboard picker** th
 
 - **Types directly into your active app — zero clipboard** — Inserts emojis, kaomojis, symbols, text snippets, and short clipboard items in one instant atomic commit (< 3ms on GNOME Wayland) without touching your clipboard or requiring a logout.
 - **Never steals focus** — Floats above your windows as a persistent panel so you can pick multiple items in a row while keeping your cursor right where you're typing.
-- **Search that actually works** — Includes all **3,943 rendered Unicode Emoji 17.0** glyphs enriched with **5,594 CLDR English keywords and everyday slang** (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.), case-insensitive uppercase names (`zzz`, `ok hand`), **fuzzy typo tolerance** (`frie` → 🔥, `shrg` → `¯\_(ツ)_/¯`), **frecency boosting** (pinned & recent items float to #1), **multi-word cross-tab unified search** (Emoji + Snippets + Kaomoji + Symbols), and custom user tags.
-- **Full keyboard flow** — Opens with the search bar focused and cell 0 selected: move with **`Ctrl+Arrows`** (or `Up`/`Down`), insert with **`Enter`** (`Shift+Enter` / `Shift+Click` to invert close-on-pick), switch tabs with **`Ctrl+1..4`** / **`Ctrl+Tab`**, switch sub-menus with **`Ctrl+Shift+←/→`**, undo/redo snippet & clipboard deletes with **`Ctrl+Z` / `Ctrl+Y`**, and view all shortcuts with **`Ctrl+/`**.
+- **Search that actually works** — Includes all **3,943 rendered Unicode Emoji 17.0** glyphs enriched with **5,594 CLDR English keywords and everyday slang** (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.), case-insensitive uppercase names (`zzz`, `ok hand`), **fuzzy typo tolerance** (`frie` → 🔥, `shrg` → `¯\_(ツ)_/¯`), **frecency boosting** (pinned & recent items float to #1), **multi-word cross-tab unified search** (Emoji + Snippets + Saved GIFs + Kaomoji + Symbols), and custom user tags.
+- **Full keyboard flow** — Opens with the search bar focused and cell 0 selected: move with **`Ctrl+Arrows`** (or `Up`/`Down`), insert with **`Enter`** (`Shift+Enter` / `Shift+Click` to invert close-on-pick), switch tabs with **`Ctrl+1..5`** / **`Ctrl+Tab`**, switch sub-menus with **`Ctrl+Shift+←/→`**, undo/redo snippet, clipboard, and GIF deletes with **`Ctrl+Z` / `Ctrl+Y`**, and view all shortcuts with **`Ctrl+/`**.
+- **Local-First Animated GIF Vault (Zero API Keys Required)** — Dedicated **`GIFs`** tab with a permanent personal `.gif` database (`~/.local/share/emocon/gifs/`), 2-column Pinterest-style masonry, and 0.0% idle CPU:
+  - Add GIFs via **multi-file picker**, **drag-and-drop onto Emocon**, **direct `.gif` URL download** (`libsoup-3.0`), or automatic **animated `image/gif` clipboard capture** (without flattening to static PNG).
+  - **Click / `Enter`** places true multi-frame animated GIFs (`GFile` + raw `image/gif` union) via native `PasteClipboard()` and **auto-restores your prior clipboard** afterwards; **drag any GIF tile** straight into Discord, Slack, Chrome, or Telegram for 100% zero-clipboard placement; or **Insert URL** for zero-upload embeds.
+  - Custom categories, search tags, **Favorites/Pin**, 25-item **Trash** with `Ctrl+Z`/`Ctrl+Y` Undo/Redo, **Visible vs Hover-only** animation toggle, and optional **KLIPY / GIPHY** online search in Settings if you ever enter an API key.
 - **Custom Snippets, AI Prompts & Disk-Backed Clipboard History** — Dedicated **`Snippets`** tab combining reusable text & image snippets (`AI Prompts`, `Code`, `Work`, `General`, `Saved`, `Images`) with a cross-platform **Clipboard** history:
   - Captures copied text (untruncated on disk, bounded to a 50 MB unpinned cache budget with <= 122-byte RAM previews) and copied **images** (PNG thumbnails + dimensions).
   - Password-manager hints (`x-kde-passwordManagerHint`, `application/x-nspasteboard-concealed`) are skipped automatically.
@@ -60,11 +64,12 @@ make install-bridge                       # Install companion GNOME Shell Waylan
 | `Left-click` / `Enter` | Insert selected glyph/snippet atomically (or paste image / >2 KB clip) |
 | `Shift+Click` / `Shift+Enter` | Invert `Close on pick` on the fly (multi-pick in a row) |
 | `Ctrl+Arrows` / `Up` `Down` | Move grid selection immediately on open (while keeping search bar focused) |
-| `Ctrl+1..4` / `Ctrl+Tab` | Switch between **Emoji / Kaomoji / Symbols / Snippets** tabs |
+| `Ctrl+1..5` / `Ctrl+Tab` | Switch between **Emoji / Kaomoji / Symbols / GIFs / Snippets** tabs |
 | `Ctrl+Shift+←` / `→` | Switch emoji category or sub-menu chip |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo snippet and clipboard deletions (and snippet adds) on Snippets tab |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo snippet, clipboard, and GIF deletions (and adds) on Snippets / GIFs tabs |
 | `Ctrl+/` | Toggle integrated **Shortcuts** view |
-| `Right-click` | Open docked Action Sheet (Pin, per-emoji skin tone, tags, edit snippet metadata, save clip as named snippet) |
+| `Right-click` | Open docked Action Sheet (Pin, per-emoji skin tone, tags, GIF/snippet metadata, URL insert, open file) |
+| `Drag GIF tile / drop .gif` | Drag any GIF directly into target apps (zero clipboard); drop `.gif` files onto Emocon to import |
 | `Scroll wheel on chip bar` | Horizontally scroll Kaomoji / Symbols / Snippets category chips |
 | `Drag scrollbar` | Hover right edge to expand scrollbar; click to jump or drag 1:1 |
 | `Drag corner grip` | Resize window with responsive column reflow |
@@ -76,7 +81,7 @@ make install-bridge                       # Install companion GNOME Shell Waylan
 ## Requirements
 
 - **Blood `0.0.21`** toolchain (`~/.blood/bin/blood`) + **Clang / lld** (for building `emocon-blood`)
-- **GTK4** (`libgtk-4-dev`), **libadwaita** (`libadwaita-1-dev`), **IBus** (`libibus-1.0-dev`), **libX11** (`libx11-dev`)
+- **GTK4** (`libgtk-4-dev`), **libadwaita** (`libadwaita-1-dev`), **IBus** (`libibus-1.0-dev`), **libsoup-3.0** (`libsoup-3.0-dev`), **libX11** (`libx11-dev`)
 - **Noto Color Emoji** font (for full Unicode Emoji 17.0 rendering)
 - **Recommended on GNOME Wayland:** companion hot-reloadable extension `gnome-extension/emocon-bridge@emocon` (installed to `~/.local/share/gnome-shell/extensions/emocon-bridge@emocon/` for `< 3ms` `InsertTextV2`, dedicated `PasteClipboard`, `FocusLastWindow`, `GetPointerMonitor`, and cross-monitor `move_frame`).
 
@@ -89,6 +94,7 @@ User settings live in `~/.config/emocon/`, and disk-backed clipboard payloads li
 | `~/.config/emocon/config.json` | `theme`, `density`, `accent`, `placement_mode`, `tone_index`, `recents_expanded`, `recent_limit`, `close_on_pick`, `always_on_top`, `keep_in_background`, `clipboard_enabled`, `clipboard_clear_on_startup`, `clipboard_limit`, `window_x/y/w/h`, `pinned_items`, `custom_tags`, `emoji_tones`, `custom_kaomoji`, `text_snippets`, `snippet_trash`, `recent_items`, per-tab recents |
 | `~/.config/emocon/next_pos.json` | Ephemeral `{x, y}` handoff for authoritative Mutter cross-monitor placement |
 | `~/.cache/emocon/clip/` | `index.json` + content-addressed `.txt`/`.png` clipboard entries (50 MB unpinned cap), saved image snippets (`snippets/`), and ephemeral editor working copies (`edit/`, auto-pruned) |
+| `~/.local/share/emocon/gifs/` | Permanent **Local GIF Vault** (`index.json` + content-addressed `.gif` files, categories, tags, pins, 25-item Trash — never auto-evicted) |
 
 ## Architecture
 
@@ -99,15 +105,17 @@ src/                           100% Blood core, catalog builder, tests, and UI v
   bridge.blood                 Command dispatcher, undo/redo + session edit tracking, payload builders
   catalog.blood                Emoji 17.0 + Kaomoji + Symbols loader & FE0F-aware skin-tone maps
   clipboard.blood              Disk-backed text/image clipboard store, 50 MB budget, Trash, orphan pruning
+  gif.blood                    Local GIF Vault store, GIF87a/89a header parser, search, optional KLIPY/GIPHY parsers
   search.blood                 Ranked search (custom tags -> exact name -> CLDR tags -> multi-word -> fuzzy)
-  layout.blood                 Density-aware column math, mixed recents spans, multi-monitor clamping
-  config.blood                 JSON config, recents, pins, text/image snippets, Trash, backup export/import
+  layout.blood                 Density-aware column math, GIF masonry heights, mixed recents spans, multi-monitor clamping
+  config.blood                 JSON config, recents, pins, text/image snippets, GIF prefs, Trash, backup export/import
   build_data.blood             Pure Blood catalog builder (`./emocon-blood --build-data`)
-  verify_ui.blood              Pure Blood 22-check Xvfb geometry, centering, Esc & SIGUSR1 verifier (`--verify-ui`)
-  tests.blood                  9 Blood unit, protocol, clipboard, and 3,943-emoji 0-tofu font test suites
+  verify_ui.blood              Pure Blood 26-check Xvfb geometry, animated GIF, centering, Esc & SIGUSR1 verifier (`--verify-ui`)
+  tests.blood                  11 Blood unit, protocol, clipboard, GIF vault, and 3,943-emoji 0-tofu font test suites
 c/                             Modular C11 GTK4 / libadwaita host & cross-OS backends
   emocon_internal.h            Shared AppCtx & module prototypes
-  emocon_host.c                Grid, snippet/clip cards, clipboard capture, editor watcher, shortcuts, Blood loop
+  emocon_host.c                Grid, GIF masonry, snippet/clip cards, clipboard capture, editor watcher, shortcuts, Blood loop
+  emocon_gif.c                 EmoconGifPaintable (0% idle CPU), clipboard-preserving GIF paste, drag/drop, async libsoup-3.0
   emocon_placement.c           Multi-monitor GDK/X11/Mutter placement & geometry persistence
   emocon_draw.c                Cairo vector icons, tone swatches, grip, hover-expanding scrollbar, Pango 0-tofu FFI
   emocon_sheet.c               Right-click docked Action Sheet, snippet creator, & metadata editor
@@ -131,8 +139,8 @@ data/
 ## Development & Verification
 
 ```bash
-make test            # Run `blood check` and all 9 `blood test` suites (incl. 3,943-emoji 0-tofu check)
-make test-ui         # Build and run the 22-check Xvfb UI & geometry governance suite
+make test            # Run `blood check` and all 11 `blood test` suites (incl. GIF vault & 3,943-emoji 0-tofu check)
+make test-ui         # Build and run the 26-check Xvfb UI & geometry governance suite
 make build           # Compile native ./emocon-blood (-O2)
 make build-data      # Rebuild data/emoji.json from emoji-test.txt + system CLDR emoji-en.dict
 make install-bridge  # Install & enable GNOME Shell bridge extension

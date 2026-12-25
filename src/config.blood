@@ -40,6 +40,12 @@ pub struct Config {
     pub clipboard_enabled: bool = true
     pub clipboard_clear_on_startup: bool = false
     pub clipboard_limit: u64 = 25
+    pub gif_paste_mode: str = "file"
+    pub gif_animate_mode: str = "visible"
+    pub gif_restore_clipboard: bool = true
+    pub gif_provider: str = "klipy"
+    pub gif_api_key: str = ""
+    pub gif_content_filter: str = "medium"
     pub window_x: Option<i64> = .None
     pub window_y: Option<i64> = .None
     pub window_w: Option<u64> = .None
@@ -78,6 +84,18 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     }
     if cfg.placement_mode != "cursor" && cfg.placement_mode != "remember" && cfg.placement_mode != "center" {
         cfg.placement_mode = "cursor"
+    }
+    if cfg.gif_paste_mode != "file" && cfg.gif_paste_mode != "url" {
+        cfg.gif_paste_mode = "file"
+    }
+    if cfg.gif_animate_mode != "visible" && cfg.gif_animate_mode != "hover" {
+        cfg.gif_animate_mode = "visible"
+    }
+    if cfg.gif_provider != "klipy" && cfg.gif_provider != "giphy" {
+        cfg.gif_provider = "klipy"
+    }
+    if cfg.gif_content_filter != "off" && cfg.gif_content_filter != "low" && cfg.gif_content_filter != "medium" && cfg.gif_content_filter != "high" {
+        cfg.gif_content_filter = "medium"
     }
     if cfg.window_w is .Some(w) {
         cfg.window_w = .Some(std.num.clamp(w, 320, 1200))

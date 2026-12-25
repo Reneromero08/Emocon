@@ -21,6 +21,8 @@
 extern uint64_t emocon_blood_grid_cols(uint64_t panel_w);
 extern uint64_t emocon_blood_grid_cols_density(uint64_t panel_w, uint64_t density_code);
 extern int64_t emocon_blood_clamp_axis(int64_t v, int64_t size, int64_t origin, int64_t span, int64_t margin);
+extern uint64_t emocon_blood_gif_cols(uint64_t panel_w);
+extern uint64_t emocon_blood_gif_tile_h(uint64_t col_w, uint64_t img_w, uint64_t img_h);
 
 extern const char *EMOJI_CATS[6];
 
@@ -42,8 +44,10 @@ typedef struct {
     guint sigusr1_id;
     guint edit_debounce_id;
     guint clip_suppress_id;
+    guint gif_restore_clip_id;
+    guint gif_sync_idle_id;
 
-    GtkWidget *tab_btns[4];
+    GtkWidget *tab_btns[5];
     GtkWidget *cat_bar;
     GtkWidget *cat_btns[6];
     GtkWidget *chip_bar;
@@ -71,10 +75,22 @@ typedef struct {
     GtkWidget *sheet_add_title_entry;
     GtkWidget *sheet_add_cat_entry;
     GtkWidget *sheet_add_body_view;
+    GtkWidget *sheet_gif_url_entry;
     char sheet_kind[32];
     char *sheet_val_id;
     char *sheet_chars;
     char *sheet_hover;
+    char *sheet_gif_url;
+
+    /* GIF runtime & async HTTP state */
+    GtkWidget *gif_online_box;
+    GPtrArray *gif_slots;
+    void *soup_session;
+    GCancellable *gif_cancellable;
+    GCancellable *gif_search_cancellable;
+    char *saved_clip_text;
+    GdkTexture *saved_clip_tex;
+    uint64_t gif_dl_seq;
 
     GtkWidget *footer_label;
     GtkWidget *settings_btn;
@@ -95,6 +111,11 @@ typedef struct {
     GtkWidget *sw_bg;
     GtkWidget *sw_clipboard;
     GtkWidget *sw_clip_clear_startup;
+    GtkWidget *gif_paste_btns[2];
+    GtkWidget *gif_anim_btns[2];
+    GtkWidget *sw_gif_restore_clip;
+    GtkWidget *gif_prov_btns[2];
+    GtkWidget *gif_api_entry;
     bool syncing_settings;
 
     /* Runtime state */
@@ -115,6 +136,12 @@ typedef struct {
     bool keep_in_background;
     bool clipboard_enabled;
     bool clipboard_clear_on_startup;
+    char gif_paste_mode[16];
+    char gif_animate_mode[16];
+    bool gif_restore_clipboard;
+    char gif_provider[16];
+    char *gif_api_key;
+    char gif_content_filter[16];
     bool suppress_next_clip;
     uint64_t clip_seq;
     bool esc_cleared_search;
@@ -135,6 +162,7 @@ typedef struct {
     int emoji_cols;
     int kao_cols;
     int sym_cols;
+    int gif_cols;
     unsigned long xid;
     bool search_active;
     bool restoring_focus;
@@ -167,6 +195,8 @@ void emocon_apply_theme(AppCtx *ctx);
 void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in);
 void emocon_sync_cols_for_width(AppCtx *ctx, int w);
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool invert_close);
+void emocon_arm_clip_suppress(AppCtx *ctx);
+bool emocon_finish_clipboard_paste_delivery(AppCtx *ctx, bool had_focus, bool should_close, const char *pasted_msg, const char *copied_msg);
 void emocon_flush_pending_edit(AppCtx *ctx);
 void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const char *watch_key);
 void emocon_activate_window_for_typing(AppCtx *ctx, guint32 ev_time);
@@ -213,6 +243,22 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf);
 void emocon_on_sheet_pin_result(AppCtx *ctx, bool pinned);
 void emocon_open_add_snippet_sheet(AppCtx *ctx);
 void emocon_open_add_text_snippet_sheet(AppCtx *ctx);
+void emocon_open_add_gif_sheet(AppCtx *ctx);
+
+/* Animated GIF playback, masonry, URL download & auto-restore paste (emocon_gif.c) */
+void emocon_gif_init(AppCtx *ctx);
+GtkWidget *emocon_gif_create_picture(AppCtx *ctx, GtkWidget *card, const char *gif_path, int target_h);
+void emocon_gif_clear_slots(AppCtx *ctx);
+void emocon_gif_sync_playback(AppCtx *ctx);
+void emocon_gif_pause_all(AppCtx *ctx, bool drop_textures);
+void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
+void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
+void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard);
+void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
+void emocon_gif_http_search(AppCtx *ctx, const char *provider, const char *url);
+void emocon_gif_apply_online_results(AppCtx *ctx, char *buf);
+void emocon_gif_open_file_chooser(AppCtx *ctx);
+void emocon_gif_cleanup(AppCtx *ctx);
 
 /* Settings & Shortcuts views (emocon_settings.c) */
 GtkWidget *emocon_build_settings_view(AppCtx *ctx);

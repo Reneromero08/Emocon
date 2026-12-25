@@ -42,8 +42,8 @@ done
 
 echo "[pre-commit] 4/7 Running strict clang syntax & warning check on c/..."
 clang -fsyntax-only -Wall -Wextra -Wshadow -Wformat=2 -Werror=unused-function \
-    $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0) -Ic \
-    c/emocon_x11.c c/emocon_ibus.c c/emocon_draw.c c/emocon_sheet.c \
+    $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0 libsoup-3.0) -Ic \
+    c/emocon_x11.c c/emocon_ibus.c c/emocon_draw.c c/emocon_gif.c c/emocon_sheet.c \
     c/emocon_settings.c c/emocon_placement.c c/emocon_host.c
 
 echo "[pre-commit] 5/7 Running Blood unit, protocol, and 3,943-emoji font tests (make test)..."
