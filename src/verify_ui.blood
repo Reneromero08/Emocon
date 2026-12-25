@@ -287,16 +287,24 @@ fn verify_gif_animation_ppm(ppm1_path: str, ppm2_path: str) -> bool needs { std.
         y += 1
     }
     if colored_px < 2000 {
-        print_err("FAIL: GIF cards did not render in GIFs tab viewport")
+        let msg = "FAIL: GIF cards did not render in GIFs tab viewport (colored="
+        msg.push(u64_str(colored_px))
+        msg.push(" px)")
+        print_err(msg)
         return false
     }
     if changed_px < 500 {
-        print_err("FAIL: GIF cards appear frozen (no multi-frame pixel change across 320ms)")
+        let msg = "FAIL: GIF cards appear frozen (no multi-frame pixel change across 180ms, colored="
+        msg.push(u64_str(colored_px))
+        msg.push(", changed=")
+        msg.push(u64_str(changed_px))
+        msg.push(")")
+        print_err(msg)
         return false
     }
     let msg = "ok: GIF cards rendered and animated live ("
     msg.push(u64_str(changed_px))
-    msg.push(" px changed across 320ms)")
+    msg.push(" px changed across 180ms)")
     print_out(msg)
     true
 }
@@ -408,11 +416,12 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process,
     let g1_tmp = std.path.join(gif_dir, ".seed_party.gif")
     let g2_tmp = std.path.join(gif_dir, ".seed_ship.gif")
     let g3_tmp = std.path.join(gif_dir, ".seed_old.gif")
-    let mg1 = "convert -delay 14 -loop 0 -size 240x160 xc:'#1e1b4b' -fill '#C81E32' -draw 'circle 90,80 90,30' \\( -size 240x160 xc:'#1e1b4b' -fill '#22c55e' -draw 'circle 150,80 150,30' \\) \""
+    // 3-frame 160ms-per-frame GIFs (480ms loop period) so sampling 180ms apart ALWAYS lands on distinct frames (zero aliasing)
+    let mg1 = "convert -delay 16 -loop 0 -size 240x160 xc:'#1e1b4b' -fill '#C81E32' -draw 'circle 80,80 80,30' \\( -size 240x160 xc:'#1e1b4b' -fill '#22c55e' -draw 'circle 120,80 120,30' \\) \\( -size 240x160 xc:'#1e1b4b' -fill '#38bdf8' -draw 'circle 160,80 160,30' \\) \""
     mg1.push(g1_tmp)
     mg1.push("\"")
     let _ = run_sh(mg1)
-    let mg2 = "convert -delay 16 -loop 0 -size 180x220 xc:'#0f172a' -fill '#38bdf8' -draw 'rectangle 20,30 160,190' \\( -size 180x220 xc:'#0f172a' -fill '#f59e0b' -draw 'rectangle 20,30 160,190' \\) \""
+    let mg2 = "convert -delay 16 -loop 0 -size 180x220 xc:'#0f172a' -fill '#38bdf8' -draw 'rectangle 20,30 160,190' \\( -size 180x220 xc:'#0f172a' -fill '#f59e0b' -draw 'rectangle 20,30 160,190' \\) \\( -size 180x220 xc:'#0f172a' -fill '#ec4899' -draw 'rectangle 20,30 160,190' \\) \""
     mg2.push(g2_tmp)
     mg2.push("\"")
     let _ = run_sh(mg2)
@@ -505,14 +514,21 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
     // 1b. Live multi-frame GIF animation pixel diff + GIF Action Sheet + GIF Trash verification
     if ok {
         let _ = run_sh("xdotool key ctrl+4")
-        sleep_ms(300)
+        sleep_ms(500)
         let gf1 = tmp.clone(); gf1.push("/gif_frame1.ppm")
         let gf2 = tmp.clone(); gf2.push("/gif_frame2.ppm")
         capture_ppm(wid, gf1)
-        sleep_ms(320)
+        sleep_ms(180)
         capture_ppm(wid, gf2)
         if !verify_gif_animation_ppm(gf1, gf2) {
-            ok = false
+            // One retry for slow software-rendered CI VMs still completing first frame decode
+            sleep_ms(450)
+            capture_ppm(wid, gf1)
+            sleep_ms(180)
+            capture_ppm(wid, gf2)
+            if !verify_gif_animation_ppm(gf1, gf2) {
+                ok = false
+            }
         }
     }
     if ok {

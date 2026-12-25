@@ -454,7 +454,7 @@ void emocon_gif_sync_playback(AppCtx *ctx) {
         }
         gif_paintable_set_state(s->paintable, in_view, should_play);
     }
-    if (any_unallocated && ctx->gif_sync_retry_count < 10) {
+    if (any_unallocated && ctx->gif_sync_retry_count < 30) {
         ctx->gif_sync_retry_count++;
         if (!ctx->gif_sync_retry_id) {
             ctx->gif_sync_retry_id = g_timeout_add(30, gif_sync_retry_cb, ctx);
