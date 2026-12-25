@@ -1320,21 +1320,28 @@ test "backup_secret_stripping_and_category_guards" {
         assert !exp_raw.contains("SUPER_SECRET_TEST_KEY_999")
         assert load_config_from(exp_path).gif_api_key.is_empty()
 
-        let imported = try { import_backup_to(exp_path, cfg_path)? } catch {
+        // Importing a backup from a DIFFERENT provider (klipy) onto a GIPHY machine keeps BOTH local key & provider!
+        let klipy_backup_path = std.path.join(tmp, "klipy_backup.json")
+        let klipy_src = sanitize_config(Config { theme: "dark", gif_provider: "klipy", gif_api_key: "OTHER_KEY" })
+        let _ = try { export_backup(klipy_src, klipy_backup_path)? } catch { std.sys.IoError { .. } => { assert false; return } }
+        let imported = try { import_backup_to(klipy_backup_path, cfg_path)? } catch {
             std.sys.IoError { .. } => { assert false; return },
             std.Malformed { .. } => { assert false; return },
             std.json.Bad { .. } => { assert false; return },
         }
         assert imported.gif_api_key == "SUPER_SECRET_TEST_KEY_999"
-        assert imported.theme == "light"
+        assert imported.gif_provider == "giphy"
+        assert imported.theme == "dark"
         assert load_config_from(cfg_path).gif_api_key == "SUPER_SECRET_TEST_KEY_999"
+        assert load_config_from(cfg_path).gif_provider == "giphy"
 
-        let fresh_imp = try { import_backup_to(exp_path, fresh_cfg)? } catch {
+        let fresh_imp = try { import_backup_to(klipy_backup_path, fresh_cfg)? } catch {
             std.sys.IoError { .. } => { assert false; return },
             std.Malformed { .. } => { assert false; return },
             std.json.Bad { .. } => { assert false; return },
         }
         assert fresh_imp.gif_api_key.is_empty()
+        assert fresh_imp.gif_provider == "klipy"
 
         // 2. Reserved category names can never trap Snips or GIFs
         assert sanitize_snippet_category("All", "AI Prompts") == "AI Prompts"
@@ -1436,7 +1443,14 @@ test "gif_cache_pruning_trash_ghosts_and_html_edge_cases" {
             tpaths.push(tp)
             std.sys.Clock.sleep(std.time.millis(25))
         }
-        let r1 = prune_gif_cache(cache_dir, 3, 10000)
+        // Freshly created in-flight .search-*.json and partial thumb (<60s old) MUST NOT be deleted!
+        let r0 = prune_gif_cache(cache_dir, 100, 10000, 60)
+        assert r0 == 0
+        assert (try { std.sys.Fs.exists(stale_json)? } catch { std.sys.IoError { .. } => false })
+        assert (try { std.sys.Fs.exists(bad_thumb)? } catch { std.sys.IoError { .. } => false })
+
+        // Once stale (min_stale_secs = 0), stale json, corrupt thumb, and oldest excess thumbs are evicted
+        let r1 = prune_gif_cache(cache_dir, 3, 10000, 0)
         assert r1 == 4 // 1 stale json + 1 corrupt thumb + 2 oldest thumbs
         assert !(try { std.sys.Fs.exists(stale_json)? } catch { std.sys.IoError { .. } => true })
         assert !(try { std.sys.Fs.exists(bad_thumb)? } catch { std.sys.IoError { .. } => true })
@@ -1445,7 +1459,7 @@ test "gif_cache_pruning_trash_ghosts_and_html_edge_cases" {
         assert (try { std.sys.Fs.exists(tpaths[2])? } catch { std.sys.IoError { .. } => false })
         assert (try { std.sys.Fs.exists(tpaths[4])? } catch { std.sys.IoError { .. } => false })
         // Byte cap (350 bytes with 200-byte thumbs -> keeps only newest 1 file)
-        let r2 = prune_gif_cache(cache_dir, 100, 350)
+        let r2 = prune_gif_cache(cache_dir, 100, 350, 0)
         assert r2 == 2
         assert !(try { std.sys.Fs.exists(tpaths[2])? } catch { std.sys.IoError { .. } => true })
         assert !(try { std.sys.Fs.exists(tpaths[3])? } catch { std.sys.IoError { .. } => true })

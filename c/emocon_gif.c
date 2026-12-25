@@ -14,6 +14,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <process.h>
+static unsigned long emocon_current_pid(void) { return (unsigned long)_getpid(); }
+#else
+#include <unistd.h>
+static unsigned long emocon_current_pid(void) { return (unsigned long)getpid(); }
+#endif
 
 #define EMOCON_MAX_GIF_DL_BYTES (25U * 1024U * 1024U)
 #define EMOCON_MAX_META_DL_BYTES (4U * 1024U * 1024U)
@@ -1097,7 +1104,7 @@ static void on_gif_url_sent(GObject *src, GAsyncResult *res, gpointer data) {
     g_mkdir_with_parents(dir, 0700);
     job->ctx->gif_dl_seq++;
     char fname[64];
-    snprintf(fname, sizeof(fname), ".dl-%lu.tmp", (unsigned long)job->ctx->gif_dl_seq);
+    snprintf(fname, sizeof(fname), ".dl-%lu-%lu.tmp", emocon_current_pid(), (unsigned long)job->ctx->gif_dl_seq);
     job->tmp_path = g_build_filename(dir, fname, NULL);
     g_free(dir);
 
@@ -1260,7 +1267,7 @@ static void on_gif_search_sent(GObject *src, GAsyncResult *res, gpointer data) {
     g_mkdir_with_parents(cdir, 0700);
     job->ctx->gif_dl_seq++;
     char fn[64];
-    snprintf(fn, sizeof(fn), ".search-%lu.json", (unsigned long)job->ctx->gif_dl_seq);
+    snprintf(fn, sizeof(fn), ".search-%lu-%lu.json", emocon_current_pid(), (unsigned long)job->ctx->gif_dl_seq);
     job->json_path = g_build_filename(cdir, fn, NULL);
     g_free(cdir);
 

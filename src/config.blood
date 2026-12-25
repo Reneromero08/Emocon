@@ -250,10 +250,12 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
     let raw = std.sys.Fs.read_text(src_path)?
     let decoded = std.json.decode<Config>(raw)?
     let clean = sanitize_config(move decoded)
-    if clean.gif_api_key.trim().is_empty() {
+    if clean.gif_api_key.is_empty() {
         let existing = load_config_from(dst_cfg_path)
-        if !existing.gif_api_key.trim().is_empty() {
+        if !existing.gif_api_key.is_empty() {
+            // Keep the local API key paired with its matching provider so a GIPHY key is never sent to KLIPY (or vice versa)
             clean.gif_api_key = existing.gif_api_key
+            clean.gif_provider = existing.gif_provider
         }
     }
     save_config_to(clean, dst_cfg_path)?

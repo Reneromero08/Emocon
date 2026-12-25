@@ -499,14 +499,22 @@ struct ThumbCacheEntry {
     path: str
 }
 
-pub fn prune_gif_cache(cache_dir: str, max_thumbs: u64, max_bytes: u64) -> u64 needs { std.sys.Fs } {
+pub fn prune_gif_cache(cache_dir: str, max_thumbs: u64, max_bytes: u64, min_stale_secs: u64) -> u64 needs { std.sys.Fs, std.sys.Clock } {
     let removed: u64 = 0
+    let now_ns = std.sys.Clock.wall().ns
+    let stale_ns = min_stale_secs.to_i64() * 1000000000i64
     let root_entries = try { std.sys.Fs.list(cache_dir)? } catch { std.sys.IoError { .. } => [] }
     for ent in root_entries {
         if ent.kind == std.sys.FileKind.File && ent.name.starts_with(".search-") && ent.name.ends_with(".json") {
             let full = std.path.join(cache_dir, ent.name)
-            let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
-            if ok { removed += 1 }
+            let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
+            if st_opt is .Some(st) {
+                let is_stale = (min_stale_secs == 0) || (now_ns - st.modified.ns >= stale_ns)
+                if is_stale {
+                    let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
+                    if ok { removed += 1 }
+                }
+            }
         }
     }
     let tdir = std.path.join(cache_dir, "thumbs")
@@ -521,8 +529,11 @@ pub fn prune_gif_cache(cache_dir: str, max_thumbs: u64, max_bytes: u64) -> u64 n
         let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
         if st_opt is .Some(st) {
             if st.len < 14 {
-                let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
-                if ok { removed += 1 }
+                let is_stale = (min_stale_secs == 0) || (now_ns - st.modified.ns >= stale_ns)
+                if is_stale {
+                    let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
+                    if ok { removed += 1 }
+                }
             } else {
                 total_bytes += st.len
                 meta.push(ThumbCacheEntry { modified: st.modified, bytes: st.len, path: full })
