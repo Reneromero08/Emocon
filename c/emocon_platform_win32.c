@@ -190,6 +190,18 @@ bool emocon_bridge_focus_last(void) {
     return false;
 }
 
+bool emocon_bridge_paste_clipboard(void) {
+    if (!emocon_bridge_focus_last()) return false;
+    INPUT in[4];
+    memset(in, 0, sizeof(in));
+    in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = VK_CONTROL;
+    in[1].type = INPUT_KEYBOARD; in[1].ki.wVk = 'V';
+    in[2].type = INPUT_KEYBOARD; in[2].ki.wVk = 'V'; in[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    in[3].type = INPUT_KEYBOARD; in[3].ki.wVk = VK_CONTROL; in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(4, in, sizeof(INPUT));
+    return true;
+}
+
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {
     POINT pt;
     if (!GetCursorPos(&pt)) return false;

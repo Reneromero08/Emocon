@@ -20,6 +20,9 @@ pub struct TextSnippet {
     pub text: str
     pub category: str = "AI Prompts"
     pub tags: Vec<str> = []
+    pub is_image: bool = false
+    pub width: u64 = 0
+    pub height: u64 = 0
 }
 
 @derive(std.Json)
@@ -34,6 +37,9 @@ pub struct Config {
     pub close_on_pick: bool = false
     pub always_on_top: bool = true
     pub keep_in_background: bool = true
+    pub clipboard_enabled: bool = true
+    pub clipboard_clear_on_startup: bool = false
+    pub clipboard_limit: u64 = 25
     pub window_x: Option<i64> = .None
     pub window_y: Option<i64> = .None
     pub window_w: Option<u64> = .None
@@ -43,6 +49,7 @@ pub struct Config {
     pub emoji_tones: Map<str, u64> = Map.new()
     pub custom_kaomoji: Vec<CustomSnippet> = []
     pub text_snippets: Vec<TextSnippet> = []
+    pub snippet_trash: Vec<TextSnippet> = []
     pub seeded_default_snippets: bool = false
     pub recent_items: Vec<RecentItem> = []
     pub emoji_recent: Vec<str> = []
@@ -56,6 +63,9 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     }
     if cfg.recent_limit != 12 && cfg.recent_limit != 24 && cfg.recent_limit != 36 && cfg.recent_limit != 48 {
         cfg.recent_limit = 24
+    }
+    if cfg.clipboard_limit < 5 || cfg.clipboard_limit > 100 {
+        cfg.clipboard_limit = 25
     }
     if cfg.theme != "dark" && cfg.theme != "light" && cfg.theme != "system" {
         cfg.theme = "dark"
@@ -258,6 +268,149 @@ pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, t
         }
     }
     cfg.text_snippets = move next
+}
+
+pub fn trash_text_snippet(mut cfg: Config, title: str) -> Option<TextSnippet> {
+    let removed: Option<TextSnippet> = .None
+    let kept: Vec<TextSnippet> = []
+    for it in cfg.text_snippets {
+        if it.title == title && removed is .None {
+            removed = .Some(it.clone())
+        } else {
+            kept.push(it.clone())
+        }
+    }
+    if removed is .Some(sn) {
+        cfg.text_snippets = move kept
+        let next_trash: Vec<TextSnippet> = [sn.clone()]
+        for t in cfg.snippet_trash {
+            if t.title != sn.title && next_trash.len() < 25 {
+                next_trash.push(t.clone())
+            }
+        }
+        cfg.snippet_trash = move next_trash
+        return .Some(sn)
+    }
+    .None
+}
+
+pub fn restore_text_snippet(mut cfg: Config, title: str) -> bool {
+    let found: Option<TextSnippet> = .None
+    let kept_trash: Vec<TextSnippet> = []
+    for t in cfg.snippet_trash {
+        if t.title == title && found is .None {
+            found = .Some(t.clone())
+        } else {
+            kept_trash.push(t.clone())
+        }
+    }
+    if found is .Some(sn) {
+        cfg.snippet_trash = move kept_trash
+        let next: Vec<TextSnippet> = [sn.clone()]
+        for it in cfg.text_snippets {
+            if it.title != sn.title {
+                next.push(it.clone())
+            }
+        }
+        cfg.text_snippets = move next
+        return true
+    }
+    false
+}
+
+pub fn purge_trashed_snippet(mut cfg: Config, title: str) {
+    let kept: Vec<TextSnippet> = []
+    for t in cfg.snippet_trash {
+        if t.title != title {
+            kept.push(t.clone())
+        }
+    }
+    cfg.snippet_trash = move kept
+}
+
+pub fn empty_snippet_trash(mut cfg: Config) {
+    cfg.snippet_trash = []
+}
+
+pub fn update_text_snippet_body(mut cfg: Config, title: str, new_text: str) -> bool {
+    let body = new_text.trim()
+    if body.is_empty() {
+        return false
+    }
+    let updated = false
+    let next: Vec<TextSnippet> = []
+    for it in cfg.text_snippets {
+        if it.title == title {
+            next.push(TextSnippet {
+                title: it.title.clone(),
+                text: body.clone(),
+                category: it.category.clone(),
+                tags: it.tags.clone(),
+            })
+            updated = true
+        } else {
+            next.push(it.clone())
+        }
+    }
+    if updated {
+        cfg.text_snippets = move next
+    }
+    updated
+}
+
+pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64, height: u64, category: str, tags: Vec<str>) {
+    let t = title.trim()
+    if t.is_empty() || img_path.is_empty() {
+        return
+    }
+    let cat = category.trim()
+    let clean_cat = if cat.is_empty() { "Images" } else { cat }
+    let next: Vec<TextSnippet> = [TextSnippet {
+        title: t.clone(),
+        text: img_path.clone(),
+        category: clean_cat.clone(),
+        tags: tags.clone(),
+        is_image: true,
+        width: width,
+        height: height,
+    }]
+    for it in cfg.text_snippets {
+        if it.title != t {
+            next.push(it.clone())
+        }
+    }
+    cfg.text_snippets = move next
+}
+
+pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str, category: str, tags: Vec<str>) -> bool {
+    let nt = new_title.trim()
+    if nt.is_empty() {
+        return false
+    }
+    let cat = category.trim()
+    let clean_cat = if cat.is_empty() { "AI Prompts" } else { cat }
+    let updated = false
+    let next: Vec<TextSnippet> = []
+    for it in cfg.text_snippets {
+        if it.title == old_title {
+            next.push(TextSnippet {
+                title: nt.clone(),
+                text: it.text.clone(),
+                category: clean_cat.clone(),
+                tags: tags.clone(),
+                is_image: it.is_image,
+                width: it.width,
+                height: it.height,
+            })
+            updated = true
+        } else if it.title != nt {
+            next.push(it.clone())
+        }
+    }
+    if updated {
+        cfg.text_snippets = move next
+    }
+    updated
 }
 
 pub fn remove_text_snippet(mut cfg: Config, title: str) {

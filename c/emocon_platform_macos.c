@@ -89,6 +89,10 @@ bool emocon_bridge_focus_last(void) {
     return false;
 }
 
+bool emocon_bridge_paste_clipboard(void) {
+    return false;
+}
+
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {
     (void)px; (void)py; (void)mx; (void)my; (void)mw; (void)mh;
     return false;

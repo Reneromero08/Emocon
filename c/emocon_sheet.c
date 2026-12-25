@@ -51,6 +51,13 @@ void emocon_on_sheet_pin_result(AppCtx *ctx, bool pinned) {
 static void on_sheet_delete_snippet(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
+    if (strcmp(ctx->sheet_kind, "clip") == 0) {
+        emocon_queue_cmdf(ctx, "CLIP_DEL\t%s", ctx->sheet_val_id);
+        emocon_dismiss_action_sheet(ctx);
+        emocon_request_view(ctx, true);
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard item deleted");
+        return;
+    }
     if (strcmp(ctx->sheet_kind, "snippet") == 0) {
         emocon_queue_cmdf(ctx, "DELSNIP\t%s", ctx->sheet_val_id);
     } else {
@@ -60,6 +67,39 @@ static void on_sheet_delete_snippet(GtkButton *btn, gpointer data) {
     emocon_request_chips(ctx, ctx->page);
     emocon_request_view(ctx, true);
     gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Custom snippet deleted");
+}
+
+static void on_sheet_save_clip_as_snippet(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    emocon_queue_cmdf(ctx, "CLIP_SAVE_SNIP\t%s", ctx->sheet_val_id);
+    emocon_dismiss_action_sheet(ctx);
+    emocon_request_chips(ctx, ctx->page);
+    emocon_request_view(ctx, true);
+    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Saved to Snippets ✓");
+}
+
+static void on_sheet_copy_clip_img(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    emocon_queue_cmdf(ctx, "CLIP_PICK_IMG\t%s", ctx->sheet_val_id);
+    emocon_dismiss_action_sheet(ctx);
+}
+
+static void on_sheet_open_editor(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    if (strcmp(ctx->sheet_kind, "snippet") == 0) {
+        emocon_queue_cmdf(ctx, "EDIT_SNIP\t%s", ctx->sheet_val_id);
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Opened in editor — save to update");
+    } else if (strcmp(ctx->sheet_kind, "clip_img") == 0) {
+        emocon_queue_cmdf(ctx, "VIEW_CLIP_IMG\t%s", ctx->sheet_val_id);
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Opened image in viewer");
+    } else if (strcmp(ctx->sheet_kind, "clip") == 0) {
+        emocon_queue_cmdf(ctx, "VIEW_CLIP\t%s", ctx->sheet_val_id);
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Opened full text in editor");
+    }
+    emocon_dismiss_action_sheet(ctx);
 }
 
 typedef struct {
@@ -122,9 +162,32 @@ void emocon_request_item_sheet(AppCtx *ctx, const char *kind, const char *val_id
     emocon_queue_cmdf(ctx, "INFO\t%s\t%s\t%s\t%s", kind, val_id, chars, hover);
 }
 
+static void on_sheet_save_meta(GtkWidget *w, gpointer data) {
+    (void)w;
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx->sheet_add_title_entry) return;
+    const char *nt = gtk_editable_get_text(GTK_EDITABLE(ctx->sheet_add_title_entry));
+    const char *cat = ctx->sheet_add_cat_entry ? gtk_editable_get_text(GTK_EDITABLE(ctx->sheet_add_cat_entry)) : "";
+    const char *tags = ctx->sheet_tags_entry ? gtk_editable_get_text(GTK_EDITABLE(ctx->sheet_tags_entry)) : "";
+    if (!nt || !*nt) return;
+    if (strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0) {
+        emocon_queue_cmdf(ctx, "CLIP_SAVE_SNIP\t%s\t%s\t%s\t%s",
+            ctx->sheet_val_id, nt, (cat && *cat) ? cat : (strcmp(ctx->sheet_kind, "clip_img") == 0 ? "Images" : "Clipboard"), tags ? tags : "");
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Saved as named snippet ✓");
+    } else {
+        emocon_queue_cmdf(ctx, "RENAMESNIP\t%s\t%s\t%s\t%s",
+            ctx->sheet_val_id, nt, (cat && *cat) ? cat : "AI Prompts", tags ? tags : "");
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet details updated ✓");
+    }
+    emocon_dismiss_action_sheet(ctx);
+    emocon_request_chips(ctx, "snippets");
+    emocon_request_view(ctx, true);
+}
+
 void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
     bool pinned = false, is_custom = false;
     char tags_csv[512] = "";
+    char cat_val[128] = "";
     char var_hex[8][64];
     char var_chars[8][64];
     int n_vars = 0;
@@ -133,6 +196,7 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
     for (char *line = strtok_r(info_buf, "\n", &sp); line; line = strtok_r(NULL, "\n", &sp)) {
         if (strncmp(line, "PIN\t", 4) == 0) pinned = (line[4] == '1');
         else if (strncmp(line, "CUSTOM\t", 7) == 0) is_custom = (line[7] == '1');
+        else if (strncmp(line, "CAT\t", 4) == 0) snprintf(cat_val, sizeof(cat_val), "%s", line + 4);
         else if (strncmp(line, "TAGS\t", 5) == 0) snprintf(tags_csv, sizeof(tags_csv), "%s", line + 5);
         else if (strncmp(line, "V\t", 2) == 0 && n_vars < 8) {
             char *p1 = line + 2;
@@ -154,6 +218,81 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
     ctx->sheet_add_title_entry = NULL;
     ctx->sheet_add_cat_entry = NULL;
     ctx->sheet_add_body_view = NULL;
+
+    if (strcmp(ctx->sheet_kind, "snippet") == 0 || strcmp(ctx->sheet_kind, "snippet_img") == 0
+        || strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0) {
+        bool is_clip = (strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0);
+        bool is_clip_img = (strcmp(ctx->sheet_kind, "clip_img") == 0);
+        GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        GtkWidget *tlbl = gtk_label_new(is_clip_img ? "Save image as snippet" : (is_clip ? "Save as named snippet" : "Edit snippet details"));
+        gtk_widget_add_css_class(tlbl, "emocon-sheet-title");
+        gtk_label_set_xalign(GTK_LABEL(tlbl), 0.0f);
+        gtk_widget_set_hexpand(tlbl, TRUE);
+        gtk_box_append(GTK_BOX(hdr), tlbl);
+        GtkWidget *xbtn = emocon_make_vector_btn("emocon-sheet-close", 24, 14, emocon_draw_title_close, NULL);
+        g_signal_connect(xbtn, "clicked", G_CALLBACK(on_sheet_close_clicked), ctx);
+        gtk_box_append(GTK_BOX(hdr), xbtn);
+        gtk_box_append(GTK_BOX(ctx->sheet_card), hdr);
+
+        GtkWidget *row1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        GtkWidget *et = gtk_entry_new();
+        gtk_entry_set_placeholder_text(GTK_ENTRY(et), "Title");
+        if (!is_clip) gtk_editable_set_text(GTK_EDITABLE(et), ctx->sheet_val_id);
+        gtk_widget_add_css_class(et, "emocon-search");
+        gtk_widget_add_css_class(et, "emocon-tags-entry");
+        gtk_widget_set_hexpand(et, TRUE);
+        gtk_widget_set_size_request(et, -1, 30);
+        GtkGesture *ct = gtk_gesture_click_new();
+        gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(ct), GTK_PHASE_CAPTURE);
+        g_signal_connect(ct, "pressed", G_CALLBACK(emocon_on_entry_click_focus), ctx);
+        gtk_widget_add_controller(et, GTK_EVENT_CONTROLLER(ct));
+        g_signal_connect(et, "activate", G_CALLBACK(on_sheet_save_meta), ctx);
+        ctx->sheet_add_title_entry = et;
+        gtk_box_append(GTK_BOX(row1), et);
+
+        GtkWidget *ec = gtk_entry_new();
+        gtk_entry_set_placeholder_text(GTK_ENTRY(ec), "Category");
+        gtk_editable_set_text(GTK_EDITABLE(ec), is_clip_img ? "Images" : (is_clip ? "Clipboard" : (cat_val[0] ? cat_val : "AI Prompts")));
+        gtk_widget_add_css_class(ec, "emocon-search");
+        gtk_widget_add_css_class(ec, "emocon-tags-entry");
+        gtk_widget_set_size_request(ec, 108, 30);
+        GtkGesture *cc = gtk_gesture_click_new();
+        gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(cc), GTK_PHASE_CAPTURE);
+        g_signal_connect(cc, "pressed", G_CALLBACK(emocon_on_entry_click_focus), ctx);
+        gtk_widget_add_controller(ec, GTK_EVENT_CONTROLLER(cc));
+        g_signal_connect(ec, "activate", G_CALLBACK(on_sheet_save_meta), ctx);
+        ctx->sheet_add_cat_entry = ec;
+        gtk_box_append(GTK_BOX(row1), ec);
+        gtk_box_append(GTK_BOX(ctx->sheet_card), row1);
+
+        GtkWidget *row2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        GtkWidget *eg = gtk_entry_new();
+        gtk_entry_set_placeholder_text(GTK_ENTRY(eg), "Search tags (comma-separated)");
+        if (!is_clip && tags_csv[0]) gtk_editable_set_text(GTK_EDITABLE(eg), tags_csv);
+        gtk_widget_add_css_class(eg, "emocon-search");
+        gtk_widget_add_css_class(eg, "emocon-tags-entry");
+        gtk_widget_set_hexpand(eg, TRUE);
+        gtk_widget_set_size_request(eg, -1, 30);
+        GtkGesture *cg = gtk_gesture_click_new();
+        gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(cg), GTK_PHASE_CAPTURE);
+        g_signal_connect(cg, "pressed", G_CALLBACK(emocon_on_entry_click_focus), ctx);
+        gtk_widget_add_controller(eg, GTK_EVENT_CONTROLLER(cg));
+        g_signal_connect(eg, "activate", G_CALLBACK(on_sheet_save_meta), ctx);
+        ctx->sheet_tags_entry = eg;
+        gtk_box_append(GTK_BOX(row2), eg);
+
+        GtkWidget *sbtn = gtk_button_new_with_label("Save");
+        gtk_widget_add_css_class(sbtn, "emocon-action-pill");
+        gtk_widget_set_can_focus(sbtn, FALSE);
+        g_signal_connect(sbtn, "clicked", G_CALLBACK(on_sheet_save_meta), ctx);
+        gtk_box_append(GTK_BOX(row2), sbtn);
+        gtk_box_append(GTK_BOX(ctx->sheet_card), row2);
+
+        gtk_revealer_set_reveal_child(GTK_REVEALER(ctx->sheet_revealer), TRUE);
+        emocon_activate_window_for_typing(ctx, 0);
+        gtk_widget_grab_focus(et);
+        return;
+    }
 
     GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     char tbuf[320];

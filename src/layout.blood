@@ -58,16 +58,24 @@ pub fn mixed_item_span(kind: str, text: str) -> u64 {
 }
 
 /// Return responsive column counts for Emoji, Kaomoji, and Symbols grids.
-pub fn compute_grid_cols(panel_w: u64) -> GridCols {
+/// density_code: 0 = normal (46px), 1 = compact (38px), 2 = large (54px).
+pub fn compute_grid_cols_density(panel_w: u64, density_code: u64) -> GridCols {
     let avail: u64 = if panel_w > 314 { panel_w - 34 } else { 280 }
-    let e_cols = (avail + 5) / 55
-    let k_cols = (avail + 6) / 110
-    let s_cols = (avail + 5) / 54
+    let e_step: u64 = if density_code == 1 { 44 } else if density_code == 2 { 62 } else { 55 }
+    let k_step: u64 = if density_code == 1 { 94 } else if density_code == 2 { 140 } else { 110 }
+    let s_step: u64 = if density_code == 1 { 44 } else if density_code == 2 { 62 } else { 54 }
+    let e_cols = (avail + 5) / e_step
+    let k_cols = (avail + 6) / k_step
+    let s_cols = (avail + 5) / s_step
     GridCols {
-        emoji: if e_cols < 5 { 5 } else { e_cols },
+        emoji: if e_cols < 4 { 4 } else { e_cols },
         kaomoji: if k_cols < 2 { 2 } else { k_cols },
-        symbols: if s_cols < 5 { 5 } else { s_cols },
+        symbols: if s_cols < 4 { 4 } else { s_cols },
     }
+}
+
+pub fn compute_grid_cols(panel_w: u64) -> GridCols {
+    compute_grid_cols_density(panel_w, 0)
 }
 
 /// Clamp top-left (x, y) inside a monitor rectangle with margin.

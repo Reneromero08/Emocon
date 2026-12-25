@@ -1,0 +1,500 @@
+namespace emocon
+
+pub const DEFAULT_CLIP_LIMIT: u64 = 25
+pub const MAX_CLIP_CACHE_BYTES: u64 = 52428800u64 // 50 MB unpinned disk budget
+
+@derive(std.Json, Eq)
+pub struct ClipItem {
+    pub id: str
+    pub preview: str
+    pub bytes: u64
+    pub pinned: bool = false
+    pub is_image: bool = false
+    pub width: u64 = 0
+    pub height: u64 = 0
+}
+
+@derive(std.Json)
+pub struct ClipIndex {
+    pub items: Vec<ClipItem> = []
+    pub trash: Vec<ClipItem> = []
+}
+
+pub fn clip_cache_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let xdg = std.sys.Env.var("XDG_CACHE_HOME") ?? std.path.join(home, ".cache")
+    std.path.join(std.path.join(xdg, "emocon"), "clip")
+}
+
+pub fn clip_file_path(dir: str, id: str) -> str {
+    let name = id.clone()
+    name.push(".txt")
+    std.path.join(dir, name)
+}
+
+pub fn clip_media_path(dir: str, id: str, is_image: bool) -> str {
+    let name = id.clone()
+    name.push(if is_image { ".png" } else { ".txt" })
+    std.path.join(dir, name)
+}
+
+pub fn clip_index_path(dir: str) -> str {
+    std.path.join(dir, "index.json")
+}
+
+fn hex_nibble(n: u64) -> u8 {
+    if n < 10 { (48 + n).to_u8() } else { (87 + n).to_u8() }
+}
+
+pub fn fnv1a_hex(data: [u8]) -> str {
+    // 64-bit FNV-1a (wrapping arithmetic via bit shifts/additions)
+    let h: u64 = 14695981039346656037u64
+    let prime: u64 = 1099511628211u64
+    for i in 0..data.len() {
+        h = h ^ data[i].to_u64()
+        h = h.wrapping_mul(prime)
+    }
+    let out = std.bytes.Bytes.with_capacity(16)
+    let shift: u64 = 60
+    let k: u64 = 0
+    while k < 16 {
+        let nib = (h >> shift) & 15u64
+        out.push_byte(hex_nibble(nib))
+        if shift >= 4 { shift -= 4 }
+        k += 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "0000000000000000" }
+}
+
+pub fn str_after_prefix_cap(s: str, max_bytes: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(max_bytes)
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let clen: u64 = if b < 128 { 1 }
+            else if (b & 224) == 192 { 2 }
+            else if (b & 240) == 224 { 3 }
+            else { 4 }
+        if i + clen > s.len() || out.len() + clen > max_bytes {
+            break
+        }
+        for j in 0..clen {
+            out.push_byte(s.byte(i + j))
+        }
+        i += clen
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn make_clip_preview(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    let prev_space = true
+    let truncated = false
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 10 || b == 13 || b == 9 || b == 32 {
+            if !prev_space {
+                if out.len() >= 116 {
+                    truncated = true
+                    break
+                }
+                out.push_byte(32)
+                prev_space = true
+            }
+            i += 1
+            continue
+        }
+        // Determine UTF-8 char length so we never split a multi-byte scalar
+        let clen: u64 = if b < 128 { 1 }
+            else if (b & 224) == 192 { 2 }
+            else if (b & 240) == 224 { 3 }
+            else { 4 }
+        if i + clen > text.len() {
+            break
+        }
+        if out.len() + clen > 116 {
+            truncated = true
+            break
+        }
+        for j in 0..clen {
+            out.push_byte(text.byte(i + j))
+        }
+        prev_space = false
+        i += clen
+    }
+    let s = try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    let trimmed = s.trim()
+    if truncated {
+        let res = trimmed.clone()
+        res.push("…")
+        return res
+    }
+    trimmed
+}
+
+pub fn format_byte_size(bytes: u64) -> str {
+    if bytes < 1024 {
+        let s = std.json.encode(bytes)
+        s.push(" B")
+        return s
+    }
+    if bytes < 1048576 {
+        let kb = (bytes + 512) / 1024
+        let s = std.json.encode(kb)
+        s.push(" KB")
+        return s
+    }
+    let tenths = (bytes * 10 + 524288) / 1048576
+    let whole = tenths / 10
+    let frac = tenths % 10
+    let s = std.json.encode(whole)
+    s.push(".")
+    s.push(std.json.encode(frac))
+    s.push(" MB")
+    s
+}
+
+pub fn load_clip_index(dir: str) -> ClipIndex needs { std.sys.Fs } {
+    let p = clip_index_path(dir)
+    let raw = try { std.sys.Fs.read_text(p)? } catch {
+        std.sys.IoError { .. } => return ClipIndex {},
+        std.Malformed { .. } => return ClipIndex {},
+    }
+    try { std.json.decode<ClipIndex>(raw)? } catch {
+        std.json.Bad { .. } => ClipIndex {},
+    }
+}
+
+pub fn save_clip_index(dir: str, idx: ClipIndex) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return }
+    let raw = std.json.encode(idx)
+    raw.push("\n")
+    let _ = try { std.sys.write_text(clip_index_path(dir), raw)? } catch { std.sys.IoError { .. } => () }
+}
+
+pub fn load_clip_text(dir: str, id: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(clip_file_path(dir, id))? } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+}
+
+pub fn ingest_clip_text_with_budget(dir: str, mut idx: ClipIndex, text: str, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs } {
+    if text.trim().is_empty() {
+        return false
+    }
+    let max_items = if limit == 0 { DEFAULT_CLIP_LIMIT } else { limit }
+    let budget = if max_total_bytes == 0 { MAX_CLIP_CACHE_BYTES } else { max_total_bytes }
+    let id = fnv1a_hex(std.bytes.of_str(text))
+    let preview = make_clip_preview(text)
+    if preview.is_empty() {
+        return false
+    }
+
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
+    let _ = try { std.sys.write_text(clip_file_path(dir, id), text)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+
+    let was_pinned = false
+    let rest: Vec<ClipItem> = []
+    for it in idx.items {
+        if it.id == id {
+            was_pinned = it.pinned
+        } else {
+            rest.push(it.clone())
+        }
+    }
+
+    let next: Vec<ClipItem> = [ClipItem {
+        id: id,
+        preview: preview,
+        bytes: text.len(),
+        pinned: was_pinned,
+    }]
+    let unpinned_kept: u64 = if was_pinned { 0 } else { 1 }
+    let unpinned_bytes: u64 = if was_pinned { 0 } else { text.len() }
+    for it in rest {
+        if it.pinned {
+            next.push(it.clone())
+        } else if unpinned_kept < max_items && (unpinned_bytes + it.bytes) <= budget {
+            next.push(it.clone())
+            unpinned_kept += 1
+            unpinned_bytes += it.bytes
+        } else {
+            let _ = try { std.sys.Fs.remove(clip_media_path(dir, it.id, it.is_image))? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+    idx.items = move next
+    save_clip_index(dir, idx)
+    true
+}
+
+pub fn ingest_clip_text(dir: str, mut idx: ClipIndex, text: str, limit: u64) -> bool needs { std.sys.Fs } {
+    ingest_clip_text_with_budget(dir, mut idx, text, limit, MAX_CLIP_CACHE_BYTES)
+}
+
+pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width: u64, height: u64, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read(tmp_png)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let _ = try { std.sys.Fs.remove(tmp_png)? } catch { std.sys.IoError { .. } => () }
+    if raw.is_empty() {
+        return false
+    }
+    let max_items = if limit == 0 { DEFAULT_CLIP_LIMIT } else { limit }
+    let budget = if max_total_bytes == 0 { MAX_CLIP_CACHE_BYTES } else { max_total_bytes }
+    let id = fnv1a_hex(raw.view_of())
+
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
+    let dst = clip_media_path(dir, id, true)
+    let _ = try { std.sys.Fs.write(dst, raw)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+
+    let prev = std.json.encode(width)
+    prev.push("×")
+    prev.push(std.json.encode(height))
+    prev.push(" image")
+
+    let was_pinned = false
+    let rest: Vec<ClipItem> = []
+    for it in idx.items {
+        if it.id == id {
+            was_pinned = it.pinned
+        } else {
+            rest.push(it.clone())
+        }
+    }
+
+    let next: Vec<ClipItem> = [ClipItem {
+        id: id,
+        preview: prev,
+        bytes: raw.len(),
+        pinned: was_pinned,
+        is_image: true,
+        width: width,
+        height: height,
+    }]
+    let unpinned_kept: u64 = if was_pinned { 0 } else { 1 }
+    let unpinned_bytes: u64 = if was_pinned { 0 } else { raw.len() }
+    for it in rest {
+        if it.pinned {
+            next.push(it.clone())
+        } else if unpinned_kept < max_items && (unpinned_bytes + it.bytes) <= budget {
+            next.push(it.clone())
+            unpinned_kept += 1
+            unpinned_bytes += it.bytes
+        } else {
+            let _ = try { std.sys.Fs.remove(clip_media_path(dir, it.id, it.is_image))? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+    idx.items = move next
+    save_clip_index(dir, idx)
+    true
+}
+
+pub fn ingest_clip_file(dir: str, mut idx: ClipIndex, tmp_path: str, limit: u64) -> bool needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(tmp_path)? } catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => {
+            let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+            return false
+        },
+    }
+    let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+    ingest_clip_text(dir, mut idx, text, limit)
+}
+
+pub fn toggle_clip_pin(dir: str, mut idx: ClipIndex, id: str) -> bool needs { std.sys.Fs } {
+    let now_pinned = false
+    let next: Vec<ClipItem> = []
+    for it in idx.items {
+        if it.id == id {
+            now_pinned = !it.pinned
+            next.push(ClipItem {
+                id: it.id.clone(),
+                preview: it.preview.clone(),
+                bytes: it.bytes,
+                pinned: now_pinned,
+                is_image: it.is_image,
+                width: it.width,
+                height: it.height,
+            })
+        } else {
+            next.push(it.clone())
+        }
+    }
+    idx.items = move next
+    save_clip_index(dir, idx)
+    now_pinned
+}
+
+pub fn is_clip_pinned(idx: ClipIndex, id: str) -> bool {
+    for it in idx.items {
+        if it.id == id {
+            return it.pinned
+        }
+    }
+    false
+}
+
+pub fn delete_clip_item(dir: str, mut idx: ClipIndex, id: str) needs { std.sys.Fs } {
+    let was_img = false
+    let kept: Vec<ClipItem> = []
+    for it in idx.items {
+        if it.id != id {
+            kept.push(it.clone())
+        } else {
+            was_img = it.is_image
+        }
+    }
+    idx.items = move kept
+    let _ = try { std.sys.Fs.remove(clip_media_path(dir, id, was_img))? } catch { std.sys.IoError { .. } => () }
+    save_clip_index(dir, idx)
+}
+
+pub fn trash_clip_item(dir: str, mut idx: ClipIndex, id: str) -> bool needs { std.sys.Fs } {
+    let found: Option<ClipItem> = .None
+    let kept: Vec<ClipItem> = []
+    for it in idx.items {
+        if it.id == id && found is .None {
+            found = .Some(it.clone())
+        } else {
+            kept.push(it.clone())
+        }
+    }
+    if found is .Some(it) {
+        idx.items = move kept
+        let next_trash: Vec<ClipItem> = [it.clone()]
+        for t in idx.trash {
+            if t.id != it.id {
+                if next_trash.len() < 25 {
+                    next_trash.push(t.clone())
+                } else {
+                    let _ = try { std.sys.Fs.remove(clip_media_path(dir, t.id, t.is_image))? } catch { std.sys.IoError { .. } => () }
+                }
+            }
+        }
+        idx.trash = move next_trash
+        save_clip_index(dir, idx)
+        return true
+    }
+    false
+}
+
+pub fn restore_clip_item(dir: str, mut idx: ClipIndex, id: str) -> bool needs { std.sys.Fs } {
+    let found: Option<ClipItem> = .None
+    let kept_trash: Vec<ClipItem> = []
+    for t in idx.trash {
+        if t.id == id && found is .None {
+            found = .Some(t.clone())
+        } else {
+            kept_trash.push(t.clone())
+        }
+    }
+    if found is .Some(it) {
+        idx.trash = move kept_trash
+        let next: Vec<ClipItem> = [it.clone()]
+        for x in idx.items {
+            if x.id != it.id {
+                next.push(x.clone())
+            }
+        }
+        idx.items = move next
+        save_clip_index(dir, idx)
+        return true
+    }
+    false
+}
+
+pub fn purge_trashed_clip(dir: str, mut idx: ClipIndex, id: str) needs { std.sys.Fs } {
+    let was_img = false
+    let kept: Vec<ClipItem> = []
+    for t in idx.trash {
+        if t.id != id {
+            kept.push(t.clone())
+        } else {
+            was_img = t.is_image
+        }
+    }
+    idx.trash = move kept
+    let _ = try { std.sys.Fs.remove(clip_media_path(dir, id, was_img))? } catch { std.sys.IoError { .. } => () }
+    save_clip_index(dir, idx)
+}
+
+pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
+    for t in idx.trash {
+        let _ = try { std.sys.Fs.remove(clip_media_path(dir, t.id, t.is_image))? } catch { std.sys.IoError { .. } => () }
+    }
+    idx.trash = []
+    save_clip_index(dir, idx)
+}
+
+pub fn refresh_clip_from_disk(dir: str, mut idx: ClipIndex, id: str) -> bool needs { std.sys.Fs } {
+    let text = load_clip_text(dir, id)
+    if text.trim().is_empty() {
+        return false
+    }
+    let preview = make_clip_preview(text)
+    let updated = false
+    let next: Vec<ClipItem> = []
+    for it in idx.items {
+        if it.id == id {
+            next.push(ClipItem {
+                id: it.id.clone(),
+                preview: preview.clone(),
+                bytes: text.len(),
+                pinned: it.pinned,
+            })
+            updated = true
+        } else {
+            next.push(it.clone())
+        }
+    }
+    if updated {
+        idx.items = move next
+        save_clip_index(dir, idx)
+    }
+    updated
+}
+
+pub fn clear_clip_history(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
+    let kept: Vec<ClipItem> = []
+    for it in idx.items {
+        if it.pinned {
+            kept.push(it.clone())
+        } else {
+            let _ = try { std.sys.Fs.remove(clip_media_path(dir, it.id, it.is_image))? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+    idx.items = move kept
+    save_clip_index(dir, idx)
+}
+
+pub fn search_clip_items(idx: ClipIndex, query: str) -> Vec<u64> {
+    let q = ascii_lower(query.trim())
+    let out: Vec<u64> = []
+    if q.is_empty() {
+        return out
+    }
+    for i in 0..idx.items.len() {
+        let low = ascii_lower(idx.items[i].preview)
+        if low.contains(q) {
+            out.push(i)
+        } else {
+            let matched = false
+            for w in low.split(" ") {
+                if !w.is_empty() && fuzzy_edit1(w, q) {
+                    matched = true
+                    break
+                }
+            }
+            if matched {
+                out.push(i)
+            }
+        }
+    }
+    out
+}

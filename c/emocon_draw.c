@@ -75,6 +75,150 @@ void emocon_draw_back_arrow(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpo
     cairo_stroke(cr);
 }
 
+void emocon_draw_icon_pin(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    bool filled = (GPOINTER_TO_INT(data) != 0);
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.2);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    for (int i = 0; i < 10; i++) {
+        double r = (i % 2 == 0) ? 5.0 : 2.2;
+        double a = -M_PI / 2.0 + i * (M_PI / 5.0);
+        double px = cx + cos(a) * r, py = cy + sin(a) * r;
+        if (i == 0) cairo_move_to(cr, px, py);
+        else cairo_line_to(cr, px, py);
+    }
+    cairo_close_path(cr);
+    if (filled) cairo_fill_preserve(cr);
+    cairo_stroke(cr);
+}
+
+void emocon_draw_icon_edit(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.2);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    /* Pencil diagonal */
+    cairo_move_to(cr, cx - 4.2, cy + 4.2);
+    cairo_line_to(cr, cx - 3.3, cy + 1.1);
+    cairo_line_to(cr, cx + 2.2, cy - 4.4);
+    cairo_line_to(cr, cx + 4.4, cy - 2.2);
+    cairo_line_to(cr, cx - 1.1, cy + 3.3);
+    cairo_close_path(cr);
+    cairo_stroke(cr);
+}
+
+void emocon_draw_icon_view(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.2);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    /* Eye almond */
+    cairo_move_to(cr, cx - 5.2, cy);
+    cairo_curve_to(cr, cx - 2.4, cy - 3.8, cx + 2.4, cy - 3.8, cx + 5.2, cy);
+    cairo_curve_to(cr, cx + 2.4, cy + 3.8, cx - 2.4, cy + 3.8, cx - 5.2, cy);
+    cairo_stroke(cr);
+    /* Pupil */
+    cairo_arc(cr, cx, cy, 1.6, 0, 2.0 * M_PI);
+    cairo_fill(cr);
+}
+
+void emocon_draw_icon_save(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.2);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    /* Bookmark ribbon */
+    cairo_move_to(cr, cx - 3.4, cy - 4.6);
+    cairo_line_to(cr, cx + 3.4, cy - 4.6);
+    cairo_line_to(cr, cx + 3.4, cy + 4.6);
+    cairo_line_to(cr, cx, cy + 2.1);
+    cairo_line_to(cr, cx - 3.4, cy + 4.6);
+    cairo_close_path(cr);
+    cairo_stroke(cr);
+}
+
+void emocon_draw_icon_trash(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.2);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    /* Lid + handle */
+    cairo_move_to(cr, cx - 4.4, cy - 2.8);
+    cairo_line_to(cr, cx + 4.4, cy - 2.8);
+    cairo_move_to(cr, cx - 1.6, cy - 2.8);
+    cairo_line_to(cr, cx - 1.6, cy - 4.4);
+    cairo_line_to(cr, cx + 1.6, cy - 4.4);
+    cairo_line_to(cr, cx + 1.6, cy - 2.8);
+    /* Bin body */
+    cairo_move_to(cr, cx - 3.3, cy - 2.8);
+    cairo_line_to(cr, cx - 2.7, cy + 4.5);
+    cairo_line_to(cr, cx + 2.7, cy + 4.5);
+    cairo_line_to(cr, cx + 3.3, cy - 2.8);
+    cairo_stroke(cr);
+}
+
+void emocon_draw_icon_undo(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.3);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    /* Curved arrow pointing left */
+    cairo_move_to(cr, cx - 4.4, cy - 1.2);
+    cairo_line_to(cr, cx + 0.8, cy - 1.2);
+    cairo_arc(cr, cx + 0.8, cy + 1.4, 2.6, -M_PI / 2.0, M_PI / 2.0);
+    cairo_line_to(cr, cx - 1.4, cy + 4.0);
+    cairo_stroke(cr);
+    /* Arrowhead */
+    cairo_move_to(cr, cx - 2.2, cy - 3.6);
+    cairo_line_to(cr, cx - 4.6, cy - 1.2);
+    cairo_line_to(cr, cx - 2.2, cy + 1.2);
+    cairo_stroke(cr);
+}
+
+void emocon_draw_icon_redo(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.3);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    /* Curved arrow pointing right */
+    cairo_move_to(cr, cx + 4.4, cy - 1.2);
+    cairo_line_to(cr, cx - 0.8, cy - 1.2);
+    cairo_arc_negative(cr, cx - 0.8, cy + 1.4, 2.6, -M_PI / 2.0, M_PI / 2.0);
+    cairo_line_to(cr, cx + 1.4, cy + 4.0);
+    cairo_stroke(cr);
+    /* Arrowhead */
+    cairo_move_to(cr, cx + 2.2, cy - 3.6);
+    cairo_line_to(cr, cx + 4.6, cy - 1.2);
+    cairo_line_to(cr, cx + 2.2, cy + 1.2);
+    cairo_stroke(cr);
+}
+
 void emocon_draw_chevron(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     int dir = GPOINTER_TO_INT(data);
     GdkRGBA c;

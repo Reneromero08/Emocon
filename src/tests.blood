@@ -6,6 +6,13 @@ test "layout_grid_cols_and_spans" {
     assert c360.kaomoji == 3
     assert c360.symbols == 6
 
+    // Density-aware columns at 360px: Compact packs 7, Normal 6, Large 5 (no overflow!)
+    let c_comp = compute_grid_cols_density(360, 1)
+    assert c_comp.emoji == 7
+    let c_large = compute_grid_cols_density(360, 2)
+    assert c_large.emoji == 5
+    assert c_large.kaomoji == 2
+
     let c600 = compute_grid_cols(600)
     assert c600.emoji > 6
     assert c600.kaomoji > 3
@@ -87,11 +94,21 @@ test "config_recents_pins_and_snippets" {
     remove_custom_snippet(mut cfg, "(づ｡◕‿‿◕｡)づ")
     assert cfg.custom_kaomoji.is_empty()
 
-    // Custom text snippets (AI prompts)
+    // Custom text snippets (AI prompts) + live editor body update
     add_text_snippet(mut cfg, "Code Review", "Review this diff for bugs and edge cases.", "AI Prompts", ["review", "prompt"])
     assert cfg.text_snippets.len() == 1
-    assert !search_text_snippets(cfg.text_snippets, "review").is_empty()
+    assert update_text_snippet_body(mut cfg, "Code Review", "Updated prompt text from editor.")
+    assert cfg.text_snippets[0].text == "Updated prompt text from editor."
+    assert cfg.text_snippets[0].category == "AI Prompts"
+    assert !search_text_snippets(cfg.text_snippets, "updated").is_empty()
     assert !search_text_snippets(cfg.text_snippets, "reivew").is_empty()
+    // Soft-delete to Trash & restore
+    assert trash_text_snippet(mut cfg, "Code Review") is .Some(_)
+    assert cfg.text_snippets.is_empty()
+    assert cfg.snippet_trash.len() == 1
+    assert restore_text_snippet(mut cfg, "Code Review")
+    assert cfg.text_snippets.len() == 1
+    assert cfg.snippet_trash.is_empty()
     remove_text_snippet(mut cfg, "Code Review")
     assert cfg.text_snippets.is_empty()
 
@@ -152,5 +169,83 @@ test "emoji_font_zero_tofu" {
             }
         }
         assert bad == 0
+    }
+}
+
+test "clipboard_disk_backed_dedup_and_lru" {
+    provide { std.sys.Host } {
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let dir = "/tmp/emocon-clip-test-"
+        dir.push(pid)
+        let idx = ClipIndex {}
+
+        // 1. Large 100KB+ text stored intact on disk with bounded <= 120-byte preview
+        let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // 64 bytes
+        let big_buf = std.bytes.Bytes.with_capacity(131072)
+        for _ in 0..2048 {
+            big_buf.push_str(chunk)
+        }
+        let big = try { big_buf.to_str()? } catch { std.Malformed { .. } => "" }
+        assert big.len() == 131072
+        assert ingest_clip_text(dir, mut idx, big, 3)
+        assert idx.items.len() == 1
+        assert idx.items[0].bytes == 131072
+        assert idx.items[0].preview.len() <= 122
+        let loaded = load_clip_text(dir, idx.items[0].id)
+        assert loaded.len() == 131072
+        assert loaded == big
+
+        // 2. Pin first item, then add 4 more items with limit=3 -> pinned survives, oldest unpinned evicted from disk
+        let big_id = idx.items[0].id.clone()
+        assert toggle_clip_pin(dir, mut idx, big_id)
+        assert ingest_clip_text(dir, mut idx, "alpha item", 3)
+        let alpha_id = idx.items[0].id.clone()
+        assert ingest_clip_text(dir, mut idx, "beta item", 3)
+        assert ingest_clip_text(dir, mut idx, "gamma item", 3)
+        assert ingest_clip_text(dir, mut idx, "delta item", 3)
+
+        // alpha_id should have been evicted from disk while big_id (pinned) remains
+        assert load_clip_text(dir, alpha_id).is_empty()
+        assert load_clip_text(dir, big_id).len() == 131072
+
+        // 3. Deduplication bumps existing item to top without duplicating
+        let count_before = idx.items.len()
+        assert ingest_clip_text(dir, mut idx, "beta item", 3)
+        assert idx.items.len() == count_before
+        assert idx.items[0].preview == "beta item"
+
+        // 4. Byte-budget anti-bloat guard evicts oldest unpinned when total bytes exceed budget
+        assert ingest_clip_text_with_budget(dir, mut idx, "1234567890", 25, 18)
+        assert ingest_clip_text_with_budget(dir, mut idx, "abcdefghij", 25, 18)
+        // Newest 10B kept, previous 10B evicted (10+10 > 18), pinned 128KB untouched
+        assert load_clip_text(dir, big_id).len() == 131072
+        let unpinned_after_budget: u64 = 0
+        for it in idx.items {
+            if !it.pinned { unpinned_after_budget += 1 }
+        }
+        assert unpinned_after_budget == 1
+
+        // 5. Image clipboard ingest (PNG saved intact on disk with dimensions + dedup)
+        let img_tmp = std.path.join(dir, ".test-img.png")
+        let fake_png: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 1u8, 2u8, 3u8, 4u8]
+        let _ = try { std.sys.Fs.write(img_tmp, fake_png)? } catch { std.sys.IoError { .. } => () }
+        assert ingest_clip_image_file(dir, mut idx, img_tmp, 1920, 1080, 25, MAX_CLIP_CACHE_BYTES)
+        assert idx.items[0].is_image
+        assert idx.items[0].width == 1920
+        assert idx.items[0].height == 1080
+        let img_id = idx.items[0].id.clone()
+        let img_bytes = try { std.sys.Fs.read(clip_media_path(dir, img_id, true))? } catch { std.sys.IoError { .. } => [] }
+        assert img_bytes.len() == 12
+
+        // 6. Search & clear unpinned
+        assert !search_clip_items(idx, "1920").is_empty()
+        clear_clip_history(dir, mut idx)
+        assert idx.items.len() == 1
+        assert idx.items[0].id == big_id
+
+        // Cleanup test dir
+        delete_clip_item(dir, mut idx, big_id)
+        let _ = try { std.sys.Fs.remove(clip_index_path(dir))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.remove(dir)? } catch { std.sys.IoError { .. } => () }
     }
 }

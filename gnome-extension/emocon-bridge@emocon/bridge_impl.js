@@ -152,9 +152,44 @@ export class EmoconBridgeImpl {
         return this.InsertTextV2(text);
     }
 
+    PasteClipboard() {
+        try {
+            if (this._lastTargetWindow)
+                this._lastTargetWindow.activate(global.get_current_time());
+            const seat = Clutter.get_default_backend().get_default_seat();
+            if (!seat)
+                return false;
+            if (!this._vkb)
+                this._vkb = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+            const vkb = this._vkb;
+            if (!vkb)
+                return false;
+            // Give Mutter ~55ms to deliver focus to the target window, then emit Ctrl+V natively
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 55, () => {
+                try {
+                    const now = GLib.get_monotonic_time();
+                    const KEY_LEFTCTRL = 29;
+                    const KEY_V = 47;
+                    vkb.notify_key(now, KEY_LEFTCTRL, Clutter.KeyState.PRESSED);
+                    vkb.notify_key(now + 1000, KEY_V, Clutter.KeyState.PRESSED);
+                    vkb.notify_key(now + 2000, KEY_V, Clutter.KeyState.RELEASED);
+                    vkb.notify_key(now + 3000, KEY_LEFTCTRL, Clutter.KeyState.RELEASED);
+                } catch (_e) {
+                    // ignore
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+            return true;
+        } catch (_e) {
+            return false;
+        }
+    }
+
     InsertTextV2(text) {
         if (!text)
             return false;
+        if (text === '__EMOCON_PASTE_CLIPBOARD__')
+            return this.PasteClipboard();
 
         try {
             const cur = global.display.get_focus_window();

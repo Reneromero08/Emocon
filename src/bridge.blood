@@ -16,6 +16,12 @@ pub fn export_grid_cols(panel_w: u64) -> u64 {
     (c.emoji * 65536) + (c.kaomoji * 256) + c.symbols
 }
 
+@export("emocon_blood_grid_cols_density")
+pub fn export_grid_cols_density(panel_w: u64, density_code: u64) -> u64 {
+    let c = compute_grid_cols_density(panel_w, density_code)
+    (c.emoji * 65536) + (c.kaomoji * 256) + c.symbols
+}
+
 fn escape_tsv(s: str) -> str {
     let b = std.bytes.Bytes.with_capacity(s.len())
     for i in 0..s.len() {
@@ -62,6 +68,17 @@ fn unescape_tsv(s: str) -> str {
     try { b.to_str()? } catch { std.Malformed { .. } => s.clone() }
 }
 
+pub struct UndoOp {
+    pub action: str
+    pub kind: str
+    pub id: str
+}
+
+pub struct UndoState {
+    pub undo: Vec<UndoOp> = []
+    pub redo: Vec<UndoOp> = []
+}
+
 fn push_item_line(mut b: std.bytes.Bytes, kind: str, val_id: str, chars: str, hover: str, span: u64, tone_cap: bool) {
     b.push_str("I\t")
     b.push_str(kind)
@@ -88,6 +105,8 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("close_on_pick="); b.push_str(if cfg.close_on_pick { "1\n" } else { "0\n" })
     b.push_str("always_on_top="); b.push_str(if cfg.always_on_top { "1\n" } else { "0\n" })
     b.push_str("keep_in_background="); b.push_str(if cfg.keep_in_background { "1\n" } else { "0\n" })
+    b.push_str("clipboard_enabled="); b.push_str(if cfg.clipboard_enabled { "1\n" } else { "0\n" })
+    b.push_str("clipboard_clear_on_startup="); b.push_str(if cfg.clipboard_clear_on_startup { "1\n" } else { "0\n" })
     b.push_str("tone_index="); b.push_u64(cfg.tone_index); b.push_str("\n")
     if cfg.window_w is .Some(w) { b.push_str("window_w="); b.push_u64(w); b.push_str("\n") }
     if cfg.window_h is .Some(h) { b.push_str("window_h="); b.push_u64(h); b.push_str("\n") }
@@ -96,19 +115,31 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b
 }
 
-pub fn build_chips_payload(cat: Catalog, cfg: Config, page: str) -> std.bytes.Bytes {
+pub fn build_chips_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, page: str) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(512)
     if page == "snippets" {
         let seen: Set<str> = Set.new()
-        let defaults: Vec<str> = ["All", "AI Prompts", "Code", "Work", "General"]
+        let defaults: Vec<str> = ["All", "Clipboard"]
         for d in defaults {
             if seen.insert(d.clone()) {
                 b.push_str(d)
                 b.push_str("\n")
             }
         }
+        if !cfg.snippet_trash.is_empty() || !clip_idx.trash.is_empty() {
+            if seen.insert("Trash") {
+                b.push_str("Trash\n")
+            }
+        }
+        let cats: Vec<str> = ["AI Prompts", "Code", "Work", "General"]
+        for d in cats {
+            if seen.insert(d.clone()) {
+                b.push_str(d)
+                b.push_str("\n")
+            }
+        }
         for sn in cfg.text_snippets {
-            if !sn.category.is_empty() && seen.insert(sn.category.clone()) {
+            if !sn.category.is_empty() && sn.category != "Trash" && seen.insert(sn.category.clone()) {
                 b.push_str(sn.category)
                 b.push_str("\n")
             }
@@ -126,10 +157,11 @@ pub fn build_chips_payload(cat: Catalog, cfg: Config, page: str) -> std.bytes.By
     b
 }
 
-pub fn build_item_info_payload(cat: Catalog, cfg: Config, kind: str, val: str) -> std.bytes.Bytes {
+pub fn build_item_info_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, kind: str, val: str) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(512)
+    let pinned = if kind == "clip" { is_clip_pinned(clip_idx, val) } else { is_pinned(cfg, kind, val) }
     b.push_str("PIN\t")
-    b.push_str(if is_pinned(cfg, kind, val) { "1\n" } else { "0\n" })
+    b.push_str(if pinned { "1\n" } else { "0\n" })
     let is_cust = false
     if kind == "kaomoji" {
         for sn in cfg.custom_kaomoji {
@@ -138,7 +170,7 @@ pub fn build_item_info_payload(cat: Catalog, cfg: Config, kind: str, val: str) -
                 break
             }
         }
-    } else if kind == "snippet" {
+    } else if kind == "snippet" || kind == "clip" {
         is_cust = true
     }
     b.push_str("CUSTOM\t")
@@ -163,6 +195,14 @@ pub fn build_item_info_payload(cat: Catalog, cfg: Config, kind: str, val: str) -
                     let e = cat.all_emoji[idx]
                     b.push_str("V\t"); b.push_str(e.hexcode); b.push_str("\t"); b.push_str(e.chars); b.push_str("\n")
                 }
+            }
+        }
+    } else if kind == "snippet" {
+        for sn in cfg.text_snippets {
+            if sn.title == val {
+                b.push_str("CAT\t"); b.push_str(escape_tsv(sn.category)); b.push_str("\n")
+                b.push_str("TAGS\t"); b.push_str(std.text.join(sn.tags, ", ")); b.push_str("\n")
+                break
             }
         }
     }
@@ -246,7 +286,39 @@ pub fn build_recents_payload(cat: Catalog, cfg: Config) -> std.bytes.Bytes {
     b
 }
 
-pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, query: str) -> std.bytes.Bytes {
+fn push_clip_item_line(mut b: std.bytes.Bytes, clip_dir: str, it: ClipItem, is_trash: bool) {
+    if it.is_image {
+        let k = if is_trash { "trash_clip_img" } else { "clip_img" }
+        let meta = std.json.encode(it.width)
+        meta.push("×")
+        meta.push(std.json.encode(it.height))
+        meta.push(" · ")
+        meta.push(format_byte_size(it.bytes))
+        push_item_line(mut b, k, it.id, clip_media_path(clip_dir, it.id, true), meta, 6, it.pinned)
+    } else {
+        let k = if is_trash { "trash_clip" } else { "clip" }
+        push_item_line(mut b, k, it.id, it.preview, format_byte_size(it.bytes), 6, it.pinned)
+    }
+}
+
+fn push_snippet_item_line(mut b: std.bytes.Bytes, cfg: Config, sn: TextSnippet, is_trash: bool) {
+    if sn.is_image {
+        let k = if is_trash { "trash_snip_img" } else { "snippet_img" }
+        let meta = sn.category.clone()
+        if sn.width > 0 && sn.height > 0 {
+            meta.push(" · ")
+            meta.push(std.json.encode(sn.width))
+            meta.push("×")
+            meta.push(std.json.encode(sn.height))
+        }
+        push_item_line(mut b, k, sn.title, sn.text, meta, 6, is_pinned(cfg, "snippet", sn.title))
+    } else {
+        let k = if is_trash { "trash_snip" } else { "snippet" }
+        push_item_line(mut b, k, sn.title, sn.text, sn.category, 6, is_pinned(cfg, "snippet", sn.title))
+    }
+}
+
+pub fn build_view_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, clip_dir: str, page: str, cat_name: str, query: str) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(32768)
     let q = query.trim()
 
@@ -390,9 +462,28 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
             if !hits.is_empty() {
                 b.push_str("S\tSnippets\tsnippet\n")
                 for si in hits {
-                    let sn = cfg.text_snippets[si]
-                    push_item_line(mut b, "snippet", sn.title, sn.text, sn.category, 6, false)
+                    push_snippet_item_line(mut b, cfg, cfg.text_snippets[si], false)
                 }
+            }
+            let chits = search_clip_items(clip_idx, q)
+            if !chits.is_empty() {
+                b.push_str("S\tClipboard\tclip\n")
+                for ci in chits {
+                    push_clip_item_line(mut b, clip_dir, clip_idx.items[ci], false)
+                }
+            }
+        } else if cat_name == "Clipboard" {
+            b.push_str("S\tClipboard\tclip\n")
+            for it in clip_idx.items {
+                push_clip_item_line(mut b, clip_dir, it, false)
+            }
+        } else if cat_name == "Trash" {
+            b.push_str("S\tTrash\ttrash\n")
+            for sn in cfg.snippet_trash {
+                push_snippet_item_line(mut b, cfg, sn, true)
+            }
+            for it in clip_idx.trash {
+                push_clip_item_line(mut b, clip_dir, it, true)
             }
         } else {
             let filter_cat = if cat_name.is_empty() || cat_name == "All" { "" } else { cat_name }
@@ -400,7 +491,13 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, page: str, cat_name: str, q
             b.push_str("S\t"); b.push_str(hdr); b.push_str("\tsnippet\n")
             for sn in cfg.text_snippets {
                 if filter_cat.is_empty() || sn.category == filter_cat {
-                    push_item_line(mut b, "snippet", sn.title, sn.text, sn.category, 6, false)
+                    push_snippet_item_line(mut b, cfg, sn, false)
+                }
+            }
+            if filter_cat.is_empty() && !clip_idx.items.is_empty() {
+                b.push_str("S\tClipboard\tclip\n")
+                for it in clip_idx.items {
+                    push_clip_item_line(mut b, clip_dir, it, false)
                 }
             }
         }
@@ -425,6 +522,10 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         cfg.always_on_top = (val == "1" || val == "true")
     } else if key == "keep_in_background" {
         cfg.keep_in_background = (val == "1" || val == "true")
+    } else if key == "clipboard_enabled" {
+        cfg.clipboard_enabled = (val == "1" || val == "true")
+    } else if key == "clipboard_clear_on_startup" {
+        cfg.clipboard_clear_on_startup = (val == "1" || val == "true")
     } else if key == "recent_limit" {
         cfg.recent_limit = try { std.num.parse_u64(val)? } catch {
             std.Malformed { .. } => 24,
@@ -464,35 +565,255 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
     }
 }
 
-pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, raw: str) needs { std.sys.Env, std.sys.Fs, EmoconHost } {
+pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_idx: ClipIndex, mut undo_st: UndoState, raw: str) needs { std.sys.Env, std.sys.Fs, EmoconHost } {
     let parts = raw.split("\t")
     if parts.is_empty() {
         return
     }
     let op = parts[0]
+    let clip_dir = clip_cache_dir()
     if op == "VIEW" && parts.len() >= 5 {
-        let payload = build_view_payload(cat, cfg, parts[1], parts[2], parts[3])
+        let payload = build_view_payload(cat, cfg, clip_idx, clip_dir, parts[1], parts[2], parts[3])
         let kind = if parts[4] == "1" { "VIEW_KEEP" } else { "VIEW" }
         EmoconHost.apply_response(handle, std.bytes.of_str(kind), payload.view_of())
     } else if op == "RECENTS" {
         let payload = build_recents_payload(cat, cfg)
         EmoconHost.apply_response(handle, std.bytes.of_str("RECENTS"), payload.view_of())
     } else if op == "CHIPS" && parts.len() >= 2 {
-        let payload = build_chips_payload(cat, cfg, parts[1])
+        let payload = build_chips_payload(cat, cfg, clip_idx, parts[1])
         EmoconHost.apply_response(handle, std.bytes.of_str("CHIPS"), payload.view_of())
     } else if op == "INFO" && parts.len() >= 5 {
-        let payload = build_item_info_payload(cat, cfg, parts[1], parts[2])
+        let payload = build_item_info_payload(cat, cfg, clip_idx, parts[1], parts[2])
         EmoconHost.apply_response(handle, std.bytes.of_str("INFO"), payload.view_of())
     } else if op == "RECENT" && parts.len() >= 3 {
         record_recent(mut cfg, parts[1], parts[2])
         try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
     } else if op == "PIN" && parts.len() >= 3 {
-        let pinned = toggle_pin(mut cfg, parts[1], parts[2])
-        try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+        let pinned = if parts[1] == "clip" || parts[1] == "clip_img" {
+            toggle_clip_pin(clip_dir, mut clip_idx, parts[2])
+        } else {
+            let p = toggle_pin(mut cfg, parts[1], parts[2])
+            try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+            p
+        }
         EmoconHost.apply_response(handle, std.bytes.of_str("PIN"), std.bytes.of_str(if pinned { "1" } else { "0" }))
     } else if op == "SET" && parts.len() >= 3 {
-        apply_setting(mut cfg, parts[1], parts[2])
+        if parts[1] == "clear_clipboard" {
+            clear_clip_history(clip_dir, mut clip_idx)
+        } else {
+            apply_setting(mut cfg, parts[1], parts[2])
+            try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+        }
+    } else if op == "CLIP_INGEST" && parts.len() >= 2 {
+        if cfg.clipboard_enabled {
+            let _ = ingest_clip_file(clip_dir, mut clip_idx, parts[1], cfg.clipboard_limit)
+        }
+    } else if op == "CLIP_INGEST_IMG" && parts.len() >= 4 {
+        if cfg.clipboard_enabled {
+            let w = try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            let h = try { std.num.parse_u64(parts[3])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            let _ = ingest_clip_image_file(clip_dir, mut clip_idx, parts[1], w, h, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+        }
+    } else if op == "CLIP_PICK" && parts.len() >= 3 {
+        let path = clip_file_path(clip_dir, parts[1])
+        let resp = parts[2].clone()
+        resp.push("\t")
+        resp.push(path)
+        EmoconHost.apply_response(handle, std.bytes.of_str("CLIP_DELIVER"), std.bytes.of_str(resp))
+    } else if op == "CLIP_PICK_IMG" && parts.len() >= 2 {
+        let path = clip_media_path(clip_dir, parts[1], true)
+        EmoconHost.apply_response(handle, std.bytes.of_str("CLIP_DELIVER_IMG"), std.bytes.of_str(path))
+    } else if op == "CLIP_DEL" && parts.len() >= 2 {
+        if trash_clip_item(clip_dir, mut clip_idx, parts[1]) {
+            undo_st.undo.push(UndoOp { action: "del", kind: "clip", id: parts[1].clone() })
+            undo_st.redo = []
+        }
+    } else if op == "CLIP_CLEAR" {
+        clear_clip_history(clip_dir, mut clip_idx)
+    } else if op == "CLIP_SAVE_SNIP" && parts.len() >= 2 {
+        let clip_id = parts[1]
+        let is_img = false
+        let img_w: u64 = 0
+        let img_h: u64 = 0
+        for it in clip_idx.items {
+            if it.id == clip_id {
+                is_img = it.is_image
+                img_w = it.width
+                img_h = it.height
+                break
+            }
+        }
+        if is_img {
+            let src_png = clip_media_path(clip_dir, clip_id, true)
+            let raw = try { std.sys.Fs.read(src_png)? } catch { std.sys.IoError { .. } => [] }
+            if !raw.is_empty() {
+                let sdir = std.path.join(clip_dir, "snippets")
+                let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
+                let dst_png = clip_media_path(sdir, clip_id, true)
+                let _ = try { std.sys.Fs.write(dst_png, raw)? } catch { std.sys.IoError { .. } => () }
+                let title = if parts.len() >= 3 && !parts[2].is_empty() { unescape_tsv(parts[2]) } else { "Saved image" }
+                let cat_s = if parts.len() >= 4 && !parts[3].is_empty() { unescape_tsv(parts[3]) } else { "Images" }
+                let tags: Vec<str> = []
+                if parts.len() >= 5 && !parts[4].is_empty() {
+                    for p in unescape_tsv(parts[4]).split(",") {
+                        let t = ascii_lower(p.trim())
+                        if !t.is_empty() { tags.push(move t) }
+                    }
+                }
+                if tags.is_empty() { tags = ["image", "clipboard"] }
+                let t_copy = title.clone()
+                add_image_snippet(mut cfg, title, dst_png, img_w, img_h, cat_s, tags)
+                undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
+                undo_st.redo = []
+                try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+            }
+        } else {
+            let full_text = load_clip_text(clip_dir, clip_id)
+            if !full_text.is_empty() {
+                let prev = make_clip_preview(full_text)
+                let title = if parts.len() >= 3 && !parts[2].is_empty() {
+                    unescape_tsv(parts[2])
+                } else if prev.len() > 36 {
+                    str_after_prefix_cap(prev, 36)
+                } else {
+                    prev
+                }
+                let cat_s = if parts.len() >= 4 && !parts[3].is_empty() { unescape_tsv(parts[3]) } else { "Clipboard" }
+                let tags: Vec<str> = []
+                if parts.len() >= 5 && !parts[4].is_empty() {
+                    for p in unescape_tsv(parts[4]).split(",") {
+                        let t = ascii_lower(p.trim())
+                        if !t.is_empty() { tags.push(move t) }
+                    }
+                }
+                if tags.is_empty() {
+                    tags = ["clipboard", "saved"]
+                }
+                let t_copy = title.clone()
+                add_text_snippet(mut cfg, title, full_text, cat_s, tags)
+                undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
+                undo_st.redo = []
+                try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+            }
+        }
+    } else if op == "RENAMESNIP" && parts.len() >= 5 {
+        let tags: Vec<str> = []
+        for p in unescape_tsv(parts[4]).split(",") {
+            let t = ascii_lower(p.trim())
+            if !t.is_empty() { tags.push(move t) }
+        }
+        if update_text_snippet_meta(mut cfg, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags) {
+            try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+        }
+    } else if op == "VIEW_CLIP" && parts.len() >= 2 {
+        let path = clip_file_path(clip_dir, parts[1])
+        let resp = "clip:"
+        resp.push(parts[1])
+        resp.push("\t")
+        resp.push(path)
+        EmoconHost.apply_response(handle, std.bytes.of_str("OPEN_EDITOR"), std.bytes.of_str(resp))
+    } else if op == "VIEW_CLIP_IMG" && parts.len() >= 2 {
+        let path = clip_media_path(clip_dir, parts[1], true)
+        let resp = "\t"
+        resp.push(path)
+        EmoconHost.apply_response(handle, std.bytes.of_str("OPEN_EDITOR"), std.bytes.of_str(resp))
+    } else if op == "UPDATECLIP_FILE" && parts.len() >= 2 {
+        let _ = refresh_clip_from_disk(clip_dir, mut clip_idx, parts[1])
+    } else if op == "UNDO" {
+        if !undo_st.undo.is_empty() {
+            let last_idx = undo_st.undo.len() - 1
+            let op_it = undo_st.undo[last_idx].clone()
+            undo_st.undo = undo_st.undo.slice(0, last_idx)
+            let ok = if op_it.action == "add" {
+                let r = trash_text_snippet(mut cfg, op_it.id) is .Some(_)
+                if r { try { save_config(cfg)? } catch { std.sys.IoError { .. } => () } }
+                r
+            } else if op_it.kind == "clip" {
+                restore_clip_item(clip_dir, mut clip_idx, op_it.id)
+            } else {
+                let r = restore_text_snippet(mut cfg, op_it.id)
+                if r { try { save_config(cfg)? } catch { std.sys.IoError { .. } => () } }
+                r
+            }
+            if ok {
+                undo_st.redo.push(move op_it)
+            }
+        }
+    } else if op == "REDO" {
+        if !undo_st.redo.is_empty() {
+            let last_idx = undo_st.redo.len() - 1
+            let op_it = undo_st.redo[last_idx].clone()
+            undo_st.redo = undo_st.redo.slice(0, last_idx)
+            let ok = if op_it.action == "add" {
+                let r = restore_text_snippet(mut cfg, op_it.id)
+                if r { try { save_config(cfg)? } catch { std.sys.IoError { .. } => () } }
+                r
+            } else if op_it.kind == "clip" {
+                trash_clip_item(clip_dir, mut clip_idx, op_it.id)
+            } else {
+                let r = trash_text_snippet(mut cfg, op_it.id) is .Some(_)
+                if r { try { save_config(cfg)? } catch { std.sys.IoError { .. } => () } }
+                r
+            }
+            if ok {
+                undo_st.undo.push(move op_it)
+            }
+        }
+    } else if op == "TRASH_RESTORE" && parts.len() >= 3 {
+        if parts[1] == "trash_clip" || parts[1] == "trash_clip_img" {
+            let _ = restore_clip_item(clip_dir, mut clip_idx, parts[2])
+        } else {
+            if restore_text_snippet(mut cfg, unescape_tsv(parts[2])) {
+                try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+            }
+        }
+    } else if op == "TRASH_PURGE" && parts.len() >= 3 {
+        if parts[1] == "trash_clip" || parts[1] == "trash_clip_img" {
+            purge_trashed_clip(clip_dir, mut clip_idx, parts[2])
+        } else {
+            purge_trashed_snippet(mut cfg, unescape_tsv(parts[2]))
+            try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+        }
+    } else if op == "TRASH_EMPTY" {
+        empty_snippet_trash(mut cfg)
+        empty_clip_trash(clip_dir, mut clip_idx)
         try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+    } else if op == "EDIT_SNIP" && parts.len() >= 2 {
+        let title = unescape_tsv(parts[1])
+        let body = ""
+        let is_img = false
+        for sn in cfg.text_snippets {
+            if sn.title == title {
+                body = sn.text.clone()
+                is_img = sn.is_image
+                break
+            }
+        }
+        if is_img && !body.is_empty() {
+            let resp = "\t"
+            resp.push(body)
+            EmoconHost.apply_response(handle, std.bytes.of_str("OPEN_EDITOR"), std.bytes.of_str(resp))
+        } else if !body.is_empty() {
+            let edit_dir = std.path.join(clip_dir, "edit")
+            let _ = try { std.sys.Fs.make_dir_all(edit_dir)? } catch { std.sys.IoError { .. } => () }
+            let fname = fnv1a_hex(std.bytes.of_str(title))
+            fname.push(".txt")
+            let path = std.path.join(edit_dir, fname)
+            let _ = try { std.sys.write_text(path, body)? } catch { std.sys.IoError { .. } => () }
+            let resp = title.clone()
+            resp.push("\t")
+            resp.push(path)
+            EmoconHost.apply_response(handle, std.bytes.of_str("OPEN_EDITOR"), std.bytes.of_str(resp))
+        }
+    } else if op == "UPDATESNIP_FILE" && parts.len() >= 3 {
+        let title = unescape_tsv(parts[1])
+        let updated_text = try { std.sys.Fs.read_text(parts[2])? } catch {
+            std.sys.IoError { .. } => "",
+            std.Malformed { .. } => "",
+        }
+        if update_text_snippet_body(mut cfg, title, updated_text) {
+            try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+        }
     } else if op == "TAGS" && parts.len() >= 3 {
         let base_hex = strip_tones(parts[1])
         let tags: Vec<str> = []
@@ -529,11 +850,19 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, raw: str) n
                 tags.push(move t)
             }
         }
-        add_text_snippet(mut cfg, unescape_tsv(parts[1]), unescape_tsv(parts[4]), unescape_tsv(parts[2]), tags)
+        let title = unescape_tsv(parts[1])
+        let t_copy = title.clone()
+        add_text_snippet(mut cfg, title, unescape_tsv(parts[4]), unescape_tsv(parts[2]), tags)
+        undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
+        undo_st.redo = []
         try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
     } else if op == "DELSNIP" && parts.len() >= 2 {
-        remove_text_snippet(mut cfg, unescape_tsv(parts[1]))
-        try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+        let t = unescape_tsv(parts[1])
+        if trash_text_snippet(mut cfg, t) is .Some(_) {
+            undo_st.undo.push(UndoOp { action: "del", kind: "snippet", id: t })
+            undo_st.redo = []
+            try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+        }
     } else if op == "TONE" && parts.len() >= 3 {
         let base_hex = strip_tones(parts[1])
         let ti = try { std.num.parse_u64(parts[2])? } catch {

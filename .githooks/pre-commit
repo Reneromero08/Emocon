@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "[pre-commit] 1/3 Checking runtime C code for forbidden shellouts (xdotool/xclip/xsel/wl-copy)..."
+if grep -rnE "xdotool|xclip|xsel|wl-copy|wl-paste" c/; then
+    echo "FAIL: Forbidden runtime tool invocation found in c/. Use native IBus/GNOME bridge or GTK APIs." >&2
+    exit 1
+fi
+
+echo "[pre-commit] 2/3 Running Blood unit & font tests (make test)..."
+make test
+
+echo "[pre-commit] 3/3 Running Xvfb UI governance suite (make test-ui)..."
+make test-ui
+
+echo "[pre-commit] All governance checks passed."

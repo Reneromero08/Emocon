@@ -365,7 +365,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 scp.push("/ui_shortcuts.png")
                 capture_png(wid, scp)
             }
-            // Click Back arrow on Shortcuts view -> returns straight to main menu
+            // Click Back arrow on Shortcuts view -> returns to Settings (webpage stack!)
             let bx = i64_str(gsc.x + 29)
             let by = i64_str(gsc.y + 88)
             let bcmd = "xdotool mousemove --sync "
@@ -375,6 +375,25 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
             bcmd.push(" click 1")
             let _ = run_sh(bcmd)
             sleep_ms(250)
+
+            // Test Large density in Settings (right-most pill of 2nd card, y ~214) -> must NOT overflow 360px!
+            let lx = i64_str(gs.x + gs.w - 60)
+            let ly = i64_str(gs.y + 214)
+            let lcmd = "xdotool mousemove --sync "
+            lcmd.push(lx)
+            lcmd.push(" ")
+            lcmd.push(ly)
+            lcmd.push(" click 1")
+            let _ = run_sh(lcmd)
+            sleep_ms(250)
+
+            // Click Back arrow in Settings -> returns to Main Emoji view with Large density active
+            let _ = run_sh(bcmd)
+            sleep_ms(300)
+            let gl = get_win_geom(wid)
+            if !check_geom_ok("Large", gl) {
+                ok = false
+            }
         }
     }
 
