@@ -596,6 +596,40 @@ fn reply_str(kind: str, s: str) -> Option<HostReply> {
     .Some(HostReply { kind: kind.clone(), payload: std.bytes.of_str(s) })
 }
 
+fn rename_undo_ops(mut undo_st: UndoState, kind: str, old_id: str, new_id: str) {
+    if old_id == new_id {
+        return
+    }
+    // Only ops pointing to an active item (undo of "add", redo of "del") should track the rename;
+    // ops pointing to a trashed item (undo of "del", redo of "add") keep the trashed item's id.
+    let nu: Vec<UndoOp> = []
+    for op in undo_st.undo {
+        if op.action == "add" && op.kind == kind && op.id == old_id {
+            nu.push(UndoOp { action: op.action.clone(), kind: op.kind.clone(), id: new_id.clone() })
+        } else {
+            nu.push(op.clone())
+        }
+    }
+    undo_st.undo = move nu
+    let nr: Vec<UndoOp> = []
+    for op in undo_st.redo {
+        if op.action == "del" && op.kind == kind && op.id == old_id {
+            nr.push(UndoOp { action: op.action.clone(), kind: op.kind.clone(), id: new_id.clone() })
+        } else {
+            nr.push(op.clone())
+        }
+    }
+    undo_st.redo = move nr
+}
+
+fn cleanup_evicted_snippet_imgs(cfg: Config, imgs: Vec<str>) needs { std.sys.Fs } {
+    for img_path in imgs {
+        if !is_image_path_referenced(cfg, img_path) {
+            let _ = try { std.sys.Fs.remove(img_path)? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+}
+
 pub fn handle_host_cmd(
     cat: Catalog,
     mut cfg: Config,
@@ -742,28 +776,44 @@ pub fn handle_host_cmd(
             }
         }
     } else if op == "RENAMESNIP" && parts.len() >= 5 {
+        let old_title = unescape_tsv(parts[1])
         let tags: Vec<str> = []
         for p in unescape_tsv(parts[4]).split(",") {
             let t = ascii_lower(p.trim())
             if !t.is_empty() { tags.push(move t) }
         }
-        if update_text_snippet_meta(mut cfg, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags) {
+        if update_text_snippet_meta(mut cfg, old_title, unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags) is .Some(final_title) {
+            rename_undo_ops(mut undo_st, "snippet", old_title, final_title)
             try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
         }
     } else if op == "VIEW_CLIP" && parts.len() >= 2 {
-        let path = clip_file_path(clip_dir, parts[1])
-        let resp = "clip:"
-        resp.push(parts[1])
-        resp.push("\t")
-        resp.push(path)
-        return reply_str("OPEN_EDITOR", resp)
+        let body = load_clip_text(clip_dir, parts[1])
+        if !body.is_empty() {
+            let edit_dir = std.path.join(clip_dir, "edit")
+            let _ = try { std.sys.Fs.make_dir_all(edit_dir)? } catch { std.sys.IoError { .. } => () }
+            let fname = "clip-"
+            fname.push(parts[1])
+            fname.push(".txt")
+            let path = std.path.join(edit_dir, fname)
+            let _ = try { std.sys.write_text(path, body)? } catch { std.sys.IoError { .. } => () }
+            let resp = "clip\t"
+            resp.push(parts[1])
+            resp.push("\t")
+            resp.push(path)
+            return reply_str("OPEN_EDITOR", resp)
+        }
     } else if op == "VIEW_CLIP_IMG" && parts.len() >= 2 {
         let path = clip_media_path(clip_dir, parts[1], true)
-        let resp = "\t"
+        let resp = "none\t\t"
         resp.push(path)
         return reply_str("OPEN_EDITOR", resp)
-    } else if op == "UPDATECLIP_FILE" && parts.len() >= 2 {
-        let _ = refresh_clip_from_disk(clip_dir, mut clip_idx, parts[1])
+    } else if op == "UPDATECLIP_FILE" && parts.len() >= 3 {
+        let old_id = parts[1]
+        if refresh_clip_from_edit_file(clip_dir, mut clip_idx, old_id, parts[2], cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES) is .Some(new_id) {
+            rename_undo_ops(mut undo_st, "clip", old_id, new_id)
+            return reply_str("EDIT_WATCH_ID", new_id)
+        }
+        return reply_str("STATUS", "Clipboard edit skipped (empty or over 50 MB limit)")
     } else if op == "UNDO" {
         if undo_st.undo.is_empty() {
             return reply_str("STATUS", "Nothing to undo")
@@ -773,15 +823,24 @@ pub fn handle_host_cmd(
         undo_st.undo = undo_st.undo.slice(0, last_idx)
         let was_add = (op_it.action == "add")
         let ok = if was_add {
-            let r = trash_text_snippet(mut cfg, op_it.id) is .Some(_)
-            if r { try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () } }
-            r
+            let tr = trash_text_snippet(mut cfg, op_it.id)
+            if tr.trashed is .Some(_) {
+                cleanup_evicted_snippet_imgs(cfg, tr.evicted_imgs)
+                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                true
+            } else {
+                false
+            }
         } else if op_it.kind == "clip" {
             restore_clip_item(clip_dir, mut clip_idx, op_it.id, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
         } else {
-            let r = restore_text_snippet(mut cfg, op_it.id)
-            if r { try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () } }
-            r
+            if restore_text_snippet(mut cfg, op_it.id) is .Some(restored_title) {
+                op_it.id = restored_title
+                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                true
+            } else {
+                false
+            }
         }
         if ok {
             undo_st.redo.push(move op_it)
@@ -797,15 +856,24 @@ pub fn handle_host_cmd(
         undo_st.redo = undo_st.redo.slice(0, last_idx)
         let was_add = (op_it.action == "add")
         let ok = if was_add {
-            let r = restore_text_snippet(mut cfg, op_it.id)
-            if r { try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () } }
-            r
+            if restore_text_snippet(mut cfg, op_it.id) is .Some(restored_title) {
+                op_it.id = restored_title
+                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                true
+            } else {
+                false
+            }
         } else if op_it.kind == "clip" {
             trash_clip_item(clip_dir, mut clip_idx, op_it.id)
         } else {
-            let r = trash_text_snippet(mut cfg, op_it.id) is .Some(_)
-            if r { try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () } }
-            r
+            let tr = trash_text_snippet(mut cfg, op_it.id)
+            if tr.trashed is .Some(_) {
+                cleanup_evicted_snippet_imgs(cfg, tr.evicted_imgs)
+                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                true
+            } else {
+                false
+            }
         }
         if ok {
             undo_st.undo.push(move op_it)
@@ -816,7 +884,7 @@ pub fn handle_host_cmd(
         if parts[1] == "trash_clip" || parts[1] == "trash_clip_img" {
             let _ = restore_clip_item(clip_dir, mut clip_idx, parts[2], cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
         } else {
-            if restore_text_snippet(mut cfg, unescape_tsv(parts[2])) {
+            if restore_text_snippet(mut cfg, unescape_tsv(parts[2])) is .Some(_) {
                 try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
             }
         }
@@ -832,12 +900,7 @@ pub fn handle_host_cmd(
             try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
         }
     } else if op == "TRASH_EMPTY" {
-        let imgs = empty_snippet_trash(mut cfg)
-        for img_path in imgs {
-            if !is_image_path_referenced(cfg, img_path) {
-                let _ = try { std.sys.Fs.remove(img_path)? } catch { std.sys.IoError { .. } => () }
-            }
-        }
+        cleanup_evicted_snippet_imgs(cfg, empty_snippet_trash(mut cfg))
         empty_clip_trash(clip_dir, mut clip_idx)
         try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
     } else if op == "EDIT_SNIP" && parts.len() >= 2 {
@@ -852,7 +915,7 @@ pub fn handle_host_cmd(
             }
         }
         if is_img && !body.is_empty() {
-            let resp = "\t"
+            let resp = "none\t\t"
             resp.push(body)
             return reply_str("OPEN_EDITOR", resp)
         } else if !body.is_empty() {
@@ -862,7 +925,8 @@ pub fn handle_host_cmd(
             fname.push(".txt")
             let path = std.path.join(edit_dir, fname)
             let _ = try { std.sys.write_text(path, body)? } catch { std.sys.IoError { .. } => () }
-            let resp = escape_tsv(title)
+            let resp = "snippet\t"
+            resp.push(escape_tsv(title))
             resp.push("\t")
             resp.push(path)
             return reply_str("OPEN_EDITOR", resp)
@@ -923,7 +987,9 @@ pub fn handle_host_cmd(
         }
     } else if op == "DELSNIP" && parts.len() >= 2 {
         let t = unescape_tsv(parts[1])
-        if trash_text_snippet(mut cfg, t) is .Some(_) {
+        let tr = trash_text_snippet(mut cfg, t)
+        if tr.trashed is .Some(_) {
+            cleanup_evicted_snippet_imgs(cfg, tr.evicted_imgs)
             undo_st.undo.push(UndoOp { action: "del", kind: "snippet", id: t })
             undo_st.redo = []
             try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }

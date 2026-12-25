@@ -228,6 +228,13 @@ fn is_id_in_trash(idx: ClipIndex, id: str) -> bool {
     false
 }
 
+fn is_id_active(idx: ClipIndex, id: str) -> bool {
+    for it in idx.items {
+        if it.id == id { return true }
+    }
+    false
+}
+
 pub fn enforce_clip_limits(dir: str, mut idx: ClipIndex, limit: u64, max_total_bytes: u64) needs { std.sys.Fs } {
     let max_items = if limit == 0 { DEFAULT_CLIP_LIMIT } else { limit }
     let budget = if max_total_bytes == 0 { MAX_CLIP_CACHE_BYTES } else { max_total_bytes }
@@ -419,7 +426,7 @@ pub fn trash_clip_item(dir: str, mut idx: ClipIndex, id: str) -> bool needs { st
             if t.id != it.id {
                 if next_trash.len() < 25 {
                     next_trash.push(t.clone())
-                } else {
+                } else if !is_id_active(idx, t.id) {
                     let _ = try { std.sys.Fs.remove(clip_media_path(dir, t.id, t.is_image))? } catch { std.sys.IoError { .. } => () }
                 }
             }
@@ -468,12 +475,7 @@ pub fn purge_trashed_clip(dir: str, mut idx: ClipIndex, id: str) needs { std.sys
         }
     }
     idx.trash = move kept
-    let still_active = for it in idx.items {
-        if it.id == id { break true }
-    } else {
-        false
-    }
-    if !still_active {
+    if !is_id_active(idx, id) {
         let _ = try { std.sys.Fs.remove(clip_media_path(dir, id, was_img))? } catch { std.sys.IoError { .. } => () }
     }
     save_clip_index(dir, idx)
@@ -481,12 +483,7 @@ pub fn purge_trashed_clip(dir: str, mut idx: ClipIndex, id: str) needs { std.sys
 
 pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
     for t in idx.trash {
-        let still_active = for it in idx.items {
-            if it.id == t.id { break true }
-        } else {
-            false
-        }
-        if !still_active {
+        if !is_id_active(idx, t.id) {
             let _ = try { std.sys.Fs.remove(clip_media_path(dir, t.id, t.is_image))? } catch { std.sys.IoError { .. } => () }
         }
     }
@@ -494,35 +491,73 @@ pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
     save_clip_index(dir, idx)
 }
 
-pub fn refresh_clip_from_disk(dir: str, mut idx: ClipIndex, id: str) -> bool needs { std.sys.Fs } {
-    let text = load_clip_text(dir, id)
-    if text.trim().is_empty() {
-        return false
+pub fn refresh_clip_from_edit_file(
+    dir: str,
+    mut idx: ClipIndex,
+    id: str,
+    edit_path: str,
+    limit: u64,
+    max_total_bytes: u64,
+) -> Option<str> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(edit_path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
     }
-    let preview = make_clip_preview(text)
-    let updated = false
-    let next: Vec<ClipItem> = []
+    if text.trim().is_empty() {
+        return .None
+    }
+    let max_items = if limit == 0 { DEFAULT_CLIP_LIMIT } else { limit }
+    let budget = if max_total_bytes == 0 { MAX_CLIP_CACHE_BYTES } else { max_total_bytes }
+
+    let found = false
+    let was_pinned = false
+    let new_id = fnv1a_hex(std.bytes.of_str(text))
+    let dup_pinned = false
     for it in idx.items {
         if it.id == id && !it.is_image {
-            next.push(ClipItem {
-                id: it.id.clone(),
-                preview: preview.clone(),
-                bytes: text.len(),
-                pinned: it.pinned,
-                is_image: it.is_image,
-                width: it.width,
-                height: it.height,
-            })
-            updated = true
-        } else {
-            next.push(it.clone())
+            found = true
+            was_pinned = it.pinned
+        } else if it.id == new_id && !it.is_image {
+            dup_pinned = it.pinned
         }
     }
-    if updated {
-        idx.items = move next
-        save_clip_index(dir, idx)
+    if !found {
+        return .None
     }
-    updated
+    let merged_pinned = was_pinned || dup_pinned
+    if !merged_pinned && text.len() > budget {
+        return .None
+    }
+    let preview = make_clip_preview(text)
+    if preview.is_empty() {
+        return .None
+    }
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return .None }
+    let _ = try { std.sys.write_text(clip_file_path(dir, new_id), text)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let next: Vec<ClipItem> = [ClipItem {
+        id: new_id.clone(),
+        preview: preview,
+        bytes: text.len(),
+        pinned: merged_pinned,
+        is_image: false,
+        width: 0,
+        height: 0,
+    }]
+    for it in idx.items {
+        if (it.id == id || it.id == new_id) && !it.is_image {
+            continue
+        }
+        next.push(it.clone())
+    }
+    idx.items = move next
+    if new_id != id && !is_id_in_trash(idx, id) {
+        let _ = try { std.sys.Fs.remove(clip_file_path(dir, id))? } catch { std.sys.IoError { .. } => () }
+    }
+    enforce_clip_limits(dir, mut idx, max_items, budget)
+    save_clip_index(dir, idx)
+    .Some(new_id)
 }
 
 pub fn clear_clip_history(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {

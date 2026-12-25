@@ -276,7 +276,7 @@ test "config_sanitization_corruption_recovery_and_snippets_lifecycle" {
         // 2. Default starter snippet stays deleted once trashed & purged
         let cfg = sanitize_config(Config {})
         let def_title = cfg.text_snippets[0].title.clone()
-        assert trash_text_snippet(mut cfg, def_title) is .Some(_)
+        assert trash_text_snippet(mut cfg, def_title).trashed is .Some(_)
         let _ = purge_trashed_snippet(mut cfg, def_title)
         let after_del = sanitize_config(move cfg)
         assert after_del.text_snippets.is_empty()
@@ -289,16 +289,29 @@ test "config_sanitization_corruption_recovery_and_snippets_lifecycle" {
         assert toggle_pin(mut cfg2, "snippet", "Alpha")
         record_recent(mut cfg2, "snippet", "Alpha")
         // Renaming Alpha -> Beta must NOT delete Beta; Alpha gets uniquified to "Beta (2)"
-        assert update_text_snippet_meta(mut cfg2, "Alpha", "Beta", "Work", ["renamed"])
+        assert update_text_snippet_meta(mut cfg2, "Alpha", "Beta", "Work", ["renamed"]) == .Some("Beta (2)")
         assert has_snippet_title(cfg2, "Beta")
         assert has_snippet_title(cfg2, "Beta (2)")
         assert is_pinned(cfg2, "snippet", "Beta (2)")
         assert !is_pinned(cfg2, "snippet", "Alpha")
 
+        // Restoring a trashed snippet whose title collides with an active snippet NEVER overwrites the active one
+        add_text_snippet(mut cfg2, "Note", "Old body v1", "Work", [])
+        assert trash_text_snippet(mut cfg2, "Note").trashed is .Some(_)
+        add_text_snippet(mut cfg2, "Note", "Active body v2", "Work", [])
+        assert restore_text_snippet(mut cfg2, "Note") == .Some("Note (2)")
+        let saw_v1 = false
+        let saw_v2 = false
+        for sn in cfg2.text_snippets {
+            if sn.title == "Note" && sn.text == "Active body v2" { saw_v2 = true }
+            if sn.title == "Note (2)" && sn.text == "Old body v1" { saw_v1 = true }
+        }
+        assert saw_v1 && saw_v2
+
         // Image snippet body must NOT be overwritten by update_text_snippet_body
         add_image_snippet(mut cfg2, "Shot", "/tmp/shot.png", 800, 600, "Images", ["ui"])
         assert !update_text_snippet_body(mut cfg2, "Shot", "corrupted text")
-        assert update_text_snippet_meta(mut cfg2, "Shot", "Shot Renamed", "", ["screen"])
+        assert update_text_snippet_meta(mut cfg2, "Shot", "Shot Renamed", "", ["screen"]) == .Some("Shot Renamed")
         let found_cat = ""
         for sn in cfg2.text_snippets {
             if sn.title == "Shot Renamed" { found_cat = sn.category.clone() }
@@ -410,19 +423,46 @@ test "clipboard_disk_backed_budget_unpin_trash_and_orphan_recovery" {
         assert !search_clip_items(idx, "hello world").is_empty()
         assert !search_clip_items(idx, "1920").is_empty()
 
-        // Live disk refresh updates text clip, never corrupts image clip
+        // Content-addressed edit file refresh re-IDs text clip, preserves edits across re-copy, enforces budget, never corrupts images
         let txt_id = idx.items[0].id.clone()
-        let _ = try { std.sys.write_text(clip_file_path(dir, txt_id), "edited live text")? } catch { std.sys.IoError { .. } => () }
-        assert refresh_clip_from_disk(dir, mut idx, txt_id)
+        let edit_tmp = std.path.join(dir, ".edit-test.txt")
+        let _ = try { std.sys.write_text(edit_tmp, "edited live text")? } catch { std.sys.IoError { .. } => () }
+        let new_txt_id = refresh_clip_from_edit_file(dir, mut idx, txt_id, edit_tmp, 25, MAX_CLIP_CACHE_BYTES) ?? ""
+        assert !new_txt_id.is_empty() && new_txt_id != txt_id
+        assert idx.items[0].id == new_txt_id
         assert idx.items[0].preview == "edited live text"
-        assert !refresh_clip_from_disk(dir, mut idx, img_id)
+        assert load_clip_text(dir, new_txt_id) == "edited live text"
+        assert load_clip_text(dir, txt_id).is_empty()
+        assert refresh_clip_from_edit_file(dir, mut idx, img_id, edit_tmp, 25, MAX_CLIP_CACHE_BYTES) is .None
+        // Oversized unpinned edit rejected by byte budget without clobbering
+        let _ = try { std.sys.write_text(edit_tmp, "way-too-large-for-12-byte-budget")? } catch { std.sys.IoError { .. } => () }
+        assert refresh_clip_from_edit_file(dir, mut idx, new_txt_id, edit_tmp, 25, 12) is .None
+        assert load_clip_text(dir, new_txt_id) == "edited live text"
+        let _ = try { std.sys.Fs.remove(edit_tmp)? } catch { std.sys.IoError { .. } => () }
+        txt_id = new_txt_id
 
-        // 7. Trash, restore, purge, and orphan crash-recovery pruning
+        // 7. Trash, restore, >25 trash overflow preserving active re-copied file, and orphan crash-recovery pruning
         assert trash_clip_item(dir, mut idx, txt_id)
         assert idx.trash.len() == 1
         assert restore_clip_item(dir, mut idx, txt_id, 25, MAX_CLIP_CACHE_BYTES)
         assert idx.trash.is_empty()
         assert idx.items[0].id == txt_id
+
+        // Trash an item, re-copy + pin the SAME content, then overflow trash > 25: active file must survive!
+        assert ingest_clip_text(dir, mut idx, "survivor clip text", 50)
+        let surv_id = idx.items[0].id.clone()
+        assert trash_clip_item(dir, mut idx, surv_id)
+        assert ingest_clip_text(dir, mut idx, "survivor clip text", 50)
+        assert toggle_clip_pin(dir, mut idx, surv_id, 50, MAX_CLIP_CACHE_BYTES)
+        for oi in 0..27 {
+            let s = "overflow-clip-"
+            s.push(std.json.encode(oi))
+            assert ingest_clip_text(dir, mut idx, s, 50)
+            let oid = idx.items[0].id.clone()
+            assert trash_clip_item(dir, mut idx, oid)
+        }
+        assert idx.trash.len() == 25
+        assert load_clip_text(dir, surv_id) == "survivor clip text"
 
         // Create orphan files + a nested snippets/keep.png that must NOT be deleted
         let orphan_txt = std.path.join(dir, "00000000deadbeef.txt")
@@ -496,19 +536,62 @@ test "host_protocol_end_to_end_edge_cases" {
         let (ek, ep) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, cmd_edit))
         assert ek == "OPEN_EDITOR"
         let eparts = ep.split("\t")
-        assert eparts.len() == 2
-        assert unescape_tsv(eparts[0]) == bs_title
-        let _ = try { std.sys.write_text(eparts[1], "Updated body from editor!")? } catch { std.sys.IoError { .. } => () }
+        assert eparts.len() == 3
+        assert eparts[0] == "snippet"
+        assert unescape_tsv(eparts[1]) == bs_title
+        let _ = try { std.sys.write_text(eparts[2], "Updated body from editor!")? } catch { std.sys.IoError { .. } => () }
         let cmd_upd = "UPDATESNIP_FILE\t"
         cmd_upd.push(escape_tsv(bs_title))
         cmd_upd.push("\t")
-        cmd_upd.push(eparts[1])
+        cmd_upd.push(eparts[2])
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, cmd_upd)
         let updated_ok = false
         for sn in cfg.text_snippets {
             if sn.title == bs_title && sn.text == "Updated body from editor!" { updated_ok = true }
         }
         assert updated_ok
+
+        // 2b. Snippet literally titled "clip:notes" must emit kind="snippet" (never misrouted to clip!)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "ADDSNIP\tclip:notes\tWork\t\tInitial clip-prefix snippet")
+        let (ck_ed, cp_ed) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "EDIT_SNIP\tclip:notes"))
+        assert ck_ed == "OPEN_EDITOR"
+        let cparts = cp_ed.split("\t")
+        assert cparts.len() == 3
+        assert cparts[0] == "snippet" && cparts[1] == "clip:notes"
+        let _ = try { std.sys.write_text(cparts[2], "Updated clip-prefix snippet")? } catch { std.sys.IoError { .. } => () }
+        let cupd = "UPDATESNIP_FILE\tclip:notes\t"; cupd.push(cparts[2])
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, cupd)
+        let cp_ok = false
+        for sn in cfg.text_snippets {
+            if sn.title == "clip:notes" && sn.text == "Updated clip-prefix snippet" { cp_ok = true }
+        }
+        assert cp_ok
+
+        // 2c. VIEW_CLIP stages edit file; UPDATECLIP_FILE re-IDs + preserves edits when original is re-copied + supports repeated saves
+        assert ingest_clip_text(clip_dir, mut clip_idx, "original clip body", 25)
+        let orig_clip_id = clip_idx.items[0].id.clone()
+        let _ = toggle_clip_pin(clip_dir, mut clip_idx, orig_clip_id, 25, MAX_CLIP_CACHE_BYTES)
+        let vc_cmd = "VIEW_CLIP\t"; vc_cmd.push(orig_clip_id)
+        let (vck, vcp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, vc_cmd))
+        assert vck == "OPEN_EDITOR"
+        let vcparts = vcp.split("\t")
+        assert vcparts.len() == 3 && vcparts[0] == "clip" && vcparts[1] == orig_clip_id
+        let _ = try { std.sys.write_text(vcparts[2], "edited pinned clip v1")? } catch { std.sys.IoError { .. } => () }
+        let ucf1 = "UPDATECLIP_FILE\t"; ucf1.push(orig_clip_id); ucf1.push("\t"); ucf1.push(vcparts[2])
+        let (wk1, wp1) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, ucf1))
+        assert wk1 == "EDIT_WATCH_ID" && !wp1.is_empty() && wp1 != orig_clip_id
+        assert is_clip_pinned(clip_idx, wp1)
+        // Re-copying original text adds a separate item and NEVER overwrites our edited pinned clip!
+        assert ingest_clip_text(clip_dir, mut clip_idx, "original clip body", 25)
+        assert load_clip_text(clip_dir, wp1) == "edited pinned clip v1"
+        assert load_clip_text(clip_dir, orig_clip_id) == "original clip body"
+        // Second Ctrl+S using returned EDIT_WATCH_ID updates cleanly again
+        let _ = try { std.sys.write_text(vcparts[2], "edited pinned clip v2")? } catch { std.sys.IoError { .. } => () }
+        let ucf2 = "UPDATECLIP_FILE\t"; ucf2.push(wp1); ucf2.push("\t"); ucf2.push(vcparts[2])
+        let (wk2, wp2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, ucf2))
+        assert wk2 == "EDIT_WATCH_ID" && !wp2.is_empty() && wp2 != wp1
+        assert load_clip_text(clip_dir, wp2) == "edited pinned clip v2"
+        assert is_clip_pinned(clip_idx, wp2)
 
         // 3. Quick-saving two text clips with identical 40-byte prefix NEVER overwrites!
         assert ingest_clip_text(clip_dir, mut clip_idx, "https://github.com/Reneromero08/Emocon/pull/1 first version", 25)
@@ -607,6 +690,69 @@ test "host_protocol_end_to_end_edge_cases" {
         let (uk2, up2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "UNDO"))
         assert uk2 == "STATUS" && up2.contains("Undid delete")
         assert clip_idx.trash.is_empty()
+
+        // 5b. RENAMESNIP updates undo/redo stack so Ctrl+Z still works after renaming!
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "ADDSNIP\tBeforeRename\tWork\t\tBody")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "RENAMESNIP\tBeforeRename\tAfterRename\tWork\trenamed")
+        assert has_snippet_title(cfg, "AfterRename")
+        let (uk_ren, up_ren) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "UNDO"))
+        assert uk_ren == "STATUS" && up_ren.contains("Undid add")
+        assert !has_snippet_title(cfg, "AfterRename")
+        let (rk_ren, rp_ren) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "REDO"))
+        assert rk_ren == "STATUS" && rp_ren.contains("Redid add")
+        assert has_snippet_title(cfg, "AfterRename")
+        // Deleting then undoing then renaming then redoing delete also tracks the new title!
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "DELSNIP\tAfterRename")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "UNDO")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "RENAMESNIP\tAfterRename\tAfterRename2\tWork\trenamed")
+        let (rk_ren2, rp_ren2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "REDO"))
+        assert rk_ren2 == "STATUS" && rp_ren2.contains("Redid delete")
+        assert !has_snippet_title(cfg, "AfterRename2")
+
+        // 5c. UNDO delete when an active snippet now holds the same title: restores uniquified AND REDO deletes the uniquified one!
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "ADDSNIP\tCollideTitle\tWork\t\tOriginal V1")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "DELSNIP\tCollideTitle")
+        add_text_snippet(mut cfg, "CollideTitle", "Fresh Active V2", "Work", [])
+        let (uk_col, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "UNDO"))
+        assert uk_col == "STATUS"
+        assert has_snippet_title(cfg, "CollideTitle")
+        assert has_snippet_title(cfg, "CollideTitle (2)")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "REDO")
+        assert has_snippet_title(cfg, "CollideTitle")
+        assert !has_snippet_title(cfg, "CollideTitle (2)")
+
+        // 5d. Evicting an image snippet from >25-item snippet trash unlinks its unreferenced PNG!
+        let ev_png = std.path.join(clip_dir, "snippets/evict-test.png")
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(clip_dir, "snippets"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.write(ev_png, fake_png1)? } catch { std.sys.IoError { .. } => () }
+        add_image_snippet(mut cfg, "EvictImg", ev_png, 320, 240, "Images", [])
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "DELSNIP\tEvictImg")
+        assert (try { std.sys.Fs.exists(ev_png)? } catch { std.sys.IoError { .. } => false })
+        for ei in 0..26 {
+            let tn = "EvictFiller-"
+            tn.push(std.json.encode(ei))
+            add_text_snippet(mut cfg, tn, "filler body", "Work", [])
+            let dc = "DELSNIP\t"; dc.push(tn)
+            let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, dc)
+        }
+        assert !(try { std.sys.Fs.exists(ev_png)? } catch { std.sys.IoError { .. } => true })
+
+        // 5e. Long >600-byte snippet title works without truncation across ADDSNIP/PIN/INFO/EDIT_SNIP/DELSNIP/UNDO
+        let long_buf = std.bytes.Bytes.with_capacity(640)
+        for _ in 0..64 { long_buf.push_str("LongTitleX") }
+        let long_title = try { long_buf.to_str()? } catch { std.Malformed { .. } => "LongTitleFallback" }
+        assert long_title.len() == 640
+        let la = "ADDSNIP\t"; la.push(long_title); la.push("\tWork\tlong\tBody of long-titled snippet")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, la)
+        assert has_snippet_title(cfg, long_title)
+        let lp = "PIN\tsnippet\t"; lp.push(long_title)
+        let (lpk, lpp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, lp))
+        assert lpk == "PIN" && lpp == "1"
+        let ld = "DELSNIP\t"; ld.push(long_title)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, ld)
+        assert !has_snippet_title(cfg, long_title)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_clean, cfg_path, clip_dir, "UNDO")
+        assert has_snippet_title(cfg, long_title)
 
         // 6. TONE & TAGS on toned FE0F emoji (270D 1F3FB -> canonical 270D FE0F)
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut undo_st, cfg_path, clip_dir, "TONE\t270D 1F3FB\t3")

@@ -278,7 +278,23 @@ bool emocon_bridge_focus_last(void) {
 }
 
 bool emocon_bridge_paste_clipboard(void) {
-    return bridge_insert_text_fast("__EMOCON_PASTE_CLIPBOARD__");
+    if (!getenv("WAYLAND_DISPLAY")) return false;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return false;
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "PasteClipboard",
+        NULL, G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
+    if (err) {
+        g_error_free(err);
+        return false;
+    }
+    gboolean ok = FALSE;
+    if (res) {
+        g_variant_get(res, "(b)", &ok);
+        g_variant_unref(res);
+    }
+    return ok ? true : false;
 }
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {

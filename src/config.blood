@@ -326,7 +326,12 @@ pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, t
     cfg.text_snippets = move next
 }
 
-pub fn trash_text_snippet(mut cfg: Config, title: str) -> Option<TextSnippet> {
+pub struct TrashSnippetRes {
+    pub trashed: Option<TextSnippet>
+    pub evicted_imgs: Vec<str> = []
+}
+
+pub fn trash_text_snippet(mut cfg: Config, title: str) -> TrashSnippetRes {
     let removed: Option<TextSnippet> = .None
     let kept: Vec<TextSnippet> = []
     for it in cfg.text_snippets {
@@ -338,19 +343,22 @@ pub fn trash_text_snippet(mut cfg: Config, title: str) -> Option<TextSnippet> {
     }
     if removed is .Some(sn) {
         cfg.text_snippets = move kept
+        let evicted: Vec<str> = []
         let next_trash: Vec<TextSnippet> = [sn.clone()]
         for t in cfg.snippet_trash {
             if t.title != sn.title && next_trash.len() < 25 {
                 next_trash.push(t.clone())
+            } else if t.is_image && !t.text.is_empty() {
+                evicted.push(t.text.clone())
             }
         }
         cfg.snippet_trash = move next_trash
-        return .Some(sn)
+        return TrashSnippetRes { trashed: .Some(sn), evicted_imgs: move evicted }
     }
-    .None
+    TrashSnippetRes { trashed: .None, evicted_imgs: [] }
 }
 
-pub fn restore_text_snippet(mut cfg: Config, title: str) -> bool {
+pub fn restore_text_snippet(mut cfg: Config, title: str) -> Option<str> {
     let found: Option<TextSnippet> = .None
     let kept_trash: Vec<TextSnippet> = []
     for t in cfg.snippet_trash {
@@ -362,16 +370,27 @@ pub fn restore_text_snippet(mut cfg: Config, title: str) -> bool {
     }
     if found is .Some(sn) {
         cfg.snippet_trash = move kept_trash
-        let next: Vec<TextSnippet> = [sn.clone()]
+        let final_title = if has_snippet_title(cfg, sn.title) {
+            unique_snippet_title(cfg, sn.title)
+        } else {
+            sn.title.clone()
+        }
+        let next: Vec<TextSnippet> = [TextSnippet {
+            title: final_title.clone(),
+            text: sn.text.clone(),
+            category: sn.category.clone(),
+            tags: sn.tags.clone(),
+            is_image: sn.is_image,
+            width: sn.width,
+            height: sn.height,
+        }]
         for it in cfg.text_snippets {
-            if it.title != sn.title {
-                next.push(it.clone())
-            }
+            next.push(it.clone())
         }
         cfg.text_snippets = move next
-        return true
+        return .Some(final_title)
     }
-    false
+    .None
 }
 
 pub fn purge_trashed_snippet(mut cfg: Config, title: str) -> Option<str> {
@@ -468,10 +487,10 @@ pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64,
     cfg.text_snippets = move next
 }
 
-pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str, category: str, tags: Vec<str>) -> bool {
+pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str, category: str, tags: Vec<str>) -> Option<str> {
     let raw_nt = new_title.trim()
     if raw_nt.is_empty() {
-        return false
+        return .None
     }
     let nt = if raw_nt != old_title && has_snippet_title(cfg, raw_nt) {
         unique_snippet_title(cfg, raw_nt)
@@ -520,8 +539,9 @@ pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str,
             }
             cfg.recent_items = move nrecs
         }
+        return .Some(nt)
     }
-    updated
+    .None
 }
 
 pub fn set_emoji_tone(mut cfg: Config, base_hex: str, tone_idx: u64) {

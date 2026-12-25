@@ -34,7 +34,8 @@ typedef struct {
     GFileMonitor *css_monitor;
     GFileMonitor *edit_monitor;
     char *edit_path;
-    char edit_snip_title[512];
+    char *edit_watch_key;
+    bool edit_is_clip;
     guint tick_id;
     guint sigusr1_id;
     guint edit_debounce_id;
@@ -69,9 +70,9 @@ typedef struct {
     GtkWidget *sheet_add_cat_entry;
     GtkWidget *sheet_add_body_view;
     char sheet_kind[32];
-    char sheet_val_id[512];
-    char sheet_chars[512];
-    char sheet_hover[512];
+    char *sheet_val_id;
+    char *sheet_chars;
+    char *sheet_hover;
 
     GtkWidget *footer_label;
     GtkWidget *settings_btn;
@@ -164,7 +165,7 @@ void emocon_apply_theme(AppCtx *ctx);
 void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in);
 void emocon_sync_cols_for_width(AppCtx *ctx, int w);
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool invert_close);
-void emocon_open_in_editor(AppCtx *ctx, const char *path, const char *watch_snip_title);
+void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const char *watch_key);
 void emocon_activate_window_for_typing(AppCtx *ctx, guint32 ev_time);
 void emocon_on_entry_click_focus(GtkGestureClick *g, int n_press, double x, double y, gpointer data);
 void emocon_update_tab_indicators(AppCtx *ctx);

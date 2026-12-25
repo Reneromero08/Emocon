@@ -10,6 +10,10 @@ if grep -rnEi '\b(loupe|eog|gedit|gnome-text-editor|pineapple)\b' c/; then
     echo "FAIL: Hardcoded external application name found in c/. Use XDG OpenURI portal or GtkFileLauncher." >&2
     exit 1
 fi
+if grep -rn "__EMOCON_PASTE_CLIPBOARD__" c/ gnome-extension/; then
+    echo "FAIL: Magic string paste trigger found; use dedicated D-Bus PasteClipboard method." >&2
+    exit 1
+fi
 
 echo "[pre-commit] 2/7 Checking namespace hygiene, 100% Blood repo, and CSS palette hygiene..."
 if git ls-files | xargs -r grep -nE 'io\.github\.[a-zA-Z0-9_-]+\.Emocon|emocon-bridge@[a-zA-Z0-9_-]+' 2>/dev/null \

@@ -42,7 +42,7 @@ void emocon_on_sheet_pin_result(AppCtx *ctx, bool pinned) {
         else gtk_widget_remove_css_class(ctx->sheet_pin_btn, "pinned");
     }
     char msg[160];
-    snprintf(msg, sizeof(msg), "%s  %s", ctx->sheet_chars, pinned ? "Pinned ★" : "Unpinned");
+    snprintf(msg, sizeof(msg), "%s  %s", ctx->sheet_chars ? ctx->sheet_chars : "", pinned ? "Pinned ★" : "Unpinned");
     emocon_utf8_truncate(msg, sizeof(msg) - 1);
     gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
     if (strcmp(ctx->page, "emoji") == 0 && ctx->query[0] == '\0'
@@ -55,7 +55,7 @@ static void on_sheet_delete_snippet(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
     char *ev = emocon_escape_tsv(ctx->sheet_val_id);
-    if (strcmp(ctx->sheet_kind, "clip") == 0) {
+    if (strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0) {
         emocon_queue_cmdf(ctx, "CLIP_DEL\t%s", ev);
         g_free(ev);
         emocon_dismiss_action_sheet(ctx);
@@ -109,7 +109,7 @@ static void on_sheet_save_tags(GtkWidget *w, gpointer data) {
     if (!ctx->sheet_tags_entry) return;
     const char *tags = gtk_editable_get_text(GTK_EDITABLE(ctx->sheet_tags_entry));
     char *etags = emocon_escape_tsv(tags ? tags : "");
-    emocon_queue_cmdf(ctx, "TAGS\t%s\t%s", ctx->sheet_val_id, etags);
+    emocon_queue_cmdf(ctx, "TAGS\t%s\t%s", ctx->sheet_val_id ? ctx->sheet_val_id : "", etags);
     g_free(etags);
     gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Custom search tags saved ✓");
     emocon_dismiss_action_sheet(ctx);
@@ -134,14 +134,17 @@ static void on_sheet_add_snippet_submit(GtkWidget *w, gpointer data) {
 }
 
 void emocon_request_item_sheet(AppCtx *ctx, const char *kind, const char *val_id, const char *chars, const char *hover) {
-    snprintf(ctx->sheet_kind, sizeof(ctx->sheet_kind), "%s", kind);
-    snprintf(ctx->sheet_val_id, sizeof(ctx->sheet_val_id), "%s", val_id);
-    snprintf(ctx->sheet_chars, sizeof(ctx->sheet_chars), "%s", chars);
-    snprintf(ctx->sheet_hover, sizeof(ctx->sheet_hover), "%s", hover);
-    char *ev = emocon_escape_tsv(val_id);
-    char *ec = emocon_escape_tsv(chars);
-    char *eh = emocon_escape_tsv(hover);
-    emocon_queue_cmdf(ctx, "INFO\t%s\t%s\t%s\t%s", kind, ev, ec, eh);
+    snprintf(ctx->sheet_kind, sizeof(ctx->sheet_kind), "%s", kind ? kind : "");
+    g_free(ctx->sheet_val_id);
+    ctx->sheet_val_id = g_strdup(val_id ? val_id : "");
+    g_free(ctx->sheet_chars);
+    ctx->sheet_chars = g_strdup(chars ? chars : "");
+    g_free(ctx->sheet_hover);
+    ctx->sheet_hover = g_strdup(hover ? hover : "");
+    char *ev = emocon_escape_tsv(ctx->sheet_val_id);
+    char *ec = emocon_escape_tsv(ctx->sheet_chars);
+    char *eh = emocon_escape_tsv(ctx->sheet_hover);
+    emocon_queue_cmdf(ctx, "INFO\t%s\t%s\t%s\t%s", ctx->sheet_kind, ev, ec, eh);
     g_free(ev);
     g_free(ec);
     g_free(eh);
@@ -181,8 +184,8 @@ static void on_sheet_save_meta(GtkWidget *w, gpointer data) {
 
 void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
     bool pinned = false, is_custom = false;
-    char tags_csv[512] = "";
-    char cat_val[128] = "";
+    char *tags_csv = NULL;
+    char *cat_val = NULL;
     char var_hex[8][64];
     char var_chars[8][64];
     int n_vars = 0;
@@ -192,14 +195,12 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
         if (strncmp(line, "PIN\t", 4) == 0) pinned = (line[4] == '1');
         else if (strncmp(line, "CUSTOM\t", 7) == 0) is_custom = (line[7] == '1');
         else if (strncmp(line, "CAT\t", 4) == 0) {
-            char *uc = emocon_unescape_tsv(line + 4);
-            snprintf(cat_val, sizeof(cat_val), "%s", uc);
-            g_free(uc);
+            g_free(cat_val);
+            cat_val = emocon_unescape_tsv(line + 4);
         }
         else if (strncmp(line, "TAGS\t", 5) == 0) {
-            char *ut = emocon_unescape_tsv(line + 5);
-            snprintf(tags_csv, sizeof(tags_csv), "%s", ut);
-            g_free(ut);
+            g_free(tags_csv);
+            tags_csv = emocon_unescape_tsv(line + 5);
         }
         else if (strncmp(line, "V\t", 2) == 0 && n_vars < 8) {
             char *p1 = line + 2;
@@ -240,7 +241,7 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
         GtkWidget *row1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         GtkWidget *et = gtk_entry_new();
         gtk_entry_set_placeholder_text(GTK_ENTRY(et), "Title");
-        if (!is_clip) gtk_editable_set_text(GTK_EDITABLE(et), ctx->sheet_val_id);
+        if (!is_clip && ctx->sheet_val_id) gtk_editable_set_text(GTK_EDITABLE(et), ctx->sheet_val_id);
         gtk_widget_add_css_class(et, "emocon-search");
         gtk_widget_add_css_class(et, "emocon-tags-entry");
         gtk_widget_set_hexpand(et, TRUE);
@@ -255,7 +256,7 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
 
         GtkWidget *ec = gtk_entry_new();
         gtk_entry_set_placeholder_text(GTK_ENTRY(ec), "Category");
-        gtk_editable_set_text(GTK_EDITABLE(ec), is_clip_img ? "Images" : (is_clip ? "Saved" : (cat_val[0] ? cat_val : (strcmp(ctx->sheet_kind, "snippet_img") == 0 ? "Images" : "AI Prompts"))));
+        gtk_editable_set_text(GTK_EDITABLE(ec), is_clip_img ? "Images" : (is_clip ? "Saved" : ((cat_val && cat_val[0]) ? cat_val : (strcmp(ctx->sheet_kind, "snippet_img") == 0 ? "Images" : "AI Prompts"))));
         gtk_widget_add_css_class(ec, "emocon-search");
         gtk_widget_add_css_class(ec, "emocon-tags-entry");
         gtk_widget_set_size_request(ec, 108, 30);
@@ -271,7 +272,7 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
         GtkWidget *row2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         GtkWidget *eg = gtk_entry_new();
         gtk_entry_set_placeholder_text(GTK_ENTRY(eg), "Search tags (comma-separated)");
-        if (!is_clip && tags_csv[0]) gtk_editable_set_text(GTK_EDITABLE(eg), tags_csv);
+        if (!is_clip && tags_csv && tags_csv[0]) gtk_editable_set_text(GTK_EDITABLE(eg), tags_csv);
         gtk_widget_add_css_class(eg, "emocon-search");
         gtk_widget_add_css_class(eg, "emocon-tags-entry");
         gtk_widget_set_hexpand(eg, TRUE);
@@ -291,6 +292,8 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
         gtk_box_append(GTK_BOX(row2), sbtn);
         gtk_box_append(GTK_BOX(ctx->sheet_card), row2);
 
+        g_free(tags_csv);
+        g_free(cat_val);
         gtk_revealer_set_reveal_child(GTK_REVEALER(ctx->sheet_revealer), TRUE);
         emocon_activate_window_for_typing(ctx, 0);
         gtk_widget_grab_focus(et);
@@ -299,7 +302,7 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
 
     GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     char tbuf[320];
-    snprintf(tbuf, sizeof(tbuf), "%s  %s", ctx->sheet_chars, ctx->sheet_hover);
+    snprintf(tbuf, sizeof(tbuf), "%s  %s", ctx->sheet_chars ? ctx->sheet_chars : "", ctx->sheet_hover ? ctx->sheet_hover : "");
     emocon_utf8_truncate(tbuf, sizeof(tbuf) - 1);
     GtkWidget *tlbl = gtk_label_new(tbuf);
     gtk_widget_add_css_class(tlbl, "emocon-sheet-title");
@@ -353,7 +356,7 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
         GtkWidget *tag_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         GtkWidget *te = gtk_entry_new();
         gtk_entry_set_placeholder_text(GTK_ENTRY(te), "Custom search tags (comma-separated)");
-        gtk_editable_set_text(GTK_EDITABLE(te), tags_csv);
+        gtk_editable_set_text(GTK_EDITABLE(te), tags_csv ? tags_csv : "");
         gtk_widget_add_css_class(te, "emocon-search");
         gtk_widget_add_css_class(te, "emocon-tags-entry");
         gtk_widget_set_hexpand(te, TRUE);
@@ -374,6 +377,8 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
         gtk_box_append(GTK_BOX(ctx->sheet_card), tag_row);
     }
 
+    g_free(tags_csv);
+    g_free(cat_val);
     gtk_revealer_set_reveal_child(GTK_REVEALER(ctx->sheet_revealer), TRUE);
 }
 

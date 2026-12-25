@@ -503,6 +503,31 @@ static void schedule_post_paste_close(AppCtx *ctx) {
     g_timeout_add(delay_ms, delayed_hide_or_quit_cb, ctx);
 }
 
+static void finish_clipboard_paste_delivery(
+    AppCtx *ctx, bool had_focus, bool should_close,
+    const char *pasted_msg, const char *copied_msg)
+{
+    if (emocon_bridge_paste_clipboard()) {
+        if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
+        if (should_close) schedule_post_paste_close(ctx);
+        return;
+    }
+    if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), copied_msg);
+    if (should_close && ctx->keep_in_background) {
+        emocon_hide_or_quit(ctx);
+        return;
+    }
+    /* On X11 without the GNOME Wayland bridge, briefly withdraw Emocon so the WM
+     * returns keyboard focus to the underlying target app, then remap with input=false. */
+    if (had_focus && ctx->xid && !ctx->restoring_focus) {
+        ctx->restoring_focus = true;
+        ctx->has_pre_unmap_pos = emocon_x11_get_window_pos(ctx->xid, &ctx->pre_unmap_x, &ctx->pre_unmap_y);
+        gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+        emocon_x11_withdraw_window(ctx->xid);
+        g_timeout_add(90, remap_after_search_cb, ctx);
+    }
+}
+
 static void deliver_clip_image(AppCtx *ctx, const char *path, bool invert_close) {
     if (!ctx || !path || !*path || getenv("EMOCON_SELFTEST")) return;
     GError *err = NULL;
@@ -518,7 +543,8 @@ static void deliver_clip_image(AppCtx *ctx, const char *path, bool invert_close)
     }
     g_object_unref(tex);
 
-    if (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win))) {
+    bool had_focus = (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win)));
+    if (had_focus) {
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
@@ -526,14 +552,10 @@ static void deliver_clip_image(AppCtx *ctx, const char *path, bool invert_close)
     }
 
     bool should_close = invert_close ? !ctx->close_on_pick : ctx->close_on_pick;
-    if (emocon_bridge_paste_clipboard()) {
-        if (ctx->footer_label) {
-            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Image pasted ✓");
-        }
-        if (should_close) schedule_post_paste_close(ctx);
-    } else if (ctx->footer_label) {
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Image copied · press Ctrl+V to paste");
-    }
+    finish_clipboard_paste_delivery(
+        ctx, had_focus, should_close,
+        "Image pasted ✓",
+        "Image copied · press Ctrl+V to paste");
 }
 
 static void deliver_clip_file(AppCtx *ctx, const char *payload) {
@@ -562,19 +584,18 @@ static void deliver_clip_file(AppCtx *ctx, const char *payload) {
                 gdk_clipboard_set_text(cb, contents);
                 if (disp) gdk_display_flush(disp);
             }
-            if (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win))) {
+            bool had_focus = (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win)));
+            if (had_focus) {
                 ctx->search_active = false;
                 ctx->esc_cleared_search = false;
                 gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
                 if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
             }
             bool should_close = invert_close ? !ctx->close_on_pick : ctx->close_on_pick;
-            if (emocon_bridge_paste_clipboard()) {
-                if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Pasted ✓");
-                if (should_close) schedule_post_paste_close(ctx);
-            } else {
-                if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Copied to clipboard · press Ctrl+V to paste");
-            }
+            finish_clipboard_paste_delivery(
+                ctx, had_focus, should_close,
+                "Pasted ✓",
+                "Copied to clipboard · press Ctrl+V to paste");
         }
     }
     g_free(contents);
@@ -584,18 +605,17 @@ static gboolean flush_edit_file_changed_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx) return G_SOURCE_REMOVE;
     ctx->edit_debounce_id = 0;
-    if (!ctx->running || !ctx->edit_path || !ctx->edit_snip_title[0]) return G_SOURCE_REMOVE;
-    if (strncmp(ctx->edit_snip_title, "clip:", 5) == 0) {
-        emocon_queue_cmdf(ctx, "UPDATECLIP_FILE\t%s", ctx->edit_snip_title + 5);
-        if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard item updated ✓");
+    if (!ctx->running || !ctx->edit_path || !ctx->edit_watch_key || !ctx->edit_watch_key[0]) return G_SOURCE_REMOVE;
+    if (ctx->edit_is_clip) {
+        emocon_queue_cmdf(ctx, "UPDATECLIP_FILE\t%s\t%s", ctx->edit_watch_key, ctx->edit_path);
     } else {
-        char *et = emocon_escape_tsv(ctx->edit_snip_title);
+        char *et = emocon_escape_tsv(ctx->edit_watch_key);
         emocon_queue_cmdf(ctx, "UPDATESNIP_FILE\t%s\t%s", et, ctx->edit_path);
         g_free(et);
         if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet updated from editor ✓");
-    }
-    if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
-        emocon_request_view(ctx, true);
+        if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
+            emocon_request_view(ctx, true);
+        }
     }
     return G_SOURCE_REMOVE;
 }
@@ -603,7 +623,7 @@ static gboolean flush_edit_file_changed_cb(gpointer data) {
 static void on_edit_file_changed(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEvent ev, gpointer data) {
     (void)m; (void)f; (void)o;
     AppCtx *ctx = (AppCtx *)data;
-    if (!ctx || !ctx->running || !ctx->edit_path || !ctx->edit_snip_title[0]) return;
+    if (!ctx || !ctx->running || !ctx->edit_path || !ctx->edit_watch_key || !ctx->edit_watch_key[0]) return;
     if (ev == G_FILE_MONITOR_EVENT_CHANGED
         || ev == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT
         || ev == G_FILE_MONITOR_EVENT_CREATED
@@ -614,7 +634,7 @@ static void on_edit_file_changed(GFileMonitor *m, GFile *f, GFile *o, GFileMonit
     }
 }
 
-void emocon_open_in_editor(AppCtx *ctx, const char *path, const char *watch_snip_title) {
+void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const char *watch_key) {
     if (!ctx || !path || !*path) return;
     if (ctx->edit_debounce_id) {
         g_source_remove(ctx->edit_debounce_id);
@@ -626,11 +646,14 @@ void emocon_open_in_editor(AppCtx *ctx, const char *path, const char *watch_snip
     }
     g_free(ctx->edit_path);
     ctx->edit_path = NULL;
-    ctx->edit_snip_title[0] = '\0';
+    g_free(ctx->edit_watch_key);
+    ctx->edit_watch_key = NULL;
+    ctx->edit_is_clip = false;
 
-    if (watch_snip_title && *watch_snip_title) {
+    if (watch_key && *watch_key) {
         ctx->edit_path = g_strdup(path);
-        snprintf(ctx->edit_snip_title, sizeof(ctx->edit_snip_title), "%s", watch_snip_title);
+        ctx->edit_watch_key = g_strdup(watch_key);
+        ctx->edit_is_clip = is_clip;
         GFile *ef = g_file_new_for_path(path);
         ctx->edit_monitor = g_file_monitor_file(ef, G_FILE_MONITOR_NONE, NULL, NULL);
         if (ctx->edit_monitor) {
@@ -891,13 +914,17 @@ static void on_redo_clicked(GtkButton *btn, gpointer data) {
 typedef struct {
     AppCtx *ctx;
     char kind[24];
-    char val_id[512];
+    char *val_id;
     char tip[64];
 } CardActionData;
 
 static void card_action_free(gpointer p, GClosure *c) {
     (void)c;
-    g_free(p);
+    CardActionData *ad = (CardActionData *)p;
+    if (ad) {
+        g_free(ad->val_id);
+        g_free(ad);
+    }
 }
 
 static void on_card_icon_enter(GtkEventControllerMotion *m, double x, double y, gpointer data) {
@@ -1000,7 +1027,7 @@ static GtkWidget *make_card_action_icon(
     CardActionData *ad = g_new0(CardActionData, 1);
     ad->ctx = ctx;
     snprintf(ad->kind, sizeof(ad->kind), "%s", kind);
-    snprintf(ad->val_id, sizeof(ad->val_id), "%s", val_id);
+    ad->val_id = g_strdup(val_id ? val_id : "");
     snprintf(ad->tip, sizeof(ad->tip), "%s", tip);
     g_signal_connect_data(b, "clicked", click_cb, ad, card_action_free, 0);
     GtkEventController *mot = gtk_event_controller_motion_new();
@@ -2318,12 +2345,36 @@ void emocon_host_apply_response(
         else deliver_clip_image(ctx, buf, false);
     }
     else if (strcmp(kind, "OPEN_EDITOR") == 0) {
-        char *tab = strchr(buf, '\t');
-        if (tab) {
-            *tab = '\0';
-            char *ut = emocon_unescape_tsv(buf);
-            emocon_open_in_editor(ctx, tab + 1, ut);
-            g_free(ut);
+        char *t1 = strchr(buf, '\t');
+        if (t1) {
+            *t1 = '\0';
+            char *t2 = strchr(t1 + 1, '\t');
+            if (t2) {
+                *t2 = '\0';
+                const char *ekind = buf;
+                const char *path = t2 + 1;
+                if (strcmp(ekind, "clip") == 0) {
+                    emocon_open_in_editor(ctx, path, true, t1 + 1);
+                } else if (strcmp(ekind, "snippet") == 0) {
+                    char *ut = emocon_unescape_tsv(t1 + 1);
+                    emocon_open_in_editor(ctx, path, false, ut);
+                    g_free(ut);
+                } else {
+                    emocon_open_in_editor(ctx, path, false, NULL);
+                }
+            }
+        }
+    }
+    else if (strcmp(kind, "EDIT_WATCH_ID") == 0) {
+        if (ctx->edit_is_clip && buf[0]) {
+            g_free(ctx->edit_watch_key);
+            ctx->edit_watch_key = g_strdup(buf);
+        }
+        if (ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard item updated ✓");
+        }
+        if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
+            emocon_request_view(ctx, true);
         }
     }
     else if (strcmp(kind, "CONFIG") == 0) {
@@ -2351,6 +2402,10 @@ void emocon_host_close(uint64_t handle) {
     if (ctx->css_monitor) g_object_unref(ctx->css_monitor);
     if (ctx->edit_monitor) g_object_unref(ctx->edit_monitor);
     g_free(ctx->edit_path);
+    g_free(ctx->edit_watch_key);
+    g_free(ctx->sheet_val_id);
+    g_free(ctx->sheet_chars);
+    g_free(ctx->sheet_hover);
     if (ctx->section_widgets) g_hash_table_destroy(ctx->section_widgets);
     if (ctx->nav_cells) g_ptr_array_free(ctx->nav_cells, TRUE);
     g_queue_clear_full(&ctx->cmd_queue, g_free);

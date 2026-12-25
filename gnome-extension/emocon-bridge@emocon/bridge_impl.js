@@ -203,8 +203,6 @@ export class EmoconBridgeImpl {
     InsertTextV2(text) {
         if (!text)
             return false;
-        if (text === '__EMOCON_PASTE_CLIPBOARD__')
-            return this.PasteClipboard();
 
         try {
             const cur = global.display.get_focus_window();
