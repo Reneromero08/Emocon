@@ -14,6 +14,25 @@ if grep -rn "__EMOCON_PASTE_CLIPBOARD__" c/ gnome-extension/; then
     echo "FAIL: Magic string paste trigger found; use dedicated D-Bus PasteClipboard method." >&2
     exit 1
 fi
+if grep -rn "gtk_editable_set_text.*gif_api_key" c/emocon_settings.c; then
+    echo "FAIL: Saved GIF API key must never be written back into a visible/copyable text entry." >&2
+    exit 1
+fi
+if grep -rnE '\bfopen\s*\(' c/ | grep -v 'c/emocon_ibus.c:'; then
+    echo "FAIL: Raw fopen() found outside c/emocon_ibus.c; use g_fopen() for Windows UTF-8 path safety." >&2
+    exit 1
+fi
+for hit in $(grep -rn "gdk_clipboard_set_" c/ | awk -F: '{print $1":"$2}'); do
+    f="${hit%%:*}"
+    ln="${hit##*:}"
+    # Allow restore_saved_clipboard_cb & gif_deliver_now (they manage restore timers directly);
+    # every other internal clipboard write MUST discard any active GIF restore timer first!
+    ctx_block=$(sed -n "$((ln > 12 ? ln - 12 : 1)),${ln}p" "$f")
+    if ! printf '%s\n' "$ctx_block" | grep -qE "emocon_gif_discard_pending_restore|still_ours && gdk_clipboard_is_local|static void gif_deliver_now\("; then
+        echo "FAIL: Unprotected gdk_clipboard_set_* at ${f}:${ln} — call emocon_gif_discard_pending_restore(ctx) first." >&2
+        exit 1
+    fi
+done
 
 echo "[pre-commit] 2/7 Checking namespace hygiene, 100% Blood repo, and CSS palette hygiene..."
 if git ls-files | xargs -r grep -nE 'io\.github\.[a-zA-Z0-9_-]+\.Emocon|emocon-bridge@[a-zA-Z0-9_-]+' 2>/dev/null \
@@ -27,6 +46,14 @@ if find . -maxdepth 3 -name "*.py" -not -path "./.git/*" | grep -q .; then
 fi
 if grep -nE "#0078d4|#0067b8|rgba\(0,\s*120,\s*212" assets/style.css; then
     echo "FAIL: Stale Windows-blue color found in assets/style.css." >&2
+    exit 1
+fi
+if grep -nE "\.emocon-gif-bar\b|\.emocon-gif-title\b" assets/style.css; then
+    echo "FAIL: Permanent GIF tile title bar CSS regressed; GIF cards must stay full-bleed." >&2
+    exit 1
+fi
+if grep -nE 'tab_labels\[5\].*"Snippets"' c/emocon_host.c; then
+    echo "FAIL: Top tab label regressed from 'Snips' back to 'Snippets'." >&2
     exit 1
 fi
 

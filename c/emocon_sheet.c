@@ -788,10 +788,14 @@ static void on_sheet_add_gif_submit(GtkWidget *w, gpointer data) {
     if (!ctx || !ctx->sheet_gif_url_entry) return;
     const char *url = gtk_editable_get_text(GTK_EDITABLE(ctx->sheet_gif_url_entry));
     if (!url || !*url) return;
+    char *u_copy = g_strstrip(g_strdup(url));
+    if (!u_copy[0]) {
+        g_free(u_copy);
+        return;
+    }
     const char *title = ctx->sheet_add_title_entry ? gtk_editable_get_text(GTK_EDITABLE(ctx->sheet_add_title_entry)) : "";
     const char *cat = ctx->sheet_add_cat_entry ? gtk_editable_get_text(GTK_EDITABLE(ctx->sheet_add_cat_entry)) : "Reactions";
     const char *tags = ctx->sheet_add_tags_entry ? gtk_editable_get_text(GTK_EDITABLE(ctx->sheet_add_tags_entry)) : "";
-    char *u_copy = g_strdup(url);
     char *t_copy = g_strdup(title ? title : "");
     char *c_copy = g_strdup((cat && *cat) ? cat : "Reactions");
     char *g_copy = g_strdup(tags ? tags : "");
@@ -932,6 +936,10 @@ static void on_sheet_online_gif_insert_url(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx || !ctx->sheet_gif_url || !ctx->sheet_gif_url[0]) return;
+    if (!(g_str_has_prefix(ctx->sheet_gif_url, "https://") || g_str_has_prefix(ctx->sheet_gif_url, "http://"))) {
+        emocon_dismiss_action_sheet(ctx);
+        return;
+    }
     char *u = g_strdup(ctx->sheet_gif_url);
     emocon_dismiss_action_sheet(ctx);
     emocon_deliver_text(ctx, u, false);
@@ -945,6 +953,7 @@ static void on_sheet_online_gif_copy_link(GtkButton *btn, gpointer data) {
     GdkDisplay *disp = gdk_display_get_default();
     GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
     if (cb) {
+        emocon_gif_discard_pending_restore(ctx);
         emocon_arm_clip_suppress(ctx);
         gdk_clipboard_set_text(cb, ctx->sheet_gif_url);
         if (disp) gdk_display_flush(disp);

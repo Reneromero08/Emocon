@@ -83,6 +83,7 @@ pub fn main() -> u8 {
         let clip_idx = load_clip_index(clip_dir)
         let gif_dir = gif_vault_dir()
         let gif_idx = load_gif_index(gif_dir)
+        let _ = prune_gif_cache(gif_cache_dir(), MAX_GIF_CACHE_THUMBS, MAX_GIF_CACHE_BYTES)
         let undo_st = UndoState {}
         if cfg.clipboard_clear_on_startup {
             clear_clip_history(clip_dir, mut clip_idx)

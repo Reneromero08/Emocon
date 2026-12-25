@@ -1,6 +1,7 @@
 /* Multi-monitor window placement, Mutter move_frame handoff, and geometry persistence. */
 #include "emocon_internal.h"
 
+#include <glib/gstdio.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -34,9 +35,9 @@ gboolean emocon_on_window_tick(gpointer data) {
     if (w >= 300 && h >= 300 && (w != ctx->panel_w || h != ctx->panel_h)) {
         ctx->panel_w = w; ctx->panel_h = h;
         changed = true;
-        int prev_ec = ctx->emoji_cols, prev_kc = ctx->kao_cols, prev_sc = ctx->sym_cols;
+        int prev_ec = ctx->emoji_cols, prev_kc = ctx->kao_cols, prev_sc = ctx->sym_cols, prev_gc = ctx->gif_cols;
         emocon_sync_cols_for_width(ctx, w);
-        if (ctx->emoji_cols != prev_ec || ctx->kao_cols != prev_kc || ctx->sym_cols != prev_sc) {
+        if (ctx->emoji_cols != prev_ec || ctx->kao_cols != prev_kc || ctx->sym_cols != prev_sc || ctx->gif_cols != prev_gc) {
             emocon_request_view(ctx, true);
         }
     }
@@ -163,19 +164,22 @@ static bool compute_initial_pos(AppCtx *ctx, int *out_x, int *out_y) {
 static void write_next_pos_hint(int x, int y) {
     const char *cfg = g_get_user_config_dir();
     if (!cfg || !*cfg) return;
-    char dir[512], path[576];
-    snprintf(dir, sizeof(dir), "%s/emocon", cfg);
-    g_mkdir_with_parents(dir, 0755);
-    snprintf(path, sizeof(path), "%s/next_pos.json", dir);
-    FILE *fp = fopen(path, "w");
+    char *dir = g_build_filename(cfg, "emocon", NULL);
+    g_mkdir_with_parents(dir, 0700);
+    char *path = g_build_filename(dir, "next_pos.json", NULL);
+    FILE *fp = g_fopen(path, "w");
     if (fp) {
         fprintf(fp, "{\"x\":%d,\"y\":%d}\n", x, y);
         fclose(fp);
     }
+    g_free(path);
+    g_free(dir);
 }
 
 static gboolean activate_after_map_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
+    if (!ctx) return G_SOURCE_REMOVE;
+    ctx->activate_map_id = 0;
     if (ctx->running && ctx->win && gtk_widget_get_visible(ctx->win)) {
         unsigned long xid = emocon_get_window_xid(ctx);
         if (xid) {
@@ -193,7 +197,9 @@ static gboolean activate_after_map_cb(gpointer data) {
 
 static gboolean reinforce_initial_pos_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
-    if (!ctx || !ctx->running) return G_SOURCE_REMOVE;
+    if (!ctx) return G_SOURCE_REMOVE;
+    ctx->reinforce_pos_id = 0;
+    if (!ctx->running) return G_SOURCE_REMOVE;
     if (ctx->xid) {
         if (ctx->has_init_target) {
             emocon_x11_move_window(ctx->xid, ctx->init_tx, ctx->init_ty);
@@ -269,8 +275,10 @@ void emocon_on_window_map(GtkWidget *w, gpointer data) {
                 gtk_widget_grab_focus(ctx->search_entry);
                 gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
             }
-            g_timeout_add(25, activate_after_map_cb, ctx);
-            g_timeout_add(120, reinforce_initial_pos_cb, ctx);
+            if (ctx->activate_map_id) g_source_remove(ctx->activate_map_id);
+            ctx->activate_map_id = g_timeout_add(25, activate_after_map_cb, ctx);
+            if (ctx->reinforce_pos_id) g_source_remove(ctx->reinforce_pos_id);
+            ctx->reinforce_pos_id = g_timeout_add(120, reinforce_initial_pos_cb, ctx);
         }
     }
 }

@@ -390,7 +390,10 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process,
         return false
     }
 
-    let cfg = sanitize_config(Config {})
+    let cfg = sanitize_config(Config {
+        gif_provider: "giphy",
+        gif_api_key: "fixture-saved-key-not-rendered",
+    })
     add_text_snippet(
         mut cfg,
         "Diff Review",
@@ -666,13 +669,31 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 esp.push("/ui_sheet_emoji.png")
                 capture_png(wid, esp)
             }
-            let _ = run_sh("xdotool key Escape")
-            sleep_ms(250)
-            if find_wid_for_pid(child_pid, 5).is_empty() {
-                print_err("FAIL: EmojiSheet did not open (Escape closed window instead of dismissing sheet)")
-                ok = false
+            if ok {
+                let _ = run_sh("xdotool key Escape")
+                sleep_ms(250)
+                if find_wid_for_pid(child_pid, 5).is_empty() {
+                    print_err("FAIL: EmojiSheet did not open (Escape closed window instead of dismissing sheet)")
+                    ok = false
+                }
             }
         }
+    }
+
+    // 3b. Unified Emoji search matching saved GIFs & Snips must never overflow 360x400
+    if ok {
+        let gq = get_win_geom(wid)
+        click_at(gq.x + 150, gq.y + 128, "1")
+        sleep_ms(140)
+        let _ = run_sh("xdotool type --delay 15 party")
+        sleep_ms(280)
+        if !check_geom_ok("UnifiedSearchEmojiGifs", get_win_geom(wid)) {
+            ok = false
+        }
+        let _ = run_sh("xdotool key Escape")
+        sleep_ms(200)
+        let _ = run_sh("xdotool key Escape")
+        sleep_ms(180)
     }
 
     // 4. Settings -> Shortcuts -> Back webpage stack + pixel Back-arrow centering on BOTH views
@@ -774,11 +795,20 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 if ok {
                     let _ = run_sh("xdotool key ctrl+4")
                     sleep_ms(250)
-                    if !check_geom_ok("LightLargeGifs", get_win_geom(wid)) { ok = false }
+                    let gllg = get_win_geom(wid)
+                    if !check_geom_ok("LightLargeGifs", gllg) { ok = false }
                     if !snap_dir.is_empty() {
                         let lgp = snap_dir.clone()
                         lgp.push("/ui_light_large_gifs.png")
                         capture_png(wid, lgp)
+                    }
+                    // Verify 5-button GifSheet (Paste/Copy/URL/Open/Trash) fits <= 360x400 in Light + Large mode
+                    if ok {
+                        click_at(gllg.x + 90, gllg.y + 215, "3")
+                        sleep_ms(300)
+                        if !check_geom_ok("LightLargeGifSheet", get_win_geom(wid)) { ok = false }
+                        let _ = run_sh("xdotool key Escape")
+                        sleep_ms(220)
                     }
                 }
                 if ok {

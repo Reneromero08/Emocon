@@ -513,6 +513,7 @@ void emocon_gif_copy_file_to_clipboard(AppCtx *ctx, const char *gif_path) {
     GdkDisplay *disp = gdk_display_get_default();
     GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
     if (cb) {
+        emocon_gif_discard_pending_restore(ctx);
         emocon_arm_clip_suppress(ctx);
         gdk_clipboard_set_content(cb, prov);
         if (disp) gdk_display_flush(disp);
@@ -621,6 +622,10 @@ void emocon_gif_cancel_pending_restore(AppCtx *ctx) {
     if (close_now && ctx->running) {
         emocon_hide_or_quit(ctx);
     }
+}
+
+void emocon_gif_discard_pending_restore(AppCtx *ctx) {
+    clear_saved_clipboard(ctx);
 }
 
 static gboolean finish_close_after_restore_cb(gpointer data) {
@@ -763,10 +768,7 @@ static void on_saved_clip_text_ready(GObject *src, GAsyncResult *res, gpointer d
         g_error_free(err);
         g_free(txt);
         if (cancelled) {
-            if (req->ctx) {
-                req->ctx->gif_snap_in_flight = false;
-                g_clear_pointer(&req->ctx->gif_pending_path, g_free);
-            }
+            /* Do not touch req->ctx on cancel: emocon_gif_cleanup already reset snapshot state before free */
             g_free(req->path);
             g_free(req);
             return;
@@ -785,10 +787,7 @@ static void on_saved_clip_tex_ready(GObject *src, GAsyncResult *res, gpointer da
         g_error_free(err);
         if (tex) g_object_unref(tex);
         if (cancelled) {
-            if (req->ctx) {
-                req->ctx->gif_snap_in_flight = false;
-                g_clear_pointer(&req->ctx->gif_pending_path, g_free);
-            }
+            /* Do not touch req->ctx on cancel: emocon_gif_cleanup already reset snapshot state before free */
             g_free(req->path);
             g_free(req);
             return;
@@ -802,6 +801,9 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, b
     if (!ctx || !path || !*path || getenv("EMOCON_SELFTEST")) return;
     if (!ctx->win || !gtk_widget_get_visible(ctx->win)) return;
 
+    if (!restore_clipboard) {
+        emocon_gif_discard_pending_restore(ctx);
+    }
     if (restore_clipboard) {
         /* Consecutive GIF pick before restore fired: preserve original saved clipboard & restart delay! */
         if (ctx->gif_clip_active && (ctx->saved_clip_text != NULL || ctx->saved_clip_tex != NULL)) {
@@ -1115,7 +1117,9 @@ static void gif_download_start(
         }
         return;
     }
-    if (!(g_str_has_prefix(url, "https://") || g_str_has_prefix(url, "http://"))) {
+    char *clean_url = g_strstrip(g_strdup(url));
+    if (!(g_str_has_prefix(clean_url, "https://") || g_str_has_prefix(clean_url, "http://"))) {
+        g_free(clean_url);
         if (fallback_tex && ctx->running && ctx->clipboard_enabled) {
             emocon_save_clipboard_texture(ctx, fallback_tex);
         } else if (ctx->footer_label) {
@@ -1124,8 +1128,9 @@ static void gif_download_start(
         return;
     }
     SoupSession *sess = get_soup_session(ctx);
-    SoupMessage *msg = soup_message_new("GET", url);
+    SoupMessage *msg = soup_message_new("GET", clean_url);
     if (!sess || !msg) {
+        g_free(clean_url);
         if (msg) g_object_unref(msg);
         if (fallback_tex && ctx->running && ctx->clipboard_enabled) {
             emocon_save_clipboard_texture(ctx, fallback_tex);
@@ -1138,7 +1143,7 @@ static void gif_download_start(
     job->msg = msg; /* takes ref */
     job->parent_cancel = g_object_ref(ctx->gif_cancellable);
     job->fallback_tex = fallback_tex ? g_object_ref(fallback_tex) : NULL;
-    job->url = g_strdup(url);
+    job->url = clean_url;
     job->title = g_strdup(title ? title : "");
     job->cat = g_strdup(cat ? cat : "Reactions");
     job->tags = g_strdup(tags ? tags : "");

@@ -1288,6 +1288,232 @@ test "gif_recovery_duplicate_undo_and_browser_capture" {
     }
 }
 
+test "backup_secret_stripping_and_category_guards" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-sec-test-"
+        tmp.push(pid)
+        let cfg_path = std.path.join(tmp, "config.json")
+        let exp_path = std.path.join(tmp, "backup.json")
+        let fresh_cfg = std.path.join(tmp, "fresh_config.json")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let _ = try { std.sys.Fs.make_dir_all(gif_dir)? } catch { std.sys.IoError { .. } => () }
+
+        // 1. export_backup strips gif_api_key; import_backup_to preserves local key when backup key is empty
+        let cfg = sanitize_config(Config {
+            theme: "light",
+            gif_provider: "giphy",
+            gif_api_key: "SUPER_SECRET_TEST_KEY_999",
+        })
+        add_text_snippet(mut cfg, "Quick Note", "Body text", "Work", ["note"])
+        let _ = try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => { assert false; return } }
+        let _ = try { export_backup(cfg, exp_path)? } catch { std.sys.IoError { .. } => { assert false; return } }
+        let exp_raw = try { std.sys.Fs.read_text(exp_path)? } catch {
+            std.sys.IoError { .. } => "",
+            std.Malformed { .. } => "",
+        }
+        assert !exp_raw.contains("SUPER_SECRET_TEST_KEY_999")
+        assert load_config_from(exp_path).gif_api_key.is_empty()
+
+        let imported = try { import_backup_to(exp_path, cfg_path)? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        assert imported.gif_api_key == "SUPER_SECRET_TEST_KEY_999"
+        assert imported.theme == "light"
+        assert load_config_from(cfg_path).gif_api_key == "SUPER_SECRET_TEST_KEY_999"
+
+        let fresh_imp = try { import_backup_to(exp_path, fresh_cfg)? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        assert fresh_imp.gif_api_key.is_empty()
+
+        // 2. Reserved category names can never trap Snips or GIFs
+        assert sanitize_snippet_category("All", "AI Prompts") == "AI Prompts"
+        assert sanitize_snippet_category("TRASH", "Images") == "Images"
+        assert sanitize_snippet_category("  clipboard ", "AI Prompts") == "Clipboard"
+        assert sanitize_snippet_category("Custom", "AI Prompts") == "Custom"
+        add_text_snippet(mut cfg, "NoTrap", "Body", "all", [])
+        let found_notrap = false
+        for sn in cfg.text_snippets {
+            if sn.title == "NoTrap" && sn.category == "AI Prompts" { found_notrap = true }
+        }
+        assert found_notrap
+        let _ = update_text_snippet_meta(mut cfg, "NoTrap", "NoTrap", "Trash", [])
+        let still_safe = false
+        for sn in cfg.text_snippets {
+            if sn.title == "NoTrap" && sn.category == "AI Prompts" { still_safe = true }
+        }
+        assert still_safe
+
+        assert sanitize_gif_category("All") == "Reactions"
+        assert sanitize_gif_category("FAVORITES") == "Reactions"
+        assert sanitize_gif_category("Trash") == "Reactions"
+        assert sanitize_gif_category("Online") == "Reactions"
+        assert sanitize_gif_category("Clipboard") == "Clipboard"
+        assert sanitize_gif_category("Hype") == "Hype"
+
+        // Corrupt/hand-edited index.json with reserved category is normalized on load_gif_index
+        let bad_idx = GifIndex {
+            items: [GifItem { id: "1234567890abcdef", title: "Trapped", category: "Online", width: 100, height: 100, bytes: 100 }],
+        }
+        save_gif_index(gif_dir, bad_idx)
+        let norm_idx = load_gif_index(gif_dir)
+        assert norm_idx.items.len() == 1 && norm_idx.items[0].category == "Reactions"
+
+        // 3. Snips section headers never regress back to "Snippets"
+        let clip_idx = ClipIndex {}
+        let sn_all = try { build_view_payload(cat, cfg, clip_idx, "/tmp/clip", norm_idx, gif_dir, "snippets", "All", "").to_str()? } catch { std.Malformed { .. } => "" }
+        assert sn_all.contains("S\tAll Snips\tsnippet\n")
+        assert !sn_all.contains("All Snippets")
+        let sn_q = try { build_view_payload(cat, cfg, clip_idx, "/tmp/clip", norm_idx, gif_dir, "emoji", "", "Quick Note").to_str()? } catch { std.Malformed { .. } => "" }
+        assert sn_q.contains("S\tSnips\tsnippet\n")
+        assert !sn_q.contains("S\tSnippets\t")
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "gif_cache_pruning_trash_ghosts_and_html_edge_cases" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-cache-test-"
+        tmp.push(pid)
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let cache_dir = std.path.join(tmp, "gif-cache")
+        let thumbs_dir = std.path.join(cache_dir, "thumbs")
+        let _ = try { std.sys.Fs.make_dir_all(clip_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(gif_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(thumbs_dir)? } catch { std.sys.IoError { .. } => () }
+
+        // 1. Re-ingesting a trashed GIF or Clipboard entry removes its ghost from trash
+        let gidx = GifIndex {}
+        let gsrc = std.path.join(tmp, "ghost.gif")
+        let _ = try { std.sys.Fs.write(gsrc, make_minimal_gif(160, 120, 42u8))? } catch { std.sys.IoError { .. } => () }
+        let gid = if ingest_gif_file(gif_dir, mut gidx, gsrc, "Old Title", "Reactions", ["old"], "", false) is .Some(r) { r.id } else { "" }
+        assert !gid.is_empty()
+        assert trash_gif_item(gif_dir, mut gidx, gid)
+        assert gidx.items.is_empty() && gidx.trash.len() == 1
+        assert ingest_gif_file(gif_dir, mut gidx, gsrc, "Fresh Title", "Online", ["new"], "", false) is .Some(_)
+        assert gidx.items.len() == 1 && gidx.trash.is_empty()
+        assert gidx.items[0].title == "Fresh Title" && gidx.items[0].category == "Reactions"
+
+        let cidx = ClipIndex {}
+        assert ingest_clip_text(clip_dir, mut cidx, "ephemeral text", 25)
+        let cid = cidx.items[0].id.clone()
+        assert trash_clip_item(clip_dir, mut cidx, cid)
+        assert cidx.items.is_empty() && cidx.trash.len() == 1
+        assert ingest_clip_text(clip_dir, mut cidx, "ephemeral text", 25)
+        assert cidx.items.len() == 1 && cidx.trash.is_empty()
+
+        // 2. prune_gif_cache deletes stale .search-*.json, corrupt <14B thumbs, and evicts oldest by count & byte budget
+        let stale_json = std.path.join(cache_dir, ".search-99.json")
+        let _ = try { std.sys.write_text(stale_json, "{}")? } catch { std.sys.IoError { .. } => () }
+        let bad_thumb = std.path.join(thumbs_dir, "corrupt.gif")
+        let _ = try { std.sys.write_text(bad_thumb, "tiny")? } catch { std.sys.IoError { .. } => () }
+        let blob: Vec<u8> = make_minimal_gif(64, 64, 1u8)
+        for _ in 0..185 { blob.push(0u8) } // 200 bytes each
+        let tpaths: Vec<str> = []
+        for ti in 0..5 {
+            let fnm = "t"; fnm.push(std.json.encode(ti)); fnm.push(".gif")
+            let tp = std.path.join(thumbs_dir, fnm)
+            let _ = try { std.sys.Fs.write(tp, blob)? } catch { std.sys.IoError { .. } => () }
+            tpaths.push(tp)
+            std.sys.Clock.sleep(std.time.millis(25))
+        }
+        let r1 = prune_gif_cache(cache_dir, 3, 10000)
+        assert r1 == 4 // 1 stale json + 1 corrupt thumb + 2 oldest thumbs
+        assert !(try { std.sys.Fs.exists(stale_json)? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(bad_thumb)? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(tpaths[0])? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(tpaths[1])? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.exists(tpaths[2])? } catch { std.sys.IoError { .. } => false })
+        assert (try { std.sys.Fs.exists(tpaths[4])? } catch { std.sys.IoError { .. } => false })
+        // Byte cap (350 bytes with 200-byte thumbs -> keeps only newest 1 file)
+        let r2 = prune_gif_cache(cache_dir, 100, 350)
+        assert r2 == 2
+        assert !(try { std.sys.Fs.exists(tpaths[2])? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(tpaths[3])? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.exists(tpaths[4])? } catch { std.sys.IoError { .. } => false })
+
+        // 3. Adversarial HTML extraction: numeric entities, protocol-relative URLs, multi-img skip, huge multiline alt
+        let html_ent = "<img src=\"https://media.giphy.com/a.gif?x=1&#38;y=2&#x26;z=3\" alt=\"Amp Test\">"
+        if extract_gif_url_from_html(html_ent) is .Some(he) {
+            assert he.url == "https://media.giphy.com/a.gif?x=1&y=2&z=3"
+        } else {
+            assert false
+        }
+        let html_rel = "<img src=\"//media.giphy.com/rel/dance.gif\" alt=\"  Line1\n\tLine2  \">"
+        if extract_gif_url_from_html(html_rel) is .Some(hr) {
+            assert hr.url == "https://media.giphy.com/rel/dance.gif"
+            assert hr.alt == "Line1 Line2"
+        } else {
+            assert false
+        }
+        let html_multi = "<img src=\"https://cdn.example.com/avatar.png\" alt=\"avatar\"><img src=\"https://cdn.example.com/real.gif\" alt=\"Real GIF\">"
+        if extract_gif_url_from_html(html_multi) is .Some(hm) {
+            assert hm.url == "https://cdn.example.com/real.gif" && hm.alt == "Real GIF"
+        } else {
+            assert false
+        }
+        let long_alt = "A"
+        for _ in 0..200 { long_alt.push("x") }
+        let html_bigalt = "<img src=\"https://cdn.example.com/big.gif\" alt=\""
+        html_bigalt.push(long_alt)
+        html_bigalt.push("\">")
+        if extract_gif_url_from_html(html_bigalt) is .Some(hb) {
+            assert hb.alt.len() <= 120 && hb.alt.len() >= 100
+        } else {
+            assert false
+        }
+
+        // 4. GIF_RENAME rejects blank title & sanitizes reserved category; GIF_IMPORT_AND_PICK URL mode + GIF_IMPORT_PIN Undo/Redo
+        let cfg = sanitize_config(Config { gif_paste_mode: "url" })
+        let undo_st = UndoState {}
+        let bad_ren = "GIF_RENAME\t"; bad_ren.push(gid); bad_ren.push("\t   \tOnline\tt")
+        let _ = handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, bad_ren)
+        assert gidx.items[0].title == "Fresh Title"
+        let ok_ren = "GIF_RENAME\t"; ok_ren.push(gid); ok_ren.push("\tClean Name\tFavorites\tclean")
+        let _ = handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, ok_ren)
+        assert gidx.items[0].title == "Clean Name" && gidx.items[0].category == "Reactions"
+
+        let url_src = std.path.join(tmp, "url_mode.gif")
+        let _ = try { std.sys.Fs.write(url_src, make_minimal_gif(128, 128, 88u8))? } catch { std.sys.IoError { .. } => () }
+        let ipu = "GIF_IMPORT_AND_PICK\t"; ipu.push(escape_tsv(url_src)); ipu.push("\tURL Pick\tOnline\t\thttps://media.giphy.com/u.gif\t1\t1")
+        let (uk, up) = reply_to_str(handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, ipu))
+        assert uk == "GIF_DELIVER_URL" && up == "1\thttps://media.giphy.com/u.gif"
+        assert gidx.items[0].category == "Reactions"
+
+        let pin_src = std.path.join(tmp, "pin_undo.gif")
+        let _ = try { std.sys.Fs.write(pin_src, make_minimal_gif(128, 128, 91u8))? } catch { std.sys.IoError { .. } => () }
+        let pcmd = "GIF_IMPORT_PIN\t"; pcmd.push(escape_tsv(pin_src)); pcmd.push("\tPin Undo\tHype\t\t\t1")
+        let _ = handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, pcmd)
+        let pid_gif = gidx.items[0].id.clone()
+        assert is_gif_pinned(gidx, pid_gif)
+        let (unk, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert unk == "STATUS" && !is_gif_pinned(gidx, pid_gif)
+        let (rdk, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, "REDO"))
+        assert rdk == "STATUS" && is_gif_pinned(gidx, pid_gif)
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

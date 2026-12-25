@@ -285,6 +285,9 @@ typedef struct {
 
 static gboolean remap_after_search_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
+    if (!ctx) return G_SOURCE_REMOVE;
+    ctx->remap_focus_id = 0;
+    if (!ctx->running) return G_SOURCE_REMOVE;
     if (ctx->xid) {
         emocon_x11_map_no_focus(
             ctx->xid, ctx->always_on_top, true,
@@ -307,7 +310,8 @@ static gboolean commit_after_unmap_cb(gpointer data) {
         emocon_hide_or_quit(ctx);
         return G_SOURCE_REMOVE;
     }
-    g_timeout_add(85, remap_after_search_cb, ctx);
+    if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
+    ctx->remap_focus_id = g_timeout_add(85, remap_after_search_cb, ctx);
     return G_SOURCE_REMOVE;
 }
 
@@ -414,7 +418,11 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
     AppCtx *ctx = (AppCtx *)data;
     GError *err = NULL;
     char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(src), res, &err);
-    if (err) g_error_free(err);
+    if (err) {
+        g_error_free(err);
+        g_free(text);
+        return;
+    }
     if (!text || !*text || !ctx || !ctx->running || !ctx->clipboard_enabled) {
         g_free(text);
         return;
@@ -756,7 +764,8 @@ static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
             return;
         }
     }
-    gdk_clipboard_read_text_async(cb, NULL, on_clipboard_text_ready, ctx);
+    if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
+    gdk_clipboard_read_text_async(cb, ctx->gif_cancellable, on_clipboard_text_ready, ctx);
 }
 
 static gboolean clear_clip_suppress_cb(gpointer data) {
@@ -780,7 +789,9 @@ void emocon_arm_clip_suppress(AppCtx *ctx) {
 
 static gboolean delayed_hide_or_quit_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
-    if (ctx && ctx->running) {
+    if (!ctx) return G_SOURCE_REMOVE;
+    ctx->post_paste_close_id = 0;
+    if (ctx->running) {
         emocon_hide_or_quit(ctx);
     }
     return G_SOURCE_REMOVE;
@@ -790,7 +801,11 @@ static void schedule_post_paste_close(AppCtx *ctx) {
     if (!ctx || !ctx->running) return;
     /* Let target app finish reading our clipboard selection before hiding or exiting */
     guint delay_ms = ctx->keep_in_background ? 250 : 450;
-    g_timeout_add(delay_ms, delayed_hide_or_quit_cb, ctx);
+    if (ctx->post_paste_close_id) {
+        g_source_remove(ctx->post_paste_close_id);
+        ctx->post_paste_close_id = 0;
+    }
+    ctx->post_paste_close_id = g_timeout_add(delay_ms, delayed_hide_or_quit_cb, ctx);
 }
 
 bool emocon_finish_clipboard_paste_delivery(
@@ -814,7 +829,8 @@ bool emocon_finish_clipboard_paste_delivery(
         ctx->has_pre_unmap_pos = emocon_x11_get_window_pos(ctx->xid, &ctx->pre_unmap_x, &ctx->pre_unmap_y);
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         emocon_x11_withdraw_window(ctx->xid);
-        g_timeout_add(90, remap_after_search_cb, ctx);
+        if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
+        ctx->remap_focus_id = g_timeout_add(90, remap_after_search_cb, ctx);
     }
     return false;
 }
@@ -828,6 +844,7 @@ static void deliver_clip_image(AppCtx *ctx, const char *path, bool invert_close)
     GdkDisplay *disp = gdk_display_get_default();
     GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
     if (cb) {
+        emocon_gif_discard_pending_restore(ctx);
         emocon_arm_clip_suppress(ctx);
         gdk_clipboard_set_texture(cb, tex);
         if (disp) gdk_display_flush(disp);
@@ -871,6 +888,7 @@ static void deliver_clip_file(AppCtx *ctx, const char *payload) {
             GdkDisplay *disp = gdk_display_get_default();
             GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
             if (cb) {
+                emocon_gif_discard_pending_restore(ctx);
                 emocon_arm_clip_suppress(ctx);
                 gdk_clipboard_set_text(cb, contents);
                 if (disp) gdk_display_flush(disp);
@@ -2391,6 +2409,18 @@ void emocon_quit(AppCtx *ctx) {
 void emocon_hide_or_quit(AppCtx *ctx) {
     if (!ctx->running) return;
     ctx->show_generation++;
+    if (ctx->post_paste_close_id) {
+        g_source_remove(ctx->post_paste_close_id);
+        ctx->post_paste_close_id = 0;
+    }
+    if (ctx->activate_map_id) {
+        g_source_remove(ctx->activate_map_id);
+        ctx->activate_map_id = 0;
+    }
+    if (ctx->reinforce_pos_id) {
+        g_source_remove(ctx->reinforce_pos_id);
+        ctx->reinforce_pos_id = 0;
+    }
     emocon_flush_pending_edit(ctx);
     if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
         emocon_gif_pause_all(ctx, true);
@@ -2420,6 +2450,11 @@ static gboolean on_sigusr1_toggle(gpointer data) {
     if (gtk_widget_get_visible(ctx->win)) {
         emocon_hide_or_quit(ctx);
     } else {
+        /* Cancel any delayed post-paste auto-close so re-opening right after a paste never hides immediately */
+        if (ctx->post_paste_close_id) {
+            g_source_remove(ctx->post_paste_close_id);
+            ctx->post_paste_close_id = 0;
+        }
         /* Re-enable WM_HINTS.input BEFORE mapping so Mutter focuses the window on re-show */
         unsigned long pre_xid = emocon_get_window_xid(ctx);
         if (pre_xid) emocon_x11_set_accept_input(pre_xid, true);
@@ -2648,6 +2683,24 @@ static void on_css_changed(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEven
     }
 }
 
+/* Tighten ~/.config/emocon (0700) and config.json (0600) on POSIX so API keys stay owner-only */
+static void tighten_config_dir_perms(void) {
+#ifndef _WIN32
+    const char *xdg = g_getenv("XDG_CONFIG_HOME");
+    char *dir = (xdg && *xdg)
+        ? g_build_filename(xdg, "emocon", NULL)
+        : g_build_filename(g_get_home_dir(), ".config", "emocon", NULL);
+    g_mkdir_with_parents(dir, 0700);
+    g_chmod(dir, 0700);
+    char *cfg = g_build_filename(dir, "config.json", NULL);
+    if (g_file_test(cfg, G_FILE_TEST_EXISTS)) {
+        g_chmod(cfg, 0600);
+    }
+    g_free(cfg);
+    g_free(dir);
+#endif
+}
+
 /* ---- FFI entry points driven by Blood's main loop ---- */
 
 uint64_t emocon_host_open(
@@ -2656,6 +2709,7 @@ uint64_t emocon_host_open(
     const uint8_t *query, size_t query_len,
     const uint8_t *config_kv, size_t config_kv_len)
 {
+    tighten_config_dir_perms();
 #ifdef __linux__
     if (getenv("DISPLAY")) {
         setenv("GDK_BACKEND", "x11", 0);
@@ -3126,13 +3180,23 @@ void emocon_host_close(uint64_t handle) {
     if (!ctx) return;
     ctx->running = false;
     emocon_ibus_restore_sync();
+    {
+        GdkDisplay *disp = gdk_display_get_default();
+        GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+        if (cb) g_signal_handlers_disconnect_by_data(cb, ctx);
+    }
     if (ctx->search_debounce_id) g_source_remove(ctx->search_debounce_id);
     if (ctx->tick_id) g_source_remove(ctx->tick_id);
     if (ctx->sigusr1_id) g_source_remove(ctx->sigusr1_id);
     if (ctx->edit_debounce_id) g_source_remove(ctx->edit_debounce_id);
     if (ctx->clip_suppress_id) g_source_remove(ctx->clip_suppress_id);
+    if (ctx->post_paste_close_id) g_source_remove(ctx->post_paste_close_id);
+    if (ctx->activate_map_id) g_source_remove(ctx->activate_map_id);
+    if (ctx->reinforce_pos_id) g_source_remove(ctx->reinforce_pos_id);
+    if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
     if (ctx->gif_sync_idle_id) g_source_remove(ctx->gif_sync_idle_id);
     emocon_gif_cleanup(ctx);
+    tighten_config_dir_perms();
     if (ctx->css_monitor) g_object_unref(ctx->css_monitor);
     if (ctx->edit_monitor) g_object_unref(ctx->edit_monitor);
     g_free(ctx->edit_path);

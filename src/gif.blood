@@ -2,6 +2,8 @@ namespace emocon
 
 pub const MAX_GIF_FILE_BYTES: u64 = 26214400u64 // 25 MB per GIF cap
 pub const MAX_GIF_TRASH: u64 = 25
+pub const MAX_GIF_CACHE_THUMBS: u64 = 120
+pub const MAX_GIF_CACHE_BYTES: u64 = 67108864u64 // 64 MB online thumbnail cache cap
 
 @derive(Copy, Eq)
 pub struct GifDims {
@@ -111,6 +113,24 @@ pub fn gif_vault_dir() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? std.path.join(std.path.join(home, ".local"), "share")
     std.path.join(std.path.join(xdg, "emocon"), "gifs")
+}
+
+pub fn gif_cache_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let xdg = std.sys.Env.var("XDG_CACHE_HOME") ?? std.path.join(home, ".cache")
+    std.path.join(std.path.join(xdg, "emocon"), "gif-cache")
+}
+
+pub fn sanitize_gif_category(raw: str) -> str {
+    let c = raw.trim()
+    if c.is_empty() {
+        return "Reactions"
+    }
+    let low = ascii_lower(c)
+    if low == "all" || low == "favorites" || low == "trash" || low == "online" {
+        return "Reactions"
+    }
+    c
 }
 
 pub fn gif_file_path(dir: str, id: str) -> str {
@@ -233,6 +253,14 @@ fn unescape_html_basic(s: str) -> str {
                 out.push_byte(38)
                 i += 5
                 continue
+            } else if str_starts_at(s, i, "&#38;") {
+                out.push_byte(38)
+                i += 5
+                continue
+            } else if str_starts_at(s, i, "&#x26;") || str_starts_at(s, i, "&#X26;") {
+                out.push_byte(38)
+                i += 6
+                continue
             } else if str_starts_at(s, i, "&quot;") {
                 out.push_byte(34)
                 i += 6
@@ -304,6 +332,48 @@ fn extract_tag_attr(tag: str, attr_lower: str) -> str {
     ""
 }
 
+fn normalize_html_gif_url(raw: str) -> str {
+    let s = raw.trim()
+    if s.starts_with("//") && s.len() >= 6 {
+        let out = "https:"
+        out.push(s)
+        return out
+    }
+    s
+}
+
+fn clean_html_alt(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(std.num.min(raw.len(), 120))
+    let prev_space = true
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b <= 32 {
+            if !prev_space {
+                if out.len() >= 120 { break }
+                out.push_byte(32)
+                prev_space = true
+            }
+            i += 1
+            continue
+        }
+        let clen: u64 = if b < 128 { 1 }
+            else if (b & 224) == 192 { 2 }
+            else if (b & 240) == 224 { 3 }
+            else { 4 }
+        if i + clen > raw.len() || out.len() + clen > 120 {
+            break
+        }
+        for j in 0..clen {
+            out.push_byte(raw.byte(i + j))
+        }
+        prev_space = false
+        i += clen
+    }
+    let s = try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    s.trim()
+}
+
 pub fn extract_gif_url_from_html(html: str) -> Option<HtmlGifHit> {
     if html.is_empty() || html.len() > 65536 {
         return .None
@@ -327,15 +397,15 @@ pub fn extract_gif_url_from_html(html: str) -> Option<HtmlGifHit> {
                 end += 1
             }
             let tag = str_byte_slice(html, i, end)
-            let src = extract_tag_attr(tag, "src")
+            let src = normalize_html_gif_url(extract_tag_attr(tag, "src"))
             let cand = if is_direct_gif_url(src) {
                 src
             } else {
-                let dsrc = extract_tag_attr(tag, "data-src")
+                let dsrc = normalize_html_gif_url(extract_tag_attr(tag, "data-src"))
                 if is_direct_gif_url(dsrc) { dsrc } else { "" }
             }
             if !cand.is_empty() {
-                let alt = extract_tag_attr(tag, "alt")
+                let alt = clean_html_alt(extract_tag_attr(tag, "alt"))
                 return .Some(HtmlGifHit { url: cand, alt: alt })
             }
             i = end + 1
@@ -423,6 +493,69 @@ pub fn prune_orphan_gif_files(dir: str, idx: GifIndex) -> u64 needs { std.sys.Fs
     removed
 }
 
+struct ThumbCacheEntry {
+    modified: std.time.Timestamp
+    bytes: u64
+    path: str
+}
+
+pub fn prune_gif_cache(cache_dir: str, max_thumbs: u64, max_bytes: u64) -> u64 needs { std.sys.Fs } {
+    let removed: u64 = 0
+    let root_entries = try { std.sys.Fs.list(cache_dir)? } catch { std.sys.IoError { .. } => [] }
+    for ent in root_entries {
+        if ent.kind == std.sys.FileKind.File && ent.name.starts_with(".search-") && ent.name.ends_with(".json") {
+            let full = std.path.join(cache_dir, ent.name)
+            let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
+            if ok { removed += 1 }
+        }
+    }
+    let tdir = std.path.join(cache_dir, "thumbs")
+    let thumbs = try { std.sys.Fs.list(tdir)? } catch { std.sys.IoError { .. } => return removed }
+    let meta: Vec<ThumbCacheEntry> = []
+    let total_bytes: u64 = 0
+    for ent in thumbs {
+        if ent.kind != std.sys.FileKind.File {
+            continue
+        }
+        let full = std.path.join(tdir, ent.name)
+        let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
+        if st_opt is .Some(st) {
+            if st.len < 14 {
+                let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
+                if ok { removed += 1 }
+            } else {
+                total_bytes += st.len
+                meta.push(ThumbCacheEntry { modified: st.modified, bytes: st.len, path: full })
+            }
+        }
+    }
+    if meta.len() > max_thumbs || total_bytes > max_bytes {
+        // Insertion sort oldest-first so oldest thumbnails are evicted first
+        for k in 1..meta.len() {
+            let j = k
+            while j > 0 && meta[j].modified < meta[j - 1].modified {
+                let tmp = meta[j].clone()
+                meta[j] = meta[j - 1].clone()
+                meta[j - 1] = move tmp
+                j -= 1
+            }
+        }
+        let remaining = meta.len()
+        for e in meta {
+            if remaining <= max_thumbs && total_bytes <= max_bytes {
+                break
+            }
+            let ok = try { std.sys.Fs.remove(e.path)? ; true } catch { std.sys.IoError { .. } => false }
+            if ok {
+                removed += 1
+                remaining -= 1
+                if total_bytes >= e.bytes { total_bytes -= e.bytes } else { total_bytes = 0 }
+            }
+        }
+    }
+    removed
+}
+
 pub fn load_gif_index(dir: str) -> GifIndex needs { std.sys.Fs } {
     let p = gif_index_path(dir)
     // Never prune saved GIFs when index.json is missing, unreadable, or malformed so
@@ -434,6 +567,27 @@ pub fn load_gif_index(dir: str) -> GifIndex needs { std.sys.Fs } {
     let idx = try { std.json.decode<GifIndex>(raw)? } catch {
         std.json.Bad { .. } => return GifIndex {},
     }
+    let clean_items: Vec<GifItem> = []
+    for g in idx.items {
+        let cc = sanitize_gif_category(g.category)
+        if cc == g.category {
+            clean_items.push(g.clone())
+        } else {
+            clean_items.push(GifItem {
+                id: g.id.clone(),
+                title: g.title.clone(),
+                category: cc,
+                tags: g.tags.clone(),
+                width: g.width,
+                height: g.height,
+                bytes: g.bytes,
+                pinned: g.pinned,
+                source_url: g.source_url.clone(),
+                use_count: g.use_count,
+            })
+        }
+    }
+    idx.items = move clean_items
     let _ = prune_orphan_gif_files(dir, idx)
     idx
 }
@@ -482,7 +636,8 @@ pub fn ingest_gif_file(
     }
 
     let req_title = title.trim()
-    let req_cat = category.trim()
+    let raw_cat = category.trim()
+    let req_cat = if raw_cat.is_empty() { "" } else { sanitize_gif_category(raw_cat) }
     let clean_url = if is_valid_http_url(source_url) { source_url.trim() } else { "" }
 
     let existed = false
@@ -529,7 +684,7 @@ pub fn ingest_gif_file(
     } else {
         title_from_path_or_url(src_path)
     }
-    let final_cat = if !prev_cat.is_empty() && (req_cat.is_empty() || req_cat == "Clipboard") {
+    let final_cat = sanitize_gif_category(if !prev_cat.is_empty() && (req_cat.is_empty() || req_cat == "Clipboard") {
         prev_cat
     } else if !req_cat.is_empty() {
         req_cat
@@ -537,7 +692,7 @@ pub fn ingest_gif_file(
         prev_cat
     } else {
         "Reactions"
-    }
+    })
     let final_url = if !clean_url.is_empty() { clean_url } else { prev_url }
 
     let next: Vec<GifItem> = [GifItem {
@@ -556,6 +711,14 @@ pub fn ingest_gif_file(
         next.push(g.clone())
     }
     idx.items = move next
+    // Remove any trashed ghost of the same content hash so Restore can never overwrite new metadata
+    let kept_trash: Vec<GifItem> = []
+    for t in idx.trash {
+        if t.id != id {
+            kept_trash.push(t.clone())
+        }
+    }
+    idx.trash = move kept_trash
     save_gif_index(dir, idx)
     .Some(GifIngestResult { id: id, added_new: !existed })
 }
@@ -630,8 +793,7 @@ pub fn update_gif_meta(dir: str, mut idx: GifIndex, id: str, new_title: str, cat
     if nt.is_empty() {
         return false
     }
-    let cat = category.trim()
-    let clean_cat = if cat.is_empty() { "Reactions" } else { cat }
+    let clean_cat = sanitize_gif_category(category)
     let updated = false
     let next: Vec<GifItem> = []
     for g in idx.items {

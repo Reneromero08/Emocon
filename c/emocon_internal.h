@@ -44,6 +44,10 @@ typedef struct {
     guint sigusr1_id;
     guint edit_debounce_id;
     guint clip_suppress_id;
+    guint post_paste_close_id;
+    guint activate_map_id;
+    guint reinforce_pos_id;
+    guint remap_focus_id;
     guint gif_restore_clip_id;
     guint gif_close_after_id;
     guint gif_sync_idle_id;
@@ -282,6 +286,7 @@ void emocon_gif_clear_slots(AppCtx *ctx);
 void emocon_gif_sync_playback(AppCtx *ctx);
 void emocon_gif_pause_all(AppCtx *ctx, bool unload_animations);
 void emocon_gif_cancel_pending_restore(AppCtx *ctx);
+void emocon_gif_discard_pending_restore(AppCtx *ctx);
 void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
 void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard);
