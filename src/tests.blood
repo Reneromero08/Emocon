@@ -1249,6 +1249,16 @@ test "gif_recovery_duplicate_undo_and_browser_capture" {
         assert ck == "GIF_AUTO_DL" && cp == "https://media.giphy.com/media/abc/giphy.gif?cid=42\t"
         assert !clip_idx.items.is_empty() // URL is ALSO kept in text Clipboard history!
 
+        // 5. GIF_IMPORT with fallback token: failed vault import triggers CLIP_FALLBACK_IMG, success drops fallback via GIF_IMPORT_OK
+        let bad_gif = std.path.join(tmp, "not_a_gif.tmp")
+        let _ = try { std.sys.write_text(bad_gif, "<html>login required</html>")? } catch { std.sys.IoError { .. } => () }
+        let fcmd = "GIF_IMPORT\t"; fcmd.push(escape_tsv(bad_gif)); fcmd.push("\tBad\tClipboard\t\t\t1\t99")
+        let (fk, fp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, fcmd))
+        assert fk == "CLIP_FALLBACK_IMG" && fp == "99"
+        let okcmd = "GIF_IMPORT\t"; okcmd.push(escape_tsv(src)); okcmd.push("\tKeep\tClipboard\t\t\t0\t100")
+        let (ok_k, ok_p) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, okcmd))
+        assert ok_k == "GIF_IMPORT_OK" && ok_p.starts_with("100\t")
+
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
 }

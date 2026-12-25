@@ -568,6 +568,25 @@ static void clip_html_job_free(ClipHtmlCaptureJob *j) {
     g_free(j);
 }
 
+uint64_t emocon_stash_clip_fallback(AppCtx *ctx, GdkTexture *tex) {
+    if (!ctx || !tex) return 0;
+    if (!ctx->clip_html_fallbacks) {
+        ctx->clip_html_fallbacks = g_hash_table_new_full(
+            g_direct_hash, g_direct_equal, NULL, g_object_unref);
+    }
+    if (g_hash_table_size(ctx->clip_html_fallbacks) >= 16) {
+        g_hash_table_remove_all(ctx->clip_html_fallbacks);
+    }
+    ctx->clip_html_seq++;
+    if (ctx->clip_html_seq == 0) ctx->clip_html_seq = 1;
+    uint64_t seq = ctx->clip_html_seq;
+    g_hash_table_replace(
+        ctx->clip_html_fallbacks,
+        GSIZE_TO_POINTER((gsize)seq),
+        g_object_ref(tex));
+    return seq;
+}
+
 static void clip_html_job_maybe_finish(ClipHtmlCaptureJob *job) {
     if (!job || !job->html_done || !job->tex_done) return;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
@@ -581,24 +600,7 @@ static void clip_html_job_maybe_finish(ClipHtmlCaptureJob *job) {
         const char *ptr = (const char *)job->html_buf->data;
         gsize len = job->html_buf->len;
         if (g_utf8_validate(ptr, (gssize)len, NULL)) {
-            uint64_t seq = 0;
-            if (job->tex) {
-                if (!job->ctx->clip_html_fallbacks) {
-                    job->ctx->clip_html_fallbacks = g_hash_table_new_full(
-                        g_direct_hash, g_direct_equal, NULL, g_object_unref);
-                }
-                /* Cap pending fallback map in case of rapid clipboard bursts */
-                if (g_hash_table_size(job->ctx->clip_html_fallbacks) >= 16) {
-                    g_hash_table_remove_all(job->ctx->clip_html_fallbacks);
-                }
-                job->ctx->clip_html_seq++;
-                if (job->ctx->clip_html_seq == 0) job->ctx->clip_html_seq = 1;
-                seq = job->ctx->clip_html_seq;
-                g_hash_table_replace(
-                    job->ctx->clip_html_fallbacks,
-                    GSIZE_TO_POINTER((gsize)seq),
-                    g_object_ref(job->tex));
-            }
+            uint64_t seq = job->tex ? emocon_stash_clip_fallback(job->ctx, job->tex) : 0;
             char *html = g_strndup(ptr, len);
             char *eh = emocon_escape_tsv(html);
             emocon_queue_cmdf(job->ctx, "CLIP_CHECK_HTML_GIF\t%lu\t%s", (unsigned long)seq, eh);
@@ -3035,6 +3037,15 @@ void emocon_host_apply_response(
         if (fallback_tex) g_object_unref(fallback_tex);
         g_free(url);
         g_free(alt);
+    }
+    else if (strcmp(kind, "GIF_IMPORT_OK") == 0) {
+        char *t1 = strchr(buf, '\t');
+        if (t1) *t1 = '\0';
+        GdkTexture *drop_tex = take_clip_html_fallback(ctx, buf);
+        if (drop_tex) g_object_unref(drop_tex);
+        if (t1 && t1[1] && ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), t1 + 1);
+        }
     }
     else if (strcmp(kind, "CLIP_FALLBACK_IMG") == 0) {
         GdkTexture *fallback_tex = take_clip_html_fallback(ctx, buf);

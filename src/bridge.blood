@@ -1256,13 +1256,25 @@ pub fn handle_host_cmd(
             if !t.is_empty() { tags.push(move t) }
         }
         let remove_src = (parts[6] == "1")
+        let fb_seq = if parts.len() >= 8 { parts[7].clone() } else { "" }
         if ingest_gif_file(gif_dir, mut gif_idx, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags, unescape_tsv(parts[5]), remove_src) is .Some(res) {
-            if res.added_new {
+            let msg = if res.added_new {
                 undo_st.undo.push(UndoOp { action: "add", kind: "gif", id: res.id })
                 undo_st.redo = []
-                return reply_str("STATUS", "GIF saved to vault ✓")
+                "GIF saved to vault ✓"
+            } else {
+                "GIF already in vault (updated) ✓"
             }
-            return reply_str("STATUS", "GIF already in vault (updated) ✓")
+            if !fb_seq.is_empty() {
+                let resp = fb_seq.clone()
+                resp.push("\t")
+                resp.push(msg)
+                return reply_str("GIF_IMPORT_OK", resp)
+            }
+            return reply_str("STATUS", msg)
+        }
+        if !fb_seq.is_empty() {
+            return reply_str("CLIP_FALLBACK_IMG", fb_seq)
         }
         return reply_str("STATUS", "Not a valid GIF file (must be GIF87a/89a <= 25 MB)")
     } else if op == "GIF_PICK" && parts.len() >= 3 {

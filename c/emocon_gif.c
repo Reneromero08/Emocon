@@ -981,6 +981,10 @@ static bool file_has_valid_gif_header(const char *path) {
 
 static void gif_download_handle_failure(GifDownloadJob *job, const char *err_msg) {
     if (!job || !job->ctx || !job->ctx->running) return;
+    /* Clear dedup cache on failure so the user can retry immediately */
+    if (job->ctx->last_auto_gif_url && job->url && strcmp(job->ctx->last_auto_gif_url, job->url) == 0) {
+        g_clear_pointer(&job->ctx->last_auto_gif_url, g_free);
+    }
     if (job->fallback_tex && job->ctx->clipboard_enabled) {
         emocon_save_clipboard_texture(job->ctx, job->fallback_tex);
         if (job->ctx->footer_label) {
@@ -1014,7 +1018,13 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
     char *ec = emocon_escape_tsv((job->cat && *job->cat) ? job->cat : "Reactions");
     char *eg = emocon_escape_tsv(job->tags ? job->tags : "");
     char *eu = emocon_escape_tsv(job->url ? job->url : "");
-    emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1", ep, et, ec, eg, eu);
+    if (job->fallback_tex) {
+        uint64_t fb_seq = emocon_stash_clip_fallback(job->ctx, job->fallback_tex);
+        emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1\t%lu",
+            ep, et, ec, eg, eu, (unsigned long)fb_seq);
+    } else {
+        emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1", ep, et, ec, eg, eu);
+    }
     g_free(ep); g_free(et); g_free(ec); g_free(eg); g_free(eu);
     if (strcmp(job->ctx->page, "gifs") == 0) {
         emocon_request_chips(job->ctx, "gifs");

@@ -208,6 +208,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in);
 void emocon_sync_cols_for_width(AppCtx *ctx, int w);
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool invert_close);
 void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex);
+uint64_t emocon_stash_clip_fallback(AppCtx *ctx, GdkTexture *tex);
 void emocon_arm_clip_suppress(AppCtx *ctx);
 bool emocon_finish_clipboard_paste_delivery(AppCtx *ctx, bool had_focus, bool should_close, const char *pasted_msg, const char *copied_msg);
 void emocon_flush_pending_edit(AppCtx *ctx);
