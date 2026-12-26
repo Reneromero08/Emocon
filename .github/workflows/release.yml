@@ -43,10 +43,11 @@ jobs:
           rm -f /tmp/blood.tar.gz
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Build, generate catalog, and test (Blood)
+      - name: Build, verify repo, generate catalog, and test (Blood)
         run: |
           blood check
           blood build -o emocon-blood
+          ./emocon-blood --check-repo
           ./emocon-blood --build-data
           blood test
 

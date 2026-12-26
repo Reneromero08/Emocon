@@ -9,7 +9,7 @@ A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker
 
 - **Types directly into your active app — zero clipboard** — Inserts emojis, kaomojis, symbols, text snippets, and short clipboard items in one instant atomic commit (< 3ms on GNOME Wayland) without touching your clipboard or requiring a logout.
 - **Never steals focus** — Floats above your windows as a persistent panel so you can pick multiple items in a row while keeping your cursor right where you're typing.
-- **Search that actually works** — Includes all **3,943 rendered Unicode Emoji 17.0** glyphs enriched with **5,594 CLDR English keywords and everyday slang** (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.), case-insensitive uppercase names (`zzz`, `ok hand`), **fuzzy typo tolerance** (`frie` → 🔥, `shrg` → `¯\_(ツ)_/¯`), **frecency boosting** (pinned & recent items float to #1), **multi-word cross-tab unified search** (Emoji + Snippets + Saved GIFs + Kaomoji + Symbols), and custom user tags.
+- **Search that actually works** — Includes all **3,943 rendered Unicode Emoji 17.0** glyphs enriched with **5,594 CLDR English keywords and everyday slang** (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.), case-insensitive uppercase names (`zzz`, `ok hand`), **fuzzy typo tolerance** (`frie` → 🔥, `shrg` → `¯\_(ツ)_/¯`), **frecency boosting** (pinned & recent items float to #1), **multi-word cross-tab unified search** (Emoji + Snips + Saved GIFs + Kaomoji + Symbols), and custom user tags.
 - **Full keyboard flow** — Opens with the search bar focused and cell 0 selected: move with **`Ctrl+Arrows`** (or `Up`/`Down`), insert with **`Enter`** (`Shift+Enter` / `Shift+Click` to invert close-on-pick), switch tabs with **`Ctrl+1..5`** / **`Ctrl+Tab`**, switch sub-menus or Settings tabs with **`Ctrl+Shift+←/→`**, undo/redo snippet, clipboard, and GIF deletes with **`Ctrl+Z` / `Ctrl+Y`**, and jump straight to the top-level **Shortcuts** tab in Settings with **`Ctrl+/`**.
 - **Local-First Animated GIF Vault (Zero API Keys Required)** — Dedicated **`GIFs`** tab with a permanent personal `.gif` database (`~/.local/share/emocon/gifs/`), 2-column Pinterest-style masonry, and 0.0% idle CPU:
   - Add GIFs via **multi-file picker**, **drag-and-drop onto Emocon**, **direct `.gif` URL download** (bounded streaming `libsoup-3.0`), or **smart browser clipboard auto-capture** (captures raw `image/gif`, Chrome/Firefox **Copy Image** `<img src="...gif">` HTML, and copied direct `.gif` links without flattening to static PNG).
@@ -22,11 +22,11 @@ A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker
   - Card footer icons to **Pin**, **Edit in your default text editor** (live-synced via `GFileMonitor` + content-addressed re-ID) / **Open image** (via Flatpak-safe XDG `OpenURI.OpenFile` portal), **Save as named snippet**, and **Move to Trash** (25-item Trash with Restore, Empty, and `Ctrl+Z`/`Ctrl+Y` Undo/Redo).
   - Optional **Clear clipboard on startup** toggle in Settings.
 - **Full skin-tone support** — All **330/330** tone-capable emojis (including `FE0F` variants like ✍️, ✌️, ☝️) support all 6 skin tones globally or per-emoji (remembered automatically from the right-click Action Sheet).
-- **Unified Emoji, Kaomoji, Symbols & Snippets** — Mixed **Pinned** and **Recently used** grid right on the front page, 470 kaomojis across 7 categories, 1,273 symbols, and unlimited custom snippets.
+- **Unified Emoji, Kaomoji, Symbols, GIFs & Snips** — Mixed **Pinned** and **Recently used** grid right on the front page, 470 kaomojis across 7 categories, 1,273 symbols, permanent local GIF Vault, and unlimited custom snippets.
 - **Clean, tabbed Settings & Dark/Light UI** — Pure-black Dark Mode, pure-white Light Mode, or System theme, **Compact / Normal / Large** density-aware grid columns, **5 accent colors** (default Emocon logo crimson `#C81E32`), compact 4-tab Settings (**General · GIFs & Clips · System · Shortcuts**, lazy-built on first open), drag corner grip to resize with live reflow, and hover-expanding overlay scrollbar.
 - **Multi-monitor smart placement** — Choose **Near cursor**, **Last position**, or **Always center** (remembers whichever monitor you closed it on).
-- **Instant background toggle (`Super+.` / `Super+;`)** — Optional **Keep running in background** mode sleeps at **0.00 wakeups/sec** and **0% idle CPU** (auto-trimming cached thumbnails and heap pages after 2s idle) and toggles open/closed via `SIGUSR1` in **~5ms** (with `Ctrl+Q` to fully quit).
-- **100% Blood + C11 native speed** — Built in **Blood** and **C11 (GTK4/libadwaita)** with a checksummed pure-Blood binary catalog cache (`catalog-v2.bin`), 32-bit ASCII bitmask Bloom-filtered search, progressive chunked grid rendering, and lazy Settings (~279ms cold start, **~5ms** warm `SIGUSR1` wake, < 0.2ms search, 1.5 MB single binary including catalog builder & UI verifier).
+- **Instant background toggle (`Super+.` / `Super+;`)** — Optional **Keep running in background** mode sleeps at **0.00 wakeups/sec** and **0% idle CPU** (auto-trimming cached thumbnails and heap pages after 2s idle) and toggles open/closed via `SIGUSR1` in **~5.6–7.3ms** (with `Ctrl+Q` to fully quit).
+- **Majority-Blood core + thin C11 host** — Built in **Blood** (`9,979 LOC`) and **C11 (GTK4/libadwaita)** (`9,646 LOC`) with a checksummed pure-Blood binary catalog cache (`catalog-v2.bin`), 32-bit ASCII bitmask Bloom-filtered search, progressive chunked grid rendering, and lazy 4-tab Settings (~279ms cold start, **~5.6–7.3ms** warm `SIGUSR1` wake, < 0.2ms search, 1.5 MB single binary including catalog builder, repo governance checker & UI verifier).
 
 ## Benchmarks
 
@@ -137,7 +137,7 @@ data/
   emoji-test.txt               Unicode Emoji 17.0 source table
   windows_panels.json          Category ordering, Kaomoji (470) & Symbols (1,273) + search tags
 .githooks/
-  pre-commit                   7-gate governance hook (static checks, C parity, clang, blood test/lint, Xvfb UI)
+  pre-commit                   5-gate governance hook (clang, pure-Blood --check-repo, 19 Blood tests, blood lint, 33-check Xvfb UI)
 ```
 
 ## Development & Verification
