@@ -2422,6 +2422,7 @@ void emocon_hide_or_quit(AppCtx *ctx) {
     if (ctx->gif_online_debounce_id) {
         g_source_remove(ctx->gif_online_debounce_id);
         ctx->gif_online_debounce_id = 0;
+        ctx->gif_online_search_deferred = true;
     }
     emocon_flush_pending_edit(ctx);
     if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
@@ -2471,6 +2472,10 @@ static gboolean on_sigusr1_toggle(gpointer data) {
             emocon_select_nav_cell(ctx, 0, false);
         }
         schedule_gif_playback_sync(ctx);
+        if (ctx->gif_online_search_deferred && ctx->gif_online_box && strcmp(ctx->page, "gifs") == 0) {
+            ctx->gif_online_search_deferred = false;
+            emocon_gif_schedule_online_query(ctx, ctx->query);
+        }
         unsigned long xid = emocon_get_window_xid(ctx);
         if (xid) {
             ctx->xid = xid;

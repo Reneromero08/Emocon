@@ -105,6 +105,7 @@ typedef struct {
     char *gif_online_next_cursor;
     char *gif_pending_cache_key;
     bool gif_online_loading_more;
+    bool gif_online_search_deferred;
     GHashTable *gif_online_seen_ids;
     GHashTable *gif_online_cache;
     char *saved_clip_text;

@@ -1272,6 +1272,7 @@ void emocon_gif_reset_online_view(AppCtx *ctx) {
     ctx->gif_load_more_btn = NULL;
     ctx->gif_online_ncols = 0;
     ctx->gif_online_loading_more = false;
+    ctx->gif_online_search_deferred = false;
     g_clear_pointer(&ctx->gif_online_next_cursor, g_free);
     g_clear_pointer(&ctx->gif_pending_cache_key, g_free);
     if (ctx->gif_online_seen_ids) g_hash_table_remove_all(ctx->gif_online_seen_ids);
@@ -1304,6 +1305,7 @@ static void set_online_box_message(AppCtx *ctx, const char *msg) {
     ctx->gif_load_more_btn = NULL;
     ctx->gif_online_ncols = 0;
     ctx->gif_online_loading_more = false;
+    ctx->gif_online_search_deferred = false;
     g_clear_pointer(&ctx->gif_online_next_cursor, g_free);
     GtkWidget *lbl = gtk_label_new(msg ? msg : "No online GIFs found");
     gtk_widget_add_css_class(lbl, "emocon-gif-empty");
@@ -1444,6 +1446,7 @@ void emocon_gif_schedule_online_query(AppCtx *ctx, const char *query) {
     }
     ctx->gif_search_seq++;
     ctx->gif_online_loading_more = false;
+    ctx->gif_online_search_deferred = false;
     g_clear_pointer(&ctx->gif_online_next_cursor, g_free);
     g_free(ctx->gif_online_query);
     ctx->gif_online_query = g_strstrip(g_strdup(query ? query : ""));
@@ -1549,6 +1552,7 @@ typedef struct {
     GtkWidget *card;
     SoupMessage *msg;
     GCancellable *cancel;
+    char *tmp_path;
     char *cache_path;
     int img_w;
     int img_h;
@@ -1560,6 +1564,7 @@ static void thumb_fetch_job_free(ThumbFetchJob *j) {
     if (j->card) g_object_unref(j->card);
     if (j->msg) g_object_unref(j->msg);
     if (j->cancel) g_object_unref(j->cancel);
+    g_free(j->tmp_path);
     g_free(j->cache_path);
     g_free(j);
 }
@@ -1569,15 +1574,22 @@ static void on_thumb_copied(bool ok, bool oversize, gsize written, gpointer data
     ThumbFetchJob *job = (ThumbFetchJob *)data;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
         && job->ctx && job->ctx->running;
-    if (alive && ok && written >= 14 && GTK_IS_PICTURE(job->pic) && gtk_widget_get_parent(job->card) != NULL) {
-        EmoconGifPaintable *p = gif_paintable_new_lazy(job->cache_path, job->img_w, job->img_h);
-        if (p) {
-            gtk_picture_set_paintable(GTK_PICTURE(job->pic), GDK_PAINTABLE(p));
-            gif_slot_attach(job->ctx, job->card, p, true);
-            emocon_gif_sync_playback(job->ctx);
+    if (alive && ok && written >= 14 && job->tmp_path && job->cache_path) {
+        bool ready = (g_rename(job->tmp_path, job->cache_path) == 0);
+        if (!ready) {
+            g_unlink(job->tmp_path);
+            ready = g_file_test(job->cache_path, G_FILE_TEST_EXISTS);
         }
-    } else if ((!ok || written < 14) && job->cache_path) {
-        g_unlink(job->cache_path);
+        if (ready && GTK_IS_PICTURE(job->pic) && gtk_widget_get_parent(job->card) != NULL) {
+            EmoconGifPaintable *p = gif_paintable_new_lazy(job->cache_path, job->img_w, job->img_h);
+            if (p) {
+                gtk_picture_set_paintable(GTK_PICTURE(job->pic), GDK_PAINTABLE(p));
+                gif_slot_attach(job->ctx, job->card, p, true);
+                emocon_gif_sync_playback(job->ctx);
+            }
+        }
+    } else if (job->tmp_path) {
+        g_unlink(job->tmp_path);
     }
     thumb_fetch_job_free(job);
 }
@@ -1595,7 +1607,7 @@ static void on_thumb_sent(GObject *src, GAsyncResult *res, gpointer data) {
         return;
     }
     emocon_stream_copy_bounded_async(
-        is, job->cache_path, EMOCON_MAX_META_DL_BYTES,
+        is, job->tmp_path, EMOCON_MAX_META_DL_BYTES,
         job->cancel, on_thumb_copied, job);
     g_object_unref(is);
 }
@@ -1695,7 +1707,13 @@ static void render_online_results(AppCtx *ctx, char *buf, bool append_override, 
     g_mkdir_with_parents(tdir, 0700);
     SoupSession *sess = get_soup_session(ctx);
 
+    GtkWidget *prev_sel_widget = NULL;
+    if (append && ctx->nav_cells && ctx->sel_idx >= 0 && ctx->sel_idx < (int)ctx->nav_cells->len) {
+        prev_sel_widget = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, ctx->sel_idx));
+    }
+
     char *sp = NULL;
+    int raw_hits = 0;
     int added = 0;
     for (char *line = strtok_r(body, "\n", &sp); line; line = strtok_r(NULL, "\n", &sp)) {
         if (!(line[0] == 'R' && line[1] == '\t')) continue;
@@ -1709,6 +1727,7 @@ static void render_online_results(AppCtx *ctx, char *buf, bool append_override, 
             else p = NULL;
         }
         if (fi < 8) continue;
+        raw_hits++;
         char *id = emocon_unescape_tsv(f[0]);
         if (id && id[0] && g_hash_table_contains(ctx->gif_online_seen_ids, id)) {
             g_free(id);
@@ -1773,12 +1792,16 @@ static void render_online_results(AppCtx *ctx, char *buf, bool append_override, 
             } else {
                 SoupMessage *msg = soup_message_new("GET", prev_url);
                 if (msg) {
+                    ctx->gif_dl_seq++;
+                    char tfn[64];
+                    snprintf(tfn, sizeof(tfn), ".tmp-%lu-%lu.gif", emocon_current_pid(), (unsigned long)ctx->gif_dl_seq);
                     ThumbFetchJob *tj = g_new0(ThumbFetchJob, 1);
                     tj->ctx = ctx;
                     tj->pic = g_object_ref(pic);
                     tj->card = g_object_ref(btn);
                     tj->msg = msg;
                     tj->cancel = g_object_ref(ctx->gif_thumb_cancellable);
+                    tj->tmp_path = g_build_filename(tdir, tfn, NULL);
                     tj->cache_path = cp;
                     tj->img_w = w > 0 ? w : 160;
                     tj->img_h = h > 0 ? h : 100;
@@ -1794,8 +1817,10 @@ static void render_online_results(AppCtx *ctx, char *buf, bool append_override, 
     g_free(cdir);
 
     ctx->gif_online_loading_more = false;
+    bool cursor_advances = (raw_hits > 0 && next_cursor && next_cursor[0]
+        && (!ctx->gif_online_next_cursor || strcmp(next_cursor, ctx->gif_online_next_cursor) != 0));
     g_free(ctx->gif_online_next_cursor);
-    ctx->gif_online_next_cursor = (added > 0 && next_cursor && next_cursor[0]) ? g_strdup(next_cursor) : NULL;
+    ctx->gif_online_next_cursor = cursor_advances ? g_strdup(next_cursor) : NULL;
     g_free(next_cursor);
 
     if (!append && added == 0) {
@@ -1809,7 +1834,15 @@ static void render_online_results(AppCtx *ctx, char *buf, bool append_override, 
         ctx->gif_load_more_btn = lm;
     }
 
-    emocon_rebuild_nav_cells(ctx, (append && ctx->sel_idx >= 0) ? ctx->sel_idx : 0);
+    emocon_rebuild_nav_cells(ctx, 0);
+    if (prev_sel_widget && ctx->nav_cells) {
+        for (guint i = 0; i < ctx->nav_cells->len; i++) {
+            if (GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, i)) == prev_sel_widget) {
+                emocon_select_nav_cell(ctx, (int)i, false);
+                break;
+            }
+        }
+    }
     emocon_gif_sync_playback(ctx);
 }
 

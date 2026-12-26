@@ -543,7 +543,7 @@ pub fn prune_gif_cache(cache_dir: str, max_thumbs: u64, max_bytes: u64, min_stal
         let full = std.path.join(tdir, ent.name)
         let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
         if st_opt is .Some(st) {
-            if st.len < 14 {
+            if st.len < 14 || ent.name.starts_with(".tmp-") {
                 let is_stale = (min_stale_secs == 0) || (now_ns - st.modified.ns >= stale_ns)
                 if is_stale {
                     let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
