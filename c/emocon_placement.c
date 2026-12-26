@@ -197,7 +197,9 @@ void emocon_prepare_show_pos(AppCtx *ctx) {
     if (compute_initial_pos(ctx, &tx, &ty)) {
         ctx->init_tx = tx; ctx->init_ty = ty;
         ctx->has_init_target = true;
+#ifdef __linux__
         emocon_blood_write_next_pos(tx, ty);
+#endif
         if (ctx->xid) {
             emocon_x11_set_position_hint(ctx->xid, tx, ty, ctx->panel_w, ctx->panel_h, 320, 340);
         }
@@ -248,7 +250,9 @@ void emocon_on_window_map(GtkWidget *w, gpointer data) {
                 if (compute_initial_pos(ctx, &tx, &ty)) {
                     ctx->init_tx = tx; ctx->init_ty = ty;
                     ctx->has_init_target = true;
+#ifdef __linux__
                     emocon_blood_write_next_pos(tx, ty);
+#endif
                 }
             }
             if (ctx->has_init_target) {

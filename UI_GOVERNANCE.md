@@ -1,6 +1,6 @@
 # Emocon UI Governance & Verification Spec
 
-Every UI change—on `main` (GTK4) and on `rune` (Rune GPU host)—must satisfy these hard invariants before committing.
+Every UI change—on `main` (GTK4) and on any future native Blood `pkg/ui` frontend—must satisfy these hard invariants before committing.
 
 ## 1. Geometry & Layout Invariants
 - **Default panel size:** `360×400` px. No tab, sub-menu, populated snippet/clipboard/image/trash card, settings card, or action sheet may expand the window width past `360px` or height past `400px` in Compact, Normal, or Large density.
@@ -22,10 +22,10 @@ Every UI change—on `main` (GTK4) and on `rune` (Rune GPU host)—must satisfy 
 - **Cross-OS C symbol parity:** Every symbol declared in `c/emocon_ibus.h` and `c/emocon_x11.h` must exist in Linux, Win32, and macOS backends.
 
 ## 4. Mandatory Pre-Commit & CI Verification Gate (`.githooks/pre-commit`)
-1. Static checks: no `xdotool`/`xclip`/`xsel`/`wl-copy` or hardcoded app names in `c/`, no private handles, zero `*.py` files, no stale blue defaults in `assets/style.css`.
-2. Cross-OS C symbol parity + `clang -fsyntax-only -Wall -Wextra -Wshadow -Wformat=2 -Werror=unused-function`.
-3. `make test` (`blood check` + `blood test` — 9 suites covering layout/clamping, catalog/FE0F/uppercase search, symbols/kaomoji, fuzzy/frecency/snippets, config sanitization/corruption/backup, disk-backed clipboard budget/unpin/trash/orphan-recovery, full host protocol end-to-end, adversarial queries/TSV invariants, and 3,943-emoji Pango 0-tofu check).
+1. Strict C check: `clang -fsyntax-only -Wall -Wextra -Wshadow -Wformat=2 -Werror=unused-function` across all Linux C host files.
+2. Pure-Blood repo governance (`make check-repo` → `./emocon-blood --check-repo`): enforces zero `xdotool`/`xclip`/`xsel`/`wl-copy`/`wl-paste` or hardcoded external apps in `c/`, zero raw `fopen()` outside `c/emocon_ibus.c`, guarded `gdk_clipboard_set_*`, API key non-exposure, canonical namespace/UUID, zero `*.py` files, clean CSS palette & full-bleed GIF cards, and Linux/Win32/macOS C symbol parity.
+3. `make test` (`blood check` + `blood test` — **19 suites** covering layout/placement, catalog/FE0F/binary cache/bitmask search, symbols/kaomoji, fuzzy/frecency/snippets, config sanitization/corruption/backup, disk-backed clipboard budget/unpin/trash/orphan-recovery, GIF vault/online TTL cache/header validation, desktop installer, repo governance rules, full host protocol end-to-end, adversarial queries/TSV invariants, and 3,943-emoji Pango 0-tofu check).
 4. `blood lint` clean of unwired exports, shadowed params, needless clones, and unmarked `Copy` structs.
-5. `make test-ui` (`./emocon-blood --verify-ui` in Xvfb, 100% Blood): seeds text+image snippets, text+image clipboard items, and Trash; verifies `<= 360×400` across Emoji, Kaomoji, Symbols, Snippets (All, Clipboard, Trash), Emoji/Snippet/Clipboard right-click sheets, Settings, Shortcuts, Light+Large mode across tabs; pixel-verifies Back arrow centering (`<= 1.5px`) on Settings, Shortcuts, and Settings-return; verifies 3-stage `Esc` and `SIGUSR1` hide/re-show.
+5. `make test-ui` (`./emocon-blood --verify-ui` in Xvfb, 100% Blood): **33 checks** covering `<= 360×400` across Emoji, Kaomoji, Symbols, GIFs (incl. live animated pixel-diff verification, Vault/Trash/Sheet), Snips (All, Clipboard, Trash, Sheets), all 4 Settings tabs (General, GIFs & Clips, System, Shortcuts + `Ctrl+/`), Light+Large mode across tabs; pixel-verifies Back arrow centering (`<= 1.5px`); verifies 3-stage `Esc` and `SIGUSR1` hide/re-show.
 6. **Visual screenshot review:** Inspect screenshots of every modified view before declaring done.
-7. **Rune port parity rule:** The `rune` branch cannot merge to `main` until it passes the same `--verify-ui` geometry, centering, keyboard, and screenshot parity checks against this spec.
+7. **Future Blood `pkg/ui` parity rule:** Any future native Blood `pkg/ui` frontend cannot replace the GTK4 host on `main` until it passes the same `--verify-ui` geometry, color-emoji 0-tofu, animated GIF, centering, keyboard, and screenshot parity checks against this spec.
