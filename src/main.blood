@@ -27,6 +27,7 @@ pub fn main() -> u8 {
         let selftest = false
         let verify_ui = false
         let build_data = false
+        let check_repo = false
         let snap_dir = ""
         let query = ""
 
@@ -37,6 +38,8 @@ pub fn main() -> u8 {
                 show_version = true
             } else if a == "--selftest" {
                 selftest = true
+            } else if a == "--check-repo" {
+                check_repo = true
             } else if a == "--verify-ui" {
                 verify_ui = true
                 if i + 1 < args.len() && !args[i + 1].starts_with("-") {
@@ -52,6 +55,9 @@ pub fn main() -> u8 {
             i += 1
         }
 
+        if check_repo {
+            return run_repo_check()
+        }
         if verify_ui {
             return run_verify_ui(snap_dir)
         }

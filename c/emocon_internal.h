@@ -20,9 +20,18 @@
 
 extern uint64_t emocon_blood_grid_cols(uint64_t panel_w);
 extern uint64_t emocon_blood_grid_cols_density(uint64_t panel_w, uint64_t density_code);
-extern int64_t emocon_blood_clamp_axis(int64_t v, int64_t size, int64_t origin, int64_t span, int64_t margin);
+extern int64_t emocon_blood_place_x(
+    uint64_t mode_code, int64_t saved_x, int64_t saved_y,
+    int64_t ptr_x, int64_t ptr_y, int64_t mon_x, int64_t mon_y,
+    int64_t mon_w, int64_t mon_h, int64_t win_w, int64_t win_h, int64_t margin);
+extern int64_t emocon_blood_place_y(
+    uint64_t mode_code, int64_t saved_x, int64_t saved_y,
+    int64_t ptr_x, int64_t ptr_y, int64_t mon_x, int64_t mon_y,
+    int64_t mon_w, int64_t mon_h, int64_t win_w, int64_t win_h, int64_t margin);
+extern void emocon_blood_write_next_pos(int64_t x, int64_t y);
 extern uint64_t emocon_blood_gif_cols(uint64_t panel_w);
 extern uint64_t emocon_blood_gif_tile_h(uint64_t col_w, uint64_t img_w, uint64_t img_h);
+extern uint64_t emocon_blood_valid_gif_header(uint64_t lo, uint64_t hi);
 
 extern const char *EMOJI_CATS[6];
 
@@ -109,11 +118,9 @@ typedef struct {
     uint64_t gif_search_seq;
     char *gif_online_query;
     char *gif_online_next_cursor;
-    char *gif_pending_cache_key;
     bool gif_online_loading_more;
     bool gif_online_search_deferred;
     GHashTable *gif_online_seen_ids;
-    GHashTable *gif_online_cache;
     char *saved_clip_text;
     GdkTexture *saved_clip_tex;
     bool gif_clip_active;
@@ -175,6 +182,7 @@ typedef struct {
     char density[16];
     char accent[16];
     char placement_mode[16];
+    char placement_desc[96];
     bool is_dark;
     bool recents_expanded;
     bool close_on_pick;
@@ -324,14 +332,14 @@ void emocon_gif_download_and_deliver_url(AppCtx *ctx, const char *url, const cha
 void emocon_gif_download_url_with_fallback(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, GdkTexture *fallback_tex);
 void emocon_gif_schedule_online_query(AppCtx *ctx, const char *query);
 void emocon_gif_reset_online_view(AppCtx *ctx);
-void emocon_gif_clear_online_cache(AppCtx *ctx);
-void emocon_gif_http_search(AppCtx *ctx, const char *provider, uint64_t seq, bool append, const char *url);
+void emocon_gif_http_search(AppCtx *ctx, const char *provider, uint64_t seq, bool append, const char *url, const char *query, const char *cursor);
 void emocon_gif_apply_online_results(AppCtx *ctx, char *buf);
 void emocon_gif_open_file_chooser(AppCtx *ctx);
 void emocon_gif_cleanup(AppCtx *ctx);
 
 /* Settings view (4 top tabs, lazy-built) (emocon_settings.c) */
 void emocon_sync_settings_ui(AppCtx *ctx);
+void emocon_apply_hotkey_state(AppCtx *ctx, bool bound, const char *status_msg);
 void emocon_show_settings(AppCtx *ctx);
 void emocon_show_settings_tab(AppCtx *ctx, const char *tab);
 void emocon_step_settings_tab(AppCtx *ctx, int dir);

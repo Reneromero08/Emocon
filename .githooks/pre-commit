@@ -1,89 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "[pre-commit] 1/7 Checking runtime C code for forbidden shellouts & hardcoded apps..."
-if grep -rnE "xdotool|xclip|xsel|wl-copy|wl-paste" c/; then
-    echo "FAIL: Forbidden runtime tool invocation found in c/. Use native IBus/GNOME bridge or GTK APIs." >&2
-    exit 1
-fi
-if grep -rnEi '\b(loupe|eog|gedit|gnome-text-editor|pineapple)\b' c/; then
-    echo "FAIL: Hardcoded external application name found in c/. Use XDG OpenURI portal or GtkFileLauncher." >&2
-    exit 1
-fi
-if grep -rn "__EMOCON_PASTE_CLIPBOARD__" c/ gnome-extension/; then
-    echo "FAIL: Magic string paste trigger found; use dedicated D-Bus PasteClipboard method." >&2
-    exit 1
-fi
-if grep -rn "gtk_editable_set_text.*gif_api_key" c/emocon_settings.c; then
-    echo "FAIL: Saved GIF API key must never be written back into a visible/copyable text entry." >&2
-    exit 1
-fi
-if grep -rnE '\bfopen\s*\(' c/ | grep -v 'c/emocon_ibus.c:'; then
-    echo "FAIL: Raw fopen() found outside c/emocon_ibus.c; use g_fopen() for Windows UTF-8 path safety." >&2
-    exit 1
-fi
-for hit in $(grep -rn "gdk_clipboard_set_" c/ | awk -F: '{print $1":"$2}'); do
-    f="${hit%%:*}"
-    ln="${hit##*:}"
-    # Allow restore_saved_clipboard_cb & gif_deliver_now (they manage restore timers directly);
-    # every other internal clipboard write MUST discard any active GIF restore timer first!
-    ctx_block=$(sed -n "$((ln > 12 ? ln - 12 : 1)),${ln}p" "$f")
-    if ! printf '%s\n' "$ctx_block" | grep -qE "emocon_gif_discard_pending_restore|still_ours && gdk_clipboard_is_local|static void gif_deliver_now\("; then
-        echo "FAIL: Unprotected gdk_clipboard_set_* at ${f}:${ln} — call emocon_gif_discard_pending_restore(ctx) first." >&2
-        exit 1
-    fi
-done
-
-echo "[pre-commit] 2/7 Checking namespace hygiene, 100% Blood repo, and CSS palette hygiene..."
-if git ls-files | xargs -r grep -nE 'io\.github\.[a-zA-Z0-9_-]+\.Emocon|emocon-bridge@[a-zA-Z0-9_-]+' 2>/dev/null \
-    | grep -vE 'io\.github\.reneromero08\.Emocon|emocon-bridge@emocon'; then
-    echo "FAIL: Non-canonical namespace or extension UUID found in tracked files." >&2
-    exit 1
-fi
-if find . -maxdepth 3 -name "*.py" -not -path "./.git/*" | grep -q .; then
-    echo "FAIL: Python file found in 100% Blood repository." >&2
-    exit 1
-fi
-if grep -nE "#0078d4|#0067b8|rgba\(0,\s*120,\s*212" assets/style.css; then
-    echo "FAIL: Stale Windows-blue color found in assets/style.css." >&2
-    exit 1
-fi
-if grep -nE "\.emocon-gif-bar\b|\.emocon-gif-title\b" assets/style.css; then
-    echo "FAIL: Permanent GIF tile title bar CSS regressed; GIF cards must stay full-bleed." >&2
-    exit 1
-fi
-if grep -nE 'tab_labels\[5\].*"Snippets"' c/emocon_host.c; then
-    echo "FAIL: Top tab label regressed from 'Snips' back to 'Snippets'." >&2
-    exit 1
-fi
-
-echo "[pre-commit] 3/7 Checking cross-platform C symbol parity (Linux / Win32 / macOS)..."
-for sym in $(grep -hoE 'emocon_(x11|ibus|bridge)_[a-z0-9_]+' c/emocon_ibus.h c/emocon_x11.h | sort -u); do
-    for backend in "c/emocon_ibus.c c/emocon_x11.c" "c/emocon_platform_win32.c" "c/emocon_platform_macos.c"; do
-        if ! grep -qE "\b${sym}\s*\(" $backend; then
-            echo "FAIL: Symbol ${sym} missing from ${backend} (would break cross-OS CI!)." >&2
-            exit 1
-        fi
-    done
-done
-
-echo "[pre-commit] 4/7 Running strict clang syntax & warning check on c/..."
+echo "[pre-commit] 1/5 Running strict clang syntax & warning check on c/..."
 clang -fsyntax-only -Wall -Wextra -Wshadow -Wformat=2 -Werror=unused-function \
     $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0 libsoup-3.0) -Ic \
     c/emocon_x11.c c/emocon_ibus.c c/emocon_draw.c c/emocon_gif.c c/emocon_sheet.c \
     c/emocon_settings.c c/emocon_placement.c c/emocon_host.c
 
-echo "[pre-commit] 5/7 Running Blood unit, protocol, and 3,943-emoji font tests (make test)..."
+echo "[pre-commit] 2/5 Running pure-Blood repo governance checks (C safety, hygiene, cross-OS parity)..."
+make check-repo
+
+echo "[pre-commit] 3/5 Running Blood unit, protocol, and 3,943-emoji font tests (make test)..."
 make test
 
-echo "[pre-commit] 6/7 Checking Blood lint for unwired exports / shadowed params..."
+echo "[pre-commit] 4/5 Checking Blood lint for unwired exports / shadowed params..."
 LINT_OUT=$(PATH="$HOME/.blood/bin:$PATH" blood lint 2>&1 || true)
 if printf '%s\n' "$LINT_OUT" | grep -E "unwired_export|shadowed_param|needless_clone|unmarked_copy"; then
     echo "FAIL: Actionable blood lint warning found." >&2
     exit 1
 fi
 
-echo "[pre-commit] 7/7 Running Xvfb UI & geometry governance suite (make test-ui)..."
+echo "[pre-commit] 5/5 Running Xvfb UI & geometry governance suite (make test-ui)..."
 make test-ui
 
-echo "[pre-commit] All 7 governance gates passed."
+echo "[pre-commit] All 5 governance gates passed (C safety, hygiene, parity, clang, Blood tests/lint, Xvfb UI)."

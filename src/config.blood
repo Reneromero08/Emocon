@@ -205,6 +205,30 @@ pub fn config_path() -> str needs { std.sys.Env } {
     std.path.join(config_dir(), "config.json")
 }
 
+@derive(Copy, std.Json)
+pub struct NextPosHint {
+    pub x: i64
+    pub y: i64
+}
+
+pub fn next_pos_hint_path() -> str needs { std.sys.Env } {
+    std.path.join(config_dir(), "next_pos.json")
+}
+
+pub fn write_next_pos_hint_to(path: str, x: i64, y: i64) needs { std.sys.Fs } {
+    let parent_dir = try { std.path.parent(path)? } catch { std.NotFound { .. } => "" }
+    if !parent_dir.is_empty() {
+        let _ = try { std.sys.Fs.make_dir_all(parent_dir)? } catch { std.sys.IoError { .. } => () }
+    }
+    let out = std.json.encode(NextPosHint { x: x, y: y })
+    out.push("\n")
+    let _ = try { std.sys.write_text(path, out)? } catch { std.sys.IoError { .. } => () }
+}
+
+pub fn write_next_pos_hint(x: i64, y: i64) needs { std.sys.Env, std.sys.Fs } {
+    write_next_pos_hint_to(next_pos_hint_path(), x, y)
+}
+
 pub fn load_config_from(p: str) -> Config needs { std.sys.Fs } {
     let raw = try { std.sys.Fs.read_text(p)? } catch {
         std.sys.IoError { .. } => return sanitize_config(Config {}),

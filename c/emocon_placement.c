@@ -1,7 +1,7 @@
-/* Multi-monitor window placement, Mutter move_frame handoff, and geometry persistence. */
+/* Multi-monitor window placement, Mutter move_frame handoff, and geometry persistence.
+ * Placement policy math and next_pos.json writing live in Blood (layout.blood / config.blood). */
 #include "emocon_internal.h"
 
-#include <glib/gstdio.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -101,49 +101,42 @@ static bool find_gdk_monitor_for_point(int px, int py, GdkRectangle *out) {
     return true;
 }
 
-static bool clamp_to_gdk_monitor(int x, int y, int w, int h, int *out_x, int *out_y) {
-    GdkRectangle best;
-    if (!find_gdk_monitor_for_point(x + w / 2, y + h / 2, &best)) return false;
-    *out_x = (int)emocon_blood_clamp_axis(x, w, best.x, best.width, 12);
-    *out_y = (int)emocon_blood_clamp_axis(y, h, best.y, best.height, 12);
-    return true;
-}
-
 static bool compute_initial_pos(AppCtx *ctx, int *out_x, int *out_y) {
+    uint64_t mode_code = 0;
     if (strcmp(ctx->placement_mode, "remember") == 0 && ctx->has_saved_pos) {
-        int cx = ctx->saved_x, cy = ctx->saved_y;
-        clamp_to_gdk_monitor(cx, cy, ctx->panel_w, ctx->panel_h, &cx, &cy);
-        *out_x = cx; *out_y = cy;
+        mode_code = 1;
+    } else if (strcmp(ctx->placement_mode, "center") == 0) {
+        mode_code = 2;
+    }
+
+    int px = 0, py = 0, mx = 0, my = 0, mw = 0, mh = 0;
+    if (mode_code == 1) {
+        GdkRectangle mon;
+        if (find_gdk_monitor_for_point(ctx->saved_x + ctx->panel_w / 2, ctx->saved_y + ctx->panel_h / 2, &mon)) {
+            mx = mon.x; my = mon.y; mw = mon.width; mh = mon.height;
+        }
+        *out_x = (int)emocon_blood_place_x(1, ctx->saved_x, ctx->saved_y, 0, 0, mx, my, mw, mh, ctx->panel_w, ctx->panel_h, 12);
+        *out_y = (int)emocon_blood_place_y(1, ctx->saved_x, ctx->saved_y, 0, 0, mx, my, mw, mh, ctx->panel_w, ctx->panel_h, 12);
         return true;
     }
-    int px = 0, py = 0, mx = 0, my = 0, mw = 0, mh = 0;
-    bool got_mon = emocon_bridge_get_pointer_monitor(&px, &py, &mx, &my, &mw, &mh);
 
-    if (strcmp(ctx->placement_mode, "center") == 0) {
+    bool got_mon = emocon_bridge_get_pointer_monitor(&px, &py, &mx, &my, &mw, &mh);
+    if (mode_code == 2) {
         GdkRectangle mon;
         if (ctx->has_saved_pos
             && find_gdk_monitor_for_point(ctx->saved_x + ctx->panel_w / 2, ctx->saved_y + ctx->panel_h / 2, &mon)) {
-            *out_x = mon.x + (mon.width - ctx->panel_w) / 2;
-            *out_y = mon.y + (int)((mon.height - ctx->panel_h) * 0.38);
-            return true;
+            mx = mon.x; my = mon.y; mw = mon.width; mh = mon.height;
+            got_mon = true;
+        } else if (!(got_mon && mw > 0 && mh > 0)) {
+            bool ok = (emocon_x11_get_pointer_pos(&px, &py) && (px != 0 || py != 0))
+                ? find_gdk_monitor_for_point(px, py, &mon) : false;
+            if (!ok) ok = find_gdk_monitor_for_point(0, 0, &mon);
+            if (ok) {
+                mx = mon.x; my = mon.y; mw = mon.width; mh = mon.height;
+                got_mon = true;
+            }
         }
-        if (got_mon && mw > 0 && mh > 0) {
-            *out_x = mx + (mw - ctx->panel_w) / 2;
-            *out_y = my + (int)((mh - ctx->panel_h) * 0.38);
-            return true;
-        }
-        bool ok = (emocon_x11_get_pointer_pos(&px, &py) && (px != 0 || py != 0))
-            ? find_gdk_monitor_for_point(px, py, &mon) : false;
-        if (!ok) ok = find_gdk_monitor_for_point(0, 0, &mon);
-        if (ok) {
-            *out_x = mon.x + (mon.width - ctx->panel_w) / 2;
-            *out_y = mon.y + (int)((mon.height - ctx->panel_h) * 0.38);
-            return true;
-        }
-        return false;
-    }
-
-    if (!(got_mon && mw > 0 && mh > 0)) {
+    } else if (!(got_mon && mw > 0 && mh > 0)) {
         GdkRectangle mon;
         if (emocon_x11_get_pointer_pos(&px, &py) && (px != 0 || py != 0)
             && find_gdk_monitor_for_point(px, py, &mon)) {
@@ -151,29 +144,11 @@ static bool compute_initial_pos(AppCtx *ctx, int *out_x, int *out_y) {
             got_mon = true;
         }
     }
-    if (got_mon && mw > 0 && mh > 0) {
-        int tx = px - ctx->panel_w / 2;
-        int ty = (py + 18 + ctx->panel_h + 12 <= my + mh) ? (py + 18) : (py - ctx->panel_h - 18);
-        *out_x = (int)emocon_blood_clamp_axis(tx, ctx->panel_w, mx, mw, 12);
-        *out_y = (int)emocon_blood_clamp_axis(ty, ctx->panel_h, my, mh, 12);
-        return true;
-    }
-    return false;
-}
 
-static void write_next_pos_hint(int x, int y) {
-    const char *cfg = g_get_user_config_dir();
-    if (!cfg || !*cfg) return;
-    char *dir = g_build_filename(cfg, "emocon", NULL);
-    g_mkdir_with_parents(dir, 0700);
-    char *path = g_build_filename(dir, "next_pos.json", NULL);
-    FILE *fp = g_fopen(path, "w");
-    if (fp) {
-        fprintf(fp, "{\"x\":%d,\"y\":%d}\n", x, y);
-        fclose(fp);
-    }
-    g_free(path);
-    g_free(dir);
+    if (!(got_mon && mw > 0 && mh > 0)) return false;
+    *out_x = (int)emocon_blood_place_x(mode_code, ctx->saved_x, ctx->saved_y, px, py, mx, my, mw, mh, ctx->panel_w, ctx->panel_h, 12);
+    *out_y = (int)emocon_blood_place_y(mode_code, ctx->saved_x, ctx->saved_y, px, py, mx, my, mw, mh, ctx->panel_w, ctx->panel_h, 12);
+    return true;
 }
 
 static gboolean activate_after_map_cb(gpointer data) {
@@ -222,7 +197,7 @@ void emocon_prepare_show_pos(AppCtx *ctx) {
     if (compute_initial_pos(ctx, &tx, &ty)) {
         ctx->init_tx = tx; ctx->init_ty = ty;
         ctx->has_init_target = true;
-        write_next_pos_hint(tx, ty);
+        emocon_blood_write_next_pos(tx, ty);
         if (ctx->xid) {
             emocon_x11_set_position_hint(ctx->xid, tx, ty, ctx->panel_w, ctx->panel_h, 320, 340);
         }
@@ -273,7 +248,7 @@ void emocon_on_window_map(GtkWidget *w, gpointer data) {
                 if (compute_initial_pos(ctx, &tx, &ty)) {
                     ctx->init_tx = tx; ctx->init_ty = ty;
                     ctx->has_init_target = true;
-                    write_next_pos_hint(tx, ty);
+                    emocon_blood_write_next_pos(tx, ty);
                 }
             }
             if (ctx->has_init_target) {

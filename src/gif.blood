@@ -158,8 +158,8 @@ pub fn gif_index_path(dir: str) -> str {
     std.path.join(dir, "index.json")
 }
 
-pub fn parse_gif_header(data: [u8]) -> Option<GifDims> {
-    if data.len() < 14 {
+pub fn parse_gif_header_prefix(data: [u8]) -> Option<GifDims> {
+    if data.len() < 10 {
         return .None
     }
     // Check "GIF87a" or "GIF89a"
@@ -178,6 +178,29 @@ pub fn parse_gif_header(data: [u8]) -> Option<GifDims> {
         return .None
     }
     .Some(GifDims { width: w, height: h })
+}
+
+pub fn parse_gif_header(data: [u8]) -> Option<GifDims> {
+    if data.len() < 14 {
+        return .None
+    }
+    parse_gif_header_prefix(data)
+}
+
+pub fn is_valid_gif_header_words(lo: u64, hi: u64) -> bool {
+    let buf: Vec<u8> = [
+        (lo & 0xFFu64).to_u8(),
+        ((lo >> 8) & 0xFFu64).to_u8(),
+        ((lo >> 16) & 0xFFu64).to_u8(),
+        ((lo >> 24) & 0xFFu64).to_u8(),
+        ((lo >> 32) & 0xFFu64).to_u8(),
+        ((lo >> 40) & 0xFFu64).to_u8(),
+        ((lo >> 48) & 0xFFu64).to_u8(),
+        ((lo >> 56) & 0xFFu64).to_u8(),
+        (hi & 0xFFu64).to_u8(),
+        ((hi >> 8) & 0xFFu64).to_u8(),
+    ]
+    parse_gif_header_prefix(buf.view_of()) is .Some(_)
 }
 
 pub fn is_valid_http_url(raw: str) -> bool {
@@ -1189,4 +1212,133 @@ pub fn parse_giphy_page(raw: str) -> OnlineGifPage {
         }
     }
     OnlineGifPage { hits: move out, next_cursor: next_cursor }
+}
+
+pub const ONLINE_GIF_CACHE_TTL_NS: u64 = 900_000_000_000
+pub const ONLINE_GIF_CACHE_MAX_ENTRIES: u64 = 64
+
+pub struct GifOnlineCacheEntry {
+    pub key: str
+    pub next_cursor: str
+    pub rows_tsv: str
+    pub stored_ns: u64
+}
+
+pub struct GifOnlineCache {
+    pub entries: Vec<GifOnlineCacheEntry> = []
+}
+
+pub fn make_online_gif_cache_key(provider: str, content_filter: str, query: str, cursor: str) -> str {
+    let prov = provider.trim()
+    if prov.is_empty() { prov = "klipy" }
+    let filt = content_filter.trim()
+    if filt.is_empty() { filt = "medium" }
+    let q = ascii_lower(query.trim())
+    let c = cursor.trim()
+    let b = std.bytes.Bytes.with_capacity(prov.len() + filt.len() + q.len() + c.len() + 3)
+    b.push_str(prov)
+    b.push_str("|")
+    b.push_str(filt)
+    b.push_str("|")
+    b.push_str(q)
+    b.push_str("|")
+    b.push_str(c)
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn online_gif_cache_lookup(mut cache: GifOnlineCache, key: str, now_ns: u64) -> Option<GifOnlineCacheEntry> {
+    if key.is_empty() {
+        return .None
+    }
+    let found_idx: Option<u64> = .None
+    for i in 0..cache.entries.len() {
+        if cache.entries[i].key == key {
+            found_idx = .Some(i)
+            break
+        }
+    }
+    if found_idx is .Some(idx) {
+        let e = cache.entries[idx]
+        if now_ns >= e.stored_ns && (now_ns - e.stored_ns) < ONLINE_GIF_CACHE_TTL_NS {
+            return .Some(e.clone())
+        }
+        // Expired: drop entry
+        let kept: Vec<GifOnlineCacheEntry> = []
+        for i in 0..cache.entries.len() {
+            if i != idx {
+                kept.push(cache.entries[i].clone())
+            }
+        }
+        cache.entries = move kept
+    }
+    .None
+}
+
+pub fn online_gif_cache_store(mut cache: GifOnlineCache, key: str, next_cursor: str, rows_tsv: str, now_ns: u64) {
+    if key.is_empty() || rows_tsv.is_empty() {
+        return
+    }
+    let kept: Vec<GifOnlineCacheEntry> = []
+    for e in cache.entries {
+        if e.key == key {
+            continue
+        }
+        if now_ns >= e.stored_ns && (now_ns - e.stored_ns) >= ONLINE_GIF_CACHE_TTL_NS {
+            continue
+        }
+        kept.push(e.clone())
+    }
+    if kept.len() >= ONLINE_GIF_CACHE_MAX_ENTRIES {
+        // Evict oldest entry (FIFO) to stay strictly bounded at ONLINE_GIF_CACHE_MAX_ENTRIES
+        let drop_n = (kept.len() - ONLINE_GIF_CACHE_MAX_ENTRIES) + 1
+        kept = kept.slice(drop_n, kept.len())
+    }
+    kept.push(GifOnlineCacheEntry {
+        key: key.clone(),
+        next_cursor: next_cursor.clone(),
+        rows_tsv: rows_tsv.clone(),
+        stored_ns: now_ns,
+    })
+    cache.entries = move kept
+}
+
+pub fn online_gif_cache_clear(mut cache: GifOnlineCache) {
+    cache.entries = []
+}
+
+pub fn format_online_gif_rows_tsv(hits: [OnlineGifHit]) -> str {
+    let b = std.bytes.Bytes.with_capacity(4096)
+    for h in hits {
+        b.push_str("R\t")
+        b.push_str(escape_tsv(h.id))
+        b.push_str("\t")
+        b.push_str(escape_tsv(h.title))
+        b.push_str("\t")
+        b.push_str(escape_tsv(h.preview_url))
+        b.push_str("\t")
+        b.push_str(escape_tsv(h.gif_url))
+        b.push_str("\t")
+        b.push_u64(h.width)
+        b.push_str("\t")
+        b.push_u64(h.height)
+        b.push_str("\t")
+        b.push_u64(h.bytes)
+        b.push_str("\t")
+        b.push_str(escape_tsv(std.text.join(h.tags, ", ")))
+        b.push_str("\n")
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn format_online_gif_reply(seq: str, append: str, next_cursor: str, rows_tsv: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(rows_tsv.len() + next_cursor.len() + 32)
+    b.push_str("M\t")
+    b.push_str(seq)
+    b.push_str("\t")
+    b.push_str(append)
+    b.push_str("\t")
+    b.push_str(escape_tsv(next_cursor))
+    b.push_str("\n")
+    b.push_str(rows_tsv)
+    b
 }

@@ -106,13 +106,15 @@ src/                           100% Blood core, catalog builder, tests, and UI v
   bridge.blood                 Command dispatcher, undo/redo + session edit tracking, payload builders
   catalog.blood                Emoji 17.0 + Kaomoji + Symbols loader, FE0F-aware skin-tone maps, precomputed bitmask indices & binary cache (`catalog-v2.bin`)
   clipboard.blood              Disk-backed text/image clipboard store, 50 MB budget, Trash, orphan pruning
-  gif.blood                    Local GIF Vault store, GIF87a/89a header parser, search, optional KLIPY/GIPHY parsers
+  gif.blood                    Local GIF Vault store, GIF87a/89a header parser, search, online TTL cache & KLIPY/GIPHY parsers
   search.blood                 32-bit ASCII bitmask Bloom-filtered ranked search (custom tags -> exact name -> CLDR tags -> multi-word -> fuzzy)
-  layout.blood                 Density-aware column math, GIF masonry heights, mixed recents spans, multi-monitor clamping
-  config.blood                 JSON config, recents, pins, text/image snippets, GIF prefs, Trash, backup export/import
+  layout.blood                 Density-aware column math, GIF masonry heights, mixed recents spans, multi-monitor placement policy
+  config.blood                 JSON config, recents, pins, text/image snippets, GIF prefs, Trash, next_pos.json handoff, backup export/import
+  system.blood                 Linux launcher (`emocon-toggle`), `.desktop`, GNOME `Super+.` keybindings & Shell bridge installer
+  repo_check.blood             Pure-Blood static C safety, namespace/CSS hygiene, and Linux/Win32/macOS symbol parity checker (`--check-repo`)
   build_data.blood             Pure Blood catalog builder (`./emocon-blood --build-data`)
   verify_ui.blood              Pure Blood 33-check Xvfb geometry, live animated GIF, 4-tab Settings, centering, Esc & SIGUSR1 verifier (`--verify-ui`)
-  tests.blood                  17 Blood unit, protocol, binary-cache, bitmask-search, clipboard, GIF vault, and 3,943-emoji 0-tofu font test suites
+  tests.blood                  19 Blood unit, protocol, binary-cache, bitmask-search, clipboard, GIF vault/cache, placement, system, repo-check & 3,943-emoji 0-tofu test suites
 c/                             Modular C11 GTK4 / libadwaita host & cross-OS backends
   emocon_internal.h            Shared AppCtx & module prototypes
   emocon_host.c                Grid, GIF masonry, snippet/clip cards, clipboard capture, editor watcher, shortcuts, Blood loop
@@ -140,7 +142,8 @@ data/
 ## Development & Verification
 
 ```bash
-make test            # Run `blood check` and all 17 `blood test` suites (incl. binary cache, bitmask search, GIF vault & 3,943-emoji 0-tofu check)
+make test            # Run `blood check` and all 19 `blood test` suites (incl. binary cache, bitmask search, GIF vault/cache, placement, repo-check & 3,943-emoji 0-tofu check)
+make check-repo      # Build and run pure-Blood static C safety, hygiene & Linux/Win32/macOS C parity checks
 make test-ui         # Build and run the 33-check Xvfb UI & geometry governance suite
 make build           # Compile native ./emocon-blood (-O2)
 make build-data      # Rebuild data/emoji.json from emoji-test.txt + system CLDR emoji-en.dict

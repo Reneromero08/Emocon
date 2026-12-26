@@ -1,0 +1,442 @@
+namespace emocon
+
+fn is_word_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn is_ident_hyphen_byte(b: u8) -> bool {
+    is_word_byte(b) || b == 45
+}
+
+fn is_lower_ident_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn slice_bytes_str(s: str, start: u64, end: u64) -> str {
+    let e = if end > s.len() { s.len() } else { end }
+    if start >= e {
+        return ""
+    }
+    let b = std.bytes.Bytes.with_capacity(e - start)
+    for i in start..e {
+        b.push_byte(s.byte(i))
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn match_at(s: str, idx: u64, lit: str) -> bool {
+    if idx + lit.len() > s.len() {
+        return false
+    }
+    for k in 0..lit.len() {
+        if s.byte(idx + k) != lit.byte(k) {
+            return false
+        }
+    }
+    true
+}
+
+/// True if `word` appears in `s` bounded by non-word characters (case-sensitive or lowered).
+pub fn contains_whole_word(s: str, word: str) -> bool {
+    if word.is_empty() || word.len() > s.len() {
+        return false
+    }
+    let last = s.len() - word.len()
+    let i: u64 = 0
+    while i <= last {
+        if match_at(s, i, word) {
+            let left_ok = (i == 0) || !is_word_byte(s.byte(i - 1))
+            let right_ok = (i + word.len() == s.len()) || !is_word_byte(s.byte(i + word.len()))
+            if left_ok && right_ok {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// True if `line` contains a raw `fopen(` call (word boundary before `fopen`, optional whitespace before `(`).
+pub fn contains_raw_fopen(line: str) -> bool {
+    let word = "fopen"
+    if line.len() < 6 {
+        return false
+    }
+    let last = line.len() - word.len()
+    let i: u64 = 0
+    while i <= last {
+        if match_at(line, i, word) {
+            let left_ok = (i == 0) || !is_word_byte(line.byte(i - 1))
+            if left_ok {
+                let j = i + word.len()
+                while j < line.len() && (line.byte(j) == 32 || line.byte(j) == 9) {
+                    j += 1
+                }
+                if j < line.len() && line.byte(j) == 40 { // '('
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// True if `line` contains `rgba(0, 120, 212` (allowing arbitrary spaces after commas).
+fn contains_win_blue_rgba(low: str) -> bool {
+    let prefix = "rgba(0,"
+    if low.len() < 15 {
+        return false
+    }
+    let last = low.len() - prefix.len()
+    let i: u64 = 0
+    while i <= last {
+        if match_at(low, i, prefix) {
+            let j = i + prefix.len()
+            while j < low.len() && (low.byte(j) == 32 || low.byte(j) == 9) { j += 1 }
+            if match_at(low, j, "120,") {
+                j += 4
+                while j < low.len() && (low.byte(j) == 32 || low.byte(j) == 9) { j += 1 }
+                if match_at(low, j, "212") {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Check a single C source/header file against all runtime safety & governance invariants.
+pub fn check_c_source_rules(rel_path: str, content: str) -> Vec<str> {
+    let errs: Vec<str> = []
+    let lines: Vec<str> = []
+    for ln in content.lines() {
+        lines.push(ln.clone())
+    }
+    let forbidden_tools: Vec<str> = ["xdotool", "xclip", "xsel", "wl-copy", "wl-paste"]
+    let hardcoded_apps: Vec<str> = ["loupe", "eog", "gedit", "gnome-text-editor", "pineapple"]
+
+    for i in 0..lines.len() {
+        let ln = lines[i]
+        let lno = std.json.encode(i + 1)
+
+        for tool in forbidden_tools {
+            if ln.contains(tool) {
+                let m = "FAIL: Forbidden runtime tool '"; m.push(tool); m.push("' in "); m.push(rel_path); m.push(":"); m.push(lno)
+                errs.push(move m)
+            }
+        }
+
+        let low = ascii_lower(ln)
+        for app in hardcoded_apps {
+            if contains_whole_word(low, app) {
+                let m = "FAIL: Hardcoded external app '"; m.push(app); m.push("' in "); m.push(rel_path); m.push(":"); m.push(lno)
+                errs.push(move m)
+            }
+        }
+
+        if ln.contains("__EMOCON_PASTE_CLIPBOARD__") {
+            let m = "FAIL: Magic string paste trigger in "; m.push(rel_path); m.push(":"); m.push(lno)
+            errs.push(move m)
+        }
+
+        if rel_path == "c/emocon_settings.c" && ln.contains("gtk_editable_set_text") && ln.contains("gif_api_key") {
+            let m = "FAIL: Saved GIF API key written back to text entry at "; m.push(rel_path); m.push(":"); m.push(lno)
+            errs.push(move m)
+        }
+
+        if rel_path != "c/emocon_ibus.c" && contains_raw_fopen(ln) {
+            let m = "FAIL: Raw fopen() outside c/emocon_ibus.c at "; m.push(rel_path); m.push(":"); m.push(lno); m.push(" (use g_fopen)")
+            errs.push(move m)
+        }
+
+        if rel_path == "c/emocon_host.c" && ln.contains("tab_labels[5]") && ln.contains("\"Snippets\"") {
+            let m = "FAIL: Top tab label regressed from 'Snips' back to 'Snippets' at "; m.push(rel_path); m.push(":"); m.push(lno)
+            errs.push(move m)
+        }
+
+        if ln.contains("gdk_clipboard_set_") {
+            let start = if i >= 12 { i - 12 } else { 0 }
+            let guarded = false
+            let k = start
+            while k <= i {
+                let ctx_ln = lines[k]
+                if ctx_ln.contains("emocon_gif_discard_pending_restore")
+                    || ctx_ln.contains("still_ours && gdk_clipboard_is_local")
+                    || ctx_ln.contains("static void gif_deliver_now(") {
+                    guarded = true
+                    break
+                }
+                k += 1
+            }
+            if !guarded {
+                let m = "FAIL: Unprotected gdk_clipboard_set_* at "; m.push(rel_path); m.push(":"); m.push(lno)
+                errs.push(move m)
+            }
+        }
+    }
+    errs
+}
+
+/// Check assets/style.css for stale Windows-blue tokens and forbidden permanent GIF title bar CSS.
+pub fn check_css_rules(content: str) -> Vec<str> {
+    let errs: Vec<str> = []
+    let i: u64 = 0
+    for ln in content.lines() {
+        i += 1
+        let lno = std.json.encode(i)
+        let low = ascii_lower(ln)
+        if low.contains("#0078d4") || low.contains("#0067b8") || contains_win_blue_rgba(low) {
+            let m = "FAIL: Stale Windows-blue color in assets/style.css:"; m.push(lno)
+            errs.push(move m)
+        }
+        if contains_whole_word(ln, "emocon-gif-bar") && ln.contains(".emocon-gif-bar") {
+            let m = "FAIL: Permanent GIF title bar CSS (.emocon-gif-bar) regressed at assets/style.css:"; m.push(lno)
+            errs.push(move m)
+        }
+        if contains_whole_word(ln, "emocon-gif-title") && ln.contains(".emocon-gif-title") {
+            let m = "FAIL: Permanent GIF title bar CSS (.emocon-gif-title) regressed at assets/style.css:"; m.push(lno)
+            errs.push(move m)
+        }
+    }
+    errs
+}
+
+/// Return true if a line contains any non-canonical Emocon app ID or GNOME extension UUID.
+pub fn line_has_non_canonical_namespace(line: str) -> bool {
+    let p1 = "io.github."
+    let suf1 = ".Emocon"
+    if line.len() >= p1.len() + suf1.len() + 1 {
+        let i: u64 = 0
+        while i + p1.len() < line.len() {
+            if match_at(line, i, p1) {
+                let j = i + p1.len()
+                let s0 = j
+                while j < line.len() && is_ident_hyphen_byte(line.byte(j)) {
+                    j += 1
+                }
+                if j > s0 && match_at(line, j, suf1) {
+                    let slug = slice_bytes_str(line, s0, j)
+                    if slug != "reneromero08" {
+                        return true
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    let p2 = "emocon-bridge@"
+    if line.len() > p2.len() {
+        let i: u64 = 0
+        while i + p2.len() < line.len() {
+            if match_at(line, i, p2) {
+                let j = i + p2.len()
+                let s0 = j
+                while j < line.len() && is_ident_hyphen_byte(line.byte(j)) {
+                    j += 1
+                }
+                if j > s0 {
+                    let slug = slice_bytes_str(line, s0, j)
+                    if slug != "emocon" {
+                        return true
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    false
+}
+
+/// Extract unique `emocon_(x11|ibus|bridge)_[a-z0-9_]+` symbol names declared in header text.
+pub fn extract_c_platform_symbols(header_text: str) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    let prefixes: Vec<str> = ["emocon_x11_", "emocon_ibus_", "emocon_bridge_"]
+    for pref in prefixes {
+        if header_text.len() <= pref.len() {
+            continue
+        }
+        let i: u64 = 0
+        while i + pref.len() < header_text.len() {
+            if match_at(header_text, i, pref) && (i == 0 || !is_word_byte(header_text.byte(i - 1))) {
+                let j = i + pref.len()
+                while j < header_text.len() && is_lower_ident_byte(header_text.byte(j)) {
+                    j += 1
+                }
+                if j > i + pref.len() {
+                    let sym = slice_bytes_str(header_text, i, j)
+                    if !seen.contains(sym) {
+                        let _ = seen.insert(sym.clone())
+                        out.push(move sym)
+                    }
+                    i = j
+                    continue
+                }
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+/// True if `src` defines or invokes `<sym>(` (with optional whitespace before `(`).
+pub fn source_has_symbol_call_or_def(src: str, sym: str) -> bool {
+    if sym.is_empty() || src.len() <= sym.len() {
+        return false
+    }
+    let last = src.len() - sym.len()
+    let i: u64 = 0
+    while i <= last {
+        if match_at(src, i, sym) {
+            let left_ok = (i == 0) || !is_word_byte(src.byte(i - 1))
+            if left_ok {
+                let j = i + sym.len()
+                while j < src.len() && (src.byte(j) == 32 || src.byte(j) == 9) {
+                    j += 1
+                }
+                if j < src.len() && src.byte(j) == 40 { // '('
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Verify every platform header symbol is present in Linux, Win32, and macOS backends.
+pub fn check_symbol_parity_sources(headers_text: str, linux_src: str, win32_src: str, macos_src: str) -> Vec<str> {
+    let errs: Vec<str> = []
+    let syms = extract_c_platform_symbols(headers_text)
+    for sym in syms {
+        if !source_has_symbol_call_or_def(linux_src, sym) {
+            let m = "FAIL: Symbol "; m.push(sym); m.push(" missing from Linux backend (c/emocon_ibus.c + c/emocon_x11.c)")
+            errs.push(move m)
+        }
+        if !source_has_symbol_call_or_def(win32_src, sym) {
+            let m = "FAIL: Symbol "; m.push(sym); m.push(" missing from Win32 backend (c/emocon_platform_win32.c)")
+            errs.push(move m)
+        }
+        if !source_has_symbol_call_or_def(macos_src, sym) {
+            let m = "FAIL: Symbol "; m.push(sym); m.push(" missing from macOS backend (c/emocon_platform_macos.c)")
+            errs.push(move m)
+        }
+    }
+    errs
+}
+
+fn find_py_files_rec(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > 3 {
+        return
+    }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for ent in entries {
+        if ent.name == ".git" || ent.name == ".blood" {
+            continue
+        }
+        let full = if dir == "." { ent.name.clone() } else { std.path.join(dir, ent.name) }
+        if ent.kind == std.sys.FileKind.Dir {
+            find_py_files_rec(full, depth + 1, mut out)
+        } else if ent.kind == std.sys.FileKind.File && ent.name.ends_with(".py") {
+            out.push(move full)
+        }
+    }
+}
+
+fn read_text_or_empty(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+}
+
+pub fn run_repo_check() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let errs: Vec<str> = []
+
+    // 1. Check all C sources & headers in c/
+    let c_entries = try { std.sys.Fs.list("c")? } catch { std.sys.IoError { .. } => [] }
+    for ent in c_entries {
+        if ent.kind == std.sys.FileKind.File && (ent.name.ends_with(".c") || ent.name.ends_with(".h")) {
+            let rel = std.path.join("c", ent.name)
+            let txt = read_text_or_empty(rel)
+            let c_errs = check_c_source_rules(rel, txt)
+            for e in c_errs {
+                errs.push(e.clone())
+            }
+        }
+    }
+
+    // Also check gnome-extension/ for magic paste trigger
+    let ge_dir = "gnome-extension/emocon-bridge@emocon"
+    let ge_entries = try { std.sys.Fs.list(ge_dir)? } catch { std.sys.IoError { .. } => [] }
+    for ent in ge_entries {
+        if ent.kind == std.sys.FileKind.File {
+            let rel = std.path.join(ge_dir, ent.name)
+            let txt = read_text_or_empty(rel)
+            if txt.contains("__EMOCON_PASTE_CLIPBOARD__") {
+                let m = "FAIL: Magic string paste trigger in "; m.push(rel)
+                errs.push(move m)
+            }
+        }
+    }
+
+    // 2. Namespace hygiene across tracked files, zero .py files, CSS hygiene
+    let git_cmd = std.sys.command("git")
+    std.sys.arg(mut git_cmd, "ls-files")
+    let tracked = try { std.sys.Process.run_status(git_cmd)? } catch {
+        std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Unknown, stdout: "", stderr: "" },
+    }
+    for rel in tracked.stdout.lines() {
+        let p = rel.trim()
+        if p.is_empty() || p.ends_with(".png") || p.ends_with(".gif") || p.ends_with(".svg") {
+            continue
+        }
+        let txt = read_text_or_empty(p)
+        let lno: u64 = 0
+        for ln in txt.lines() {
+            lno += 1
+            if line_has_non_canonical_namespace(ln) {
+                let m = "FAIL: Non-canonical namespace or extension UUID in "; m.push(p); m.push(":"); m.push(std.json.encode(lno))
+                errs.push(move m)
+            }
+        }
+    }
+
+    let py_files: Vec<str> = []
+    find_py_files_rec(".", 1, mut py_files)
+    for pf in py_files {
+        let m = "FAIL: Python file found in 100% Blood repository: "; m.push(pf)
+        errs.push(move m)
+    }
+
+    let css = read_text_or_empty("assets/style.css")
+    let css_errs = check_css_rules(css)
+    for e in css_errs {
+        errs.push(e.clone())
+    }
+
+    // 3. Cross-platform C symbol parity (Linux / Win32 / macOS)
+    let hdrs = read_text_or_empty("c/emocon_ibus.h")
+    hdrs.push("\n")
+    hdrs.push(read_text_or_empty("c/emocon_x11.h"))
+    let linux_src = read_text_or_empty("c/emocon_ibus.c")
+    linux_src.push("\n")
+    linux_src.push(read_text_or_empty("c/emocon_x11.c"))
+    let win32_src = read_text_or_empty("c/emocon_platform_win32.c")
+    let macos_src = read_text_or_empty("c/emocon_platform_macos.c")
+    let sym_errs = check_symbol_parity_sources(hdrs, linux_src, win32_src, macos_src)
+    for e in sym_errs {
+        errs.push(e.clone())
+    }
+
+    if !errs.is_empty() {
+        for e in errs {
+            print_err(e)
+        }
+        return 1
+    }
+    print_out("ok: Blood repo governance checks passed (C safety, namespace/100% Blood/CSS hygiene, Linux/Win32/macOS parity)")
+    0
+}
