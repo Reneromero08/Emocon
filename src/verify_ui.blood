@@ -294,7 +294,7 @@ fn verify_gif_animation_ppm(ppm1_path: str, ppm2_path: str) -> bool needs { std.
         return false
     }
     if changed_px < 500 {
-        let msg = "FAIL: GIF cards appear frozen (no multi-frame pixel change across 180ms, colored="
+        let msg = "FAIL: GIF cards appear frozen (no multi-frame pixel change across 240ms, colored="
         msg.push(u64_str(colored_px))
         msg.push(", changed=")
         msg.push(u64_str(changed_px))
@@ -304,7 +304,7 @@ fn verify_gif_animation_ppm(ppm1_path: str, ppm2_path: str) -> bool needs { std.
     }
     let msg = "ok: GIF cards rendered and animated live ("
     msg.push(u64_str(changed_px))
-    msg.push(" px changed across 180ms)")
+    msg.push(" px changed across 240ms)")
     print_out(msg)
     true
 }
@@ -520,17 +520,18 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
     // 1b. Live multi-frame GIF animation pixel diff + GIF Action Sheet + GIF Trash verification
     if ok {
         let _ = run_sh("xdotool key ctrl+4")
-        sleep_ms(500)
+        sleep_ms(600)
         let gf1 = tmp.clone(); gf1.push("/gif_frame1.ppm")
         let gf2 = tmp.clone(); gf2.push("/gif_frame2.ppm")
+        // Sample 240ms apart (half of the 480ms 3-frame loop) for maximum +/-75ms jitter immunity
         capture_ppm(wid, gf1)
-        sleep_ms(180)
+        sleep_ms(240)
         capture_ppm(wid, gf2)
         if !verify_gif_animation_ppm(gf1, gf2) {
             // One retry for slow software-rendered CI VMs still completing first frame decode
-            sleep_ms(450)
+            sleep_ms(550)
             capture_ppm(wid, gf1)
-            sleep_ms(180)
+            sleep_ms(240)
             capture_ppm(wid, gf2)
             if !verify_gif_animation_ppm(gf1, gf2) {
                 ok = false
