@@ -234,9 +234,10 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
         }
     }
 
-    // Precompute deduplicated lowercase kaomoji & symbol search indices once at startup
+    // Precompute deduplicated lowercase kaomoji & symbol search indices once at startup,
+    // merging all category names when an item appears in multiple categories.
     let kaomoji_search: Vec<KaomojiSearchEntry> = []
-    let seen_k: Set<str> = Set.new()
+    let seen_k: Map<str, u64> = Map.new()
     for cname in panels.kaomoji_category_order {
         if cname == "Recent" {
             continue
@@ -244,7 +245,22 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
         let cl = ascii_lower(cname)
         if panels.kaomoji.lookup(cname) is .Some(items) {
             for item in items {
-                if !seen_k.insert(item.clone()) {
+                if seen_k.lookup(item) is .Some(existing_idx) {
+                    let cur = kaomoji_search[existing_idx]
+                    let next_cat = cur.lower_cat.clone()
+                    next_cat.push(" ")
+                    next_cat.push(cl)
+                    let next_tags = cur.lower_tags_and_cat.clone()
+                    if !next_tags.is_empty() {
+                        next_tags.push(" ")
+                        next_tags.push(cl)
+                    }
+                    kaomoji_search[existing_idx] = KaomojiSearchEntry {
+                        text: cur.text.clone(),
+                        lower_text: cur.lower_text.clone(),
+                        lower_cat: next_cat,
+                        lower_tags_and_cat: next_tags,
+                    }
                     continue
                 }
                 let comb = if panels.kaomoji_tags.lookup(item) is .Some(tags) {
@@ -255,6 +271,8 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
                 } else {
                     ""
                 }
+                let idx = kaomoji_search.len()
+                seen_k.insert(item.clone(), idx)
                 kaomoji_search.push(KaomojiSearchEntry {
                     text: item.clone(),
                     lower_text: ascii_lower(item),
@@ -266,7 +284,7 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
     }
 
     let symbol_search: Vec<SymbolSearchEntry> = []
-    let seen_s: Set<str> = Set.new()
+    let seen_s: Map<str, u64> = Map.new()
     for cname in panels.symbols_category_order {
         if cname == "Recent" {
             continue
@@ -274,7 +292,17 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
         let cl = ascii_lower(cname)
         if panels.symbols.lookup(cname) is .Some(items) {
             for sym in items {
-                if !seen_s.insert(sym.clone()) {
+                if seen_s.lookup(sym) is .Some(existing_idx) {
+                    let cur = symbol_search[existing_idx]
+                    let next_cat = cur.lower_cat.clone()
+                    next_cat.push(" ")
+                    next_cat.push(cl)
+                    symbol_search[existing_idx] = SymbolSearchEntry {
+                        sym: cur.sym.clone(),
+                        lower_sym: cur.lower_sym.clone(),
+                        lower_name: cur.lower_name.clone(),
+                        lower_cat: next_cat,
+                    }
                     continue
                 }
                 let lnm = if panels.symbol_names.lookup(sym) is .Some(nm) {
@@ -282,6 +310,8 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
                 } else {
                     ""
                 }
+                let idx = symbol_search.len()
+                seen_s.insert(sym.clone(), idx)
                 symbol_search.push(SymbolSearchEntry {
                     sym: sym.clone(),
                     lower_sym: ascii_lower(sym),

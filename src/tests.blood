@@ -1664,6 +1664,13 @@ test "catalog_search_index_and_zero_alloc_parity" {
         assert !kh_custom.is_empty() && kh_custom[0] == "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧"
         let kh_fuzzy = search_kaomoji(cat, "shrg", cust_k)
         assert !kh_fuzzy.is_empty()
+        // Multi-category kaomoji (appears in both Happy and Acting cute) matches later category & appears once
+        let kh_acting = search_kaomoji(cat, "acting", [])
+        let acting_hits: u64 = 0
+        for item in kh_acting {
+            if item == "(o゜▽゜)o☆" { acting_hits += 1 }
+        }
+        assert acting_hits == 1
 
         let sh_multi = search_symbols(cat, "right arrow")
         assert !sh_multi.is_empty()

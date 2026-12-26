@@ -1910,6 +1910,9 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 gtk_box_append(GTK_BOX(st->m_cols[best_c]), card);
                 st->m_col_h[best_c] += th + 8;
                 cur_gif_count++;
+                if (append_nav && ctx->nav_cells) {
+                    g_ptr_array_add(ctx->nav_cells, card);
+                }
                 g_free(val_id); g_free(chars); g_free(hover);
                 continue;
             }
@@ -2071,6 +2074,9 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 gtk_box_append(GTK_BOX(card), bar);
                 g_free(val_id); g_free(chars); g_free(hover);
                 gtk_grid_attach(GTK_GRID(cur_grid), card, col, row, span, 1);
+                if (append_nav && ctx->nav_cells) {
+                    g_ptr_array_add(ctx->nav_cells, card);
+                }
                 col += span;
                 if (col > max_col) max_col = col;
                 continue;
@@ -2176,6 +2182,9 @@ static gboolean on_view_pump_idle(gpointer data) {
         g_free(st->buf);
         g_free(st);
         ctx->view_pump = NULL;
+        if (ctx->gif_slots && ctx->gif_slots->len > 0) {
+            emocon_gif_sync_playback(ctx);
+        }
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
@@ -2507,6 +2516,10 @@ static void on_tab_clicked(GtkButton *btn, gpointer data) {
     snprintf(ctx->page, sizeof(ctx->page), "%s", name);
     if (strcmp(name, "snippets") == 0 || strcmp(name, "gifs") == 0) snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
     else if (strcmp(name, "emoji") == 0) snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", EMOJI_CATS[0]);
+    if (ctx->in_settings) {
+        emocon_commit_pending_gif_api_draft(ctx);
+        ctx->gif_api_editing = false;
+    }
     ctx->in_settings = false;
     ctx->in_shortcuts = false;
     if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);

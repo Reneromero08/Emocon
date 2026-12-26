@@ -334,6 +334,7 @@ void emocon_show_settings(AppCtx *ctx);
 void emocon_show_settings_tab(AppCtx *ctx, const char *tab);
 void emocon_step_settings_tab(AppCtx *ctx, int dir);
 void emocon_show_shortcuts(AppCtx *ctx);
+void emocon_commit_pending_gif_api_draft(AppCtx *ctx);
 void emocon_close_overlays(AppCtx *ctx);
 void emocon_on_settings_toggle(GtkButton *btn, gpointer data);
 void emocon_on_reset_window(GtkButton *btn, gpointer data);
