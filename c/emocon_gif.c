@@ -134,6 +134,7 @@ struct _EmoconGifPaintable {
     guint timer_id;
     int nat_w;
     int nat_h;
+    int early_retries;
     bool playing;
     bool load_failed;
 };
@@ -188,6 +189,7 @@ static bool gif_paintable_ensure_loaded(EmoconGifPaintable *self) {
 static void gif_paintable_unload(EmoconGifPaintable *self) {
     if (!self) return;
     self->playing = false;
+    self->early_retries = 0;
     if (self->timer_id) {
         g_source_remove(self->timer_id);
         self->timer_id = 0;
@@ -208,20 +210,41 @@ static void gif_paintable_schedule(EmoconGifPaintable *self) {
     if (delay < 0) return;
     if (delay < 20) delay = 100;
     if (delay > 5000) delay = 5000;
-    self->timer_id = g_timeout_add((guint)delay, gif_paintable_tick, self);
+    /* Add 2ms slack so g_timeout_add does not wake micro-seconds before gdk-pixbuf's frame deadline */
+    self->timer_id = g_timeout_add((guint)delay + 2, gif_paintable_tick, self);
 }
 
 static gboolean gif_paintable_tick(gpointer data) {
     EmoconGifPaintable *self = EMOCON_GIF_PAINTABLE(data);
     self->timer_id = 0;
     if (!self->playing || !self->iter) return G_SOURCE_REMOVE;
+    bool advanced = false;
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     if (gdk_pixbuf_animation_iter_advance(self->iter, NULL)) {
+        advanced = true;
         gif_paintable_refresh_texture(self);
         gdk_paintable_invalidate_contents(GDK_PAINTABLE(self));
     }
     G_GNUC_END_IGNORE_DEPRECATIONS
-    gif_paintable_schedule(self);
+    if (advanced) {
+        self->early_retries = 0;
+        gif_paintable_schedule(self);
+    } else if (self->anim) {
+        /* Woke slightly before gdk-pixbuf's frame deadline; retry shortly instead of doubling frame duration */
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        bool is_static = gdk_pixbuf_animation_is_static_image(self->anim);
+        int delay = gdk_pixbuf_animation_iter_get_delay_time(self->iter);
+        G_GNUC_END_IGNORE_DEPRECATIONS
+        if (!is_static && delay >= 0) {
+            if (self->early_retries < 8) {
+                self->early_retries++;
+                self->timer_id = g_timeout_add(15, gif_paintable_tick, self);
+            } else {
+                self->early_retries = 0;
+                gif_paintable_schedule(self);
+            }
+        }
+    }
     return G_SOURCE_REMOVE;
 }
 
@@ -1299,6 +1322,7 @@ static void gif_search_job_free(GifSearchJob *j) {
 
 static void set_online_box_message(AppCtx *ctx, const char *msg) {
     if (!ctx || !ctx->gif_online_box) return;
+    emocon_clear_nav_cells(ctx);
     emocon_gif_clear_online_slots(ctx);
     emocon_clear_box(ctx->gif_online_box);
     ctx->gif_online_masonry = NULL;
@@ -1311,6 +1335,7 @@ static void set_online_box_message(AppCtx *ctx, const char *msg) {
     gtk_widget_add_css_class(lbl, "emocon-gif-empty");
     gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
     gtk_box_append(GTK_BOX(ctx->gif_online_box), lbl);
+    emocon_rebuild_nav_cells(ctx, 0);
 }
 
 static void handle_online_search_error(AppCtx *ctx, bool append, const char *msg) {
@@ -1662,6 +1687,7 @@ static void render_online_results(AppCtx *ctx, char *buf, bool append_override, 
 
     if (!append || !ctx->gif_online_masonry || ctx->gif_online_ncols <= 0) {
         append = false;
+        emocon_clear_nav_cells(ctx);
         emocon_gif_clear_online_slots(ctx);
         emocon_clear_box(ctx->gif_online_box);
         ctx->gif_load_more_btn = NULL;

@@ -249,7 +249,18 @@ gboolean emocon_on_window_close_request(GtkWindow *w, gpointer data) {
 void emocon_on_window_map(GtkWidget *w, gpointer data) {
     (void)w;
     AppCtx *ctx = (AppCtx *)data;
+#ifndef __linux__
+    /* On Windows, emocon_ibus_init() starts the Win+Shift+. global hotkey thread;
+     * on Linux, keep IBus strictly lazy inside emocon_ibus_commit(). */
     emocon_ibus_init();
+#endif
+    if (ctx->bg_trim_id) {
+        g_source_remove(ctx->bg_trim_id);
+        ctx->bg_trim_id = 0;
+    }
+    if (!ctx->tick_id) {
+        ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
+    }
     unsigned long xid = emocon_get_window_xid(ctx);
     if (xid) {
         ctx->xid = xid;
