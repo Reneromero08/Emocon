@@ -1,5 +1,20 @@
 namespace emocon
 
+pub fn ascii_char_mask(s: str) -> u32 {
+    let mask: u32 = 0
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 97 && ch <= 122 {
+            mask = mask | (1u32 << (ch - 97).to_u32())
+        } else if ch >= 65 && ch <= 90 {
+            mask = mask | (1u32 << (ch - 65).to_u32())
+        } else if ch >= 48 && ch <= 57 {
+            mask = mask | (1u32 << (26u32 + ((ch - 48) % 6).to_u32()))
+        }
+    }
+    mask
+}
+
 pub fn ascii_lower(s: str) -> str {
     let n = s.len()
     let has_upper = false
@@ -182,17 +197,20 @@ pub fn search_emojis_ranked(
 
     let tokens = q.split(" ")
     let single_tok = (tokens.len() == 1 && q.len() >= 4)
+    let q_mask = ascii_char_mask(q)
     let scored: Vec<ScoredIdx> = []
 
-    // Iterate pre-indexed base emojis only (skips ~2,030 skin-tone variants & zero ascii_lower allocs!)
+    // Iterate pre-indexed base emojis only with 32-bit ASCII bitmask Bloom filter
     for bi in 0..cat.base_indices.len() {
         let i = cat.base_indices[bi]
         let e = cat.all_emoji[i]
         let best: u64 = 99
+        let has_item_custom = false
 
         // 1. User custom tags rank #1 (rank 3..5; room below for frecency boost)
         if has_custom {
             if custom_tags.lookup(e.hexcode) is .Some(utags) {
+                has_item_custom = true
                 for t in utags {
                     let tl = ascii_lower(t)
                     if tl == q {
@@ -206,10 +224,30 @@ pub fn search_emojis_ranked(
             }
         }
 
-        // 2. Emoji name & CLDR keyword annotations (rank 6..10)
+        // 2. Bitmask fast-reject & Emoji name / CLDR keyword annotations (rank 6..12)
         if best > 6 {
+            let missing = q_mask ^ (q_mask & cat.base_masks[bi])
+            if !has_item_custom && missing != 0 {
+                if !single_tok || (missing & (missing - 1u32)) != 0 {
+                    continue
+                }
+            }
             let nl = cat.base_lower_names[bi]
-            if nl == q {
+            if !has_item_custom && single_tok && missing != 0 {
+                // Exact 1 query letter missing from name+tags: only 1-edit fuzzy match is possible
+                let fhit = fuzzy_matches_text(nl, q)
+                if !fhit {
+                    for tag in e.tags {
+                        if fuzzy_edit1(tag, q) {
+                            fhit = true
+                            break
+                        }
+                    }
+                }
+                if fhit {
+                    best = 12
+                }
+            } else if nl == q {
                 best = 6
             } else {
                 let exact_tag = false
@@ -242,7 +280,7 @@ pub fn search_emojis_ranked(
                                 }
                             }
                         }
-                        if !tok_ok && has_custom {
+                        if !tok_ok && has_item_custom {
                             if custom_tags.lookup(e.hexcode) is .Some(utags) {
                                 for ut in utags {
                                     if ascii_lower(ut).contains(tok) {
@@ -348,13 +386,27 @@ pub fn search_kaomoji(cat: Catalog, query: str, custom_snippets: Vec<CustomSnipp
         }
     }
 
-    // 2. Built-in kaomoji: precomputed lowercase search index (zero allocations per item!)
+    // 2. Built-in kaomoji: precomputed lowercase search index + 32-bit ASCII bitmask filter
+    let q_mask = ascii_char_mask(q)
     let has_custom_hits = !seen.is_empty()
     for ent in cat.kaomoji_search {
-        let hit = ent.lower_text.contains(q) || ent.lower_cat.contains(q)
-        if !hit && !ent.lower_tags_and_cat.is_empty() {
-            if tokens_match(ent.lower_tags_and_cat, tokens) || (single_tok && fuzzy_matches_text(ent.lower_tags_and_cat, q)) {
+        let missing = q_mask ^ (q_mask & ent.char_mask)
+        if missing != 0 {
+            if !single_tok || (missing & (missing - 1u32)) != 0 {
+                continue
+            }
+        }
+        let hit = false
+        if missing != 0 {
+            if !ent.lower_tags_and_cat.is_empty() && fuzzy_matches_text(ent.lower_tags_and_cat, q) {
                 hit = true
+            }
+        } else {
+            hit = ent.lower_text.contains(q) || ent.lower_cat.contains(q)
+            if !hit && !ent.lower_tags_and_cat.is_empty() {
+                if tokens_match(ent.lower_tags_and_cat, tokens) || (single_tok && fuzzy_matches_text(ent.lower_tags_and_cat, q)) {
+                    hit = true
+                }
             }
         }
         if hit {
@@ -373,25 +425,40 @@ pub fn search_symbols(cat: Catalog, query: str) -> Vec<str> {
     }
     let tokens = q.split(" ")
     let single_tok = (tokens.len() == 1 && q.len() >= 4)
+    let q_mask = ascii_char_mask(q)
     let exact: Vec<str> = []
     let partial: Vec<str> = []
     for ent in cat.symbol_search {
-        let is_exact = (ent.lower_sym == q)
-        let hit = is_exact
-        if !ent.lower_name.is_empty() {
-            if !is_exact && has_exact_word(ent.lower_name, q) {
-                is_exact = true
-                hit = true
-            }
-            if !hit {
-                if tokens_match_pair(ent.lower_name, ent.lower_cat, tokens)
-                    || (single_tok && fuzzy_matches_text(ent.lower_name, q)) {
-                    hit = true
-                }
+        let missing = q_mask ^ (q_mask & ent.char_mask)
+        if missing != 0 {
+            if !single_tok || (missing & (missing - 1u32)) != 0 {
+                continue
             }
         }
-        if !hit && ent.lower_cat.contains(q) {
-            hit = true
+        let is_exact = false
+        let hit = false
+        if missing != 0 {
+            if !ent.lower_name.is_empty() && fuzzy_matches_text(ent.lower_name, q) {
+                hit = true
+            }
+        } else {
+            is_exact = (ent.lower_sym == q)
+            hit = is_exact
+            if !ent.lower_name.is_empty() {
+                if !is_exact && has_exact_word(ent.lower_name, q) {
+                    is_exact = true
+                    hit = true
+                }
+                if !hit {
+                    if tokens_match_pair(ent.lower_name, ent.lower_cat, tokens)
+                        || (single_tok && fuzzy_matches_text(ent.lower_name, q)) {
+                        hit = true
+                    }
+                }
+            }
+            if !hit && ent.lower_cat.contains(q) {
+                hit = true
+            }
         }
         if hit {
             if is_exact {

@@ -30,6 +30,7 @@ pub struct KaomojiSearchEntry {
     pub lower_text: str
     pub lower_cat: str
     pub lower_tags_and_cat: str
+    pub char_mask: u32
 }
 
 pub struct SymbolSearchEntry {
@@ -37,13 +38,14 @@ pub struct SymbolSearchEntry {
     pub lower_sym: str
     pub lower_name: str
     pub lower_cat: str
+    pub char_mask: u32
 }
 
 pub struct Catalog {
     pub all_emoji: Vec<EmojiEntry>
-    pub base_emoji: Vec<EmojiEntry>
     pub base_indices: Vec<u64>
     pub base_lower_names: Vec<str>
+    pub base_masks: Vec<u32>
     pub by_hex: Map<str, u64>
     pub by_chars_base: Map<str, u64>
     pub base_by_norm: Map<str, str>
@@ -185,9 +187,9 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
     let by_hex: Map<str, u64> = Map.new()
     let by_chars_base: Map<str, u64> = Map.new()
     let base_by_norm: Map<str, str> = Map.new()
-    let base_emoji: Vec<EmojiEntry> = []
     let base_indices: Vec<u64> = []
     let base_lower_names: Vec<str> = []
+    let base_masks: Vec<u32> = []
     let categories: Map<str, Vec<u64>> = Map.new()
     let category_order: Vec<str> = [
         "Smiley faces and animals",
@@ -206,9 +208,14 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
         by_hex.insert(e.hexcode.clone(), i)
         let ti = uniform_tone_index(e.hexcode)
         if ti == 0 {
-            base_emoji.push(e.clone())
+            let nl = ascii_lower(e.name)
+            let mask = ascii_char_mask(nl)
+            for t in e.tags {
+                mask = mask | ascii_char_mask(t)
+            }
             base_indices.push(i)
-            base_lower_names.push(ascii_lower(e.name))
+            base_lower_names.push(nl)
+            base_masks.push(mask)
             by_chars_base.insert(e.chars.clone(), i)
             base_by_norm.insert(strip_fe0f(e.hexcode), e.hexcode.clone())
             let cname = map_group_to_category(e.group)
@@ -243,6 +250,7 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
             continue
         }
         let cl = ascii_lower(cname)
+        let cl_mask = ascii_char_mask(cl)
         if panels.kaomoji.lookup(cname) is .Some(items) {
             for item in items {
                 if seen_k.lookup(item) is .Some(existing_idx) {
@@ -260,6 +268,7 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
                         lower_text: cur.lower_text.clone(),
                         lower_cat: next_cat,
                         lower_tags_and_cat: next_tags,
+                        char_mask: cur.char_mask | cl_mask,
                     }
                     continue
                 }
@@ -271,13 +280,16 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
                 } else {
                     ""
                 }
+                let ltxt = ascii_lower(item)
+                let cmask = ascii_char_mask(ltxt) | cl_mask | ascii_char_mask(comb)
                 let idx = kaomoji_search.len()
                 seen_k.insert(item.clone(), idx)
                 kaomoji_search.push(KaomojiSearchEntry {
                     text: item.clone(),
-                    lower_text: ascii_lower(item),
+                    lower_text: ltxt,
                     lower_cat: cl.clone(),
                     lower_tags_and_cat: comb,
+                    char_mask: cmask,
                 })
             }
         }
@@ -290,6 +302,7 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
             continue
         }
         let cl = ascii_lower(cname)
+        let cl_mask = ascii_char_mask(cl)
         if panels.symbols.lookup(cname) is .Some(items) {
             for sym in items {
                 if seen_s.lookup(sym) is .Some(existing_idx) {
@@ -302,6 +315,7 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
                         lower_sym: cur.lower_sym.clone(),
                         lower_name: cur.lower_name.clone(),
                         lower_cat: next_cat,
+                        char_mask: cur.char_mask | cl_mask,
                     }
                     continue
                 }
@@ -310,13 +324,16 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
                 } else {
                     ""
                 }
+                let lsym = ascii_lower(sym)
+                let smask = ascii_char_mask(lsym) | ascii_char_mask(lnm) | cl_mask
                 let idx = symbol_search.len()
                 seen_s.insert(sym.clone(), idx)
                 symbol_search.push(SymbolSearchEntry {
                     sym: sym.clone(),
-                    lower_sym: ascii_lower(sym),
+                    lower_sym: lsym,
                     lower_name: lnm,
                     lower_cat: cl.clone(),
+                    char_mask: smask,
                 })
             }
         }
@@ -324,9 +341,9 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
 
     Catalog {
         all_emoji: move all_emoji,
-        base_emoji: move base_emoji,
         base_indices: move base_indices,
         base_lower_names: move base_lower_names,
+        base_masks: move base_masks,
         by_hex: move by_hex,
         by_chars_base: move by_chars_base,
         base_by_norm: move base_by_norm,
@@ -344,12 +361,530 @@ pub fn resolve_base_hex(cat: Catalog, hexcode: str) -> str {
     cat.base_by_norm.lookup(norm) ?? strip_tones(hexcode)
 }
 
+pub fn catalog_cache_path() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("XDG_CACHE_HOME") ?? (std.sys.Env.var("LOCALAPPDATA") ?? "")
+    let root = if !base.is_empty() {
+        base
+    } else {
+        let home = std.sys.Env.var("HOME") ?? "/tmp"
+        std.path.join(home, ".cache")
+    }
+    std.path.join(std.path.join(root, "emocon"), "catalog-v2.bin")
+}
+
+fn bin_fnv1a(data: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    let prime: u64 = 1099511628211u64
+    let n = data.len()
+    let i: u64 = 0
+    while i + 8 <= n {
+        let w = data[i].to_u64()
+            | (data[i + 1].to_u64() << 8u64)
+            | (data[i + 2].to_u64() << 16u64)
+            | (data[i + 3].to_u64() << 24u64)
+            | (data[i + 4].to_u64() << 32u64)
+            | (data[i + 5].to_u64() << 40u64)
+            | (data[i + 6].to_u64() << 48u64)
+            | (data[i + 7].to_u64() << 56u64)
+        h = (h ^ w).wrapping_mul(prime)
+        i += 8
+    }
+    while i < n {
+        h = (h ^ data[i].to_u64()).wrapping_mul(prime)
+        i += 1
+    }
+    h
+}
+
+fn bin_put_u32(mut b: std.bytes.Bytes, v: u32) {
+    b.push_byte((v & 255u32).to_u8())
+    b.push_byte(((v >> 8u32) & 255u32).to_u8())
+    b.push_byte(((v >> 16u32) & 255u32).to_u8())
+    b.push_byte(((v >> 24u32) & 255u32).to_u8())
+}
+
+fn bin_put_u64(mut b: std.bytes.Bytes, v: u64) {
+    bin_put_u32(mut b, (v & 4294967295u64).to_u32())
+    bin_put_u32(mut b, ((v >> 32u64) & 4294967295u64).to_u32())
+}
+
+fn bin_put_str(mut b: std.bytes.Bytes, s: str) {
+    bin_put_u32(mut b, s.len().to_u32())
+    if !s.is_empty() {
+        b.push_str(s)
+    }
+}
+
+fn bin_put_str_vec(mut b: std.bytes.Bytes, v: Vec<str>) {
+    bin_put_u32(mut b, v.len().to_u32())
+    for s in v {
+        bin_put_str(mut b, s)
+    }
+}
+
+fn bin_put_str_vec_map(mut b: std.bytes.Bytes, order: Vec<str>, m: Map<str, Vec<str>>) {
+    let keys: Vec<str> = []
+    for k in order {
+        if m.contains(k) {
+            keys.push(k.clone())
+        }
+    }
+    bin_put_u32(mut b, keys.len().to_u32())
+    for k in keys {
+        bin_put_str(mut b, k)
+        let list = m.lookup(k) ?? []
+        bin_put_str_vec(mut b, list)
+    }
+}
+
+@derive(Copy)
+struct BinCursor {
+    pos: u64 = 0
+    bad: bool = false
+}
+
+fn bin_get_u32(data: [u8], mut cur: BinCursor) -> u32 {
+    if cur.bad || cur.pos + 4 > data.len() {
+        cur.bad = true
+        return 0u32
+    }
+    let p = cur.pos
+    cur.pos = p + 4
+    data[p].to_u32()
+        | (data[p + 1].to_u32() << 8u32)
+        | (data[p + 2].to_u32() << 16u32)
+        | (data[p + 3].to_u32() << 24u32)
+}
+
+fn bin_get_u64(data: [u8], mut cur: BinCursor) -> u64 {
+    let lo = bin_get_u32(data, mut cur).to_u64()
+    let hi = bin_get_u32(data, mut cur).to_u64()
+    lo | (hi << 32u64)
+}
+
+fn bin_get_str(data: [u8], mut cur: BinCursor) -> str {
+    let n = bin_get_u32(data, mut cur).to_u64()
+    if cur.bad || n > 1048576 || cur.pos + n > data.len() {
+        cur.bad = true
+        return ""
+    }
+    if n == 0 {
+        return ""
+    }
+    let start = cur.pos
+    cur.pos = start + n
+    try { std.text.from_utf8_slice(data[start..cur.pos])? } catch {
+        std.Malformed { .. } => {
+            cur.bad = true
+            ""
+        },
+    }
+}
+
+fn bin_get_str_vec(data: [u8], mut cur: BinCursor, max_len: u64) -> Vec<str> {
+    let n = bin_get_u32(data, mut cur).to_u64()
+    if cur.bad || n > max_len {
+        cur.bad = true
+        return []
+    }
+    let out: Vec<str> = Vec.with_capacity(n)
+    for _ in 0..n {
+        let s = bin_get_str(data, mut cur)
+        if cur.bad { return [] }
+        out.push(s)
+    }
+    out
+}
+
+pub fn encode_catalog_bin(cat: Catalog, e_len: u64, e_mtime: u64, p_len: u64, p_mtime: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(524288)
+    b.push_str("EMOCAT02")
+    bin_put_u64(mut b, e_len)
+    bin_put_u64(mut b, e_mtime)
+    bin_put_u64(mut b, p_len)
+    bin_put_u64(mut b, p_mtime)
+
+    // 1. all_emoji (omit unused subgroup & omit tags/group on non-base skin-tone variants!)
+    bin_put_u32(mut b, cat.all_emoji.len().to_u32())
+    for e in cat.all_emoji {
+        let is_base = (uniform_tone_index(e.hexcode) == 0)
+        b.push_byte(if is_base { 1u8 } else { 0u8 })
+        bin_put_str(mut b, e.hexcode)
+        bin_put_str(mut b, e.chars)
+        bin_put_str(mut b, e.name)
+        bin_put_u32(mut b, e.order.to_u32())
+        if is_base {
+            bin_put_str(mut b, e.group)
+            bin_put_str_vec(mut b, e.tags)
+        }
+    }
+
+    // 2. base_indices + base_lower_names + base_masks
+    let bn = cat.base_indices.len()
+    bin_put_u32(mut b, bn.to_u32())
+    for i in 0..bn {
+        bin_put_u32(mut b, cat.base_indices[i].to_u32())
+        bin_put_str(mut b, cat.base_lower_names[i])
+        bin_put_u32(mut b, cat.base_masks[i])
+    }
+
+    // 3. categories (in category_order)
+    bin_put_u32(mut b, cat.category_order.len().to_u32())
+    for cname in cat.category_order {
+        bin_put_str(mut b, cname)
+        let list = cat.categories.lookup(cname) ?? []
+        bin_put_u32(mut b, list.len().to_u32())
+        for idx in list {
+            bin_put_u32(mut b, idx.to_u32())
+        }
+    }
+
+    // 4. tone_variants (iterate base_indices so ordering is deterministic & zero extra map scan)
+    let tv_keys: Vec<str> = []
+    for bi in cat.base_indices {
+        let hex = cat.all_emoji[bi].hexcode
+        if cat.tone_variants.contains(hex) {
+            tv_keys.push(hex.clone())
+        }
+    }
+    bin_put_u32(mut b, tv_keys.len().to_u32())
+    for hex in tv_keys {
+        bin_put_str(mut b, hex)
+        let slots = cat.tone_variants.lookup(hex) ?? []
+        bin_put_u32(mut b, slots.len().to_u32())
+        for s in slots {
+            bin_put_u32(mut b, s.to_u32())
+        }
+    }
+
+    // 5. panels
+    bin_put_u32(mut b, cat.panels.panel_size.len().to_u32())
+    for v in cat.panels.panel_size {
+        bin_put_u32(mut b, v.to_u32())
+    }
+    bin_put_str_vec(mut b, cat.panels.emoji_recent_default_chars)
+    bin_put_str_vec(mut b, cat.panels.kaomoji_category_order)
+    bin_put_str_vec(mut b, cat.panels.kaomoji_recent_default)
+    bin_put_str_vec_map(mut b, cat.panels.kaomoji_category_order, cat.panels.kaomoji)
+    // kaomoji_tags (iterate kaomoji_search for deterministic keys)
+    let kt_keys: Vec<str> = []
+    for ke in cat.kaomoji_search {
+        if cat.panels.kaomoji_tags.contains(ke.text) {
+            kt_keys.push(ke.text.clone())
+        }
+    }
+    bin_put_u32(mut b, kt_keys.len().to_u32())
+    for k in kt_keys {
+        bin_put_str(mut b, k)
+        bin_put_str(mut b, cat.panels.kaomoji_tags.lookup(k) ?? "")
+    }
+    bin_put_str_vec(mut b, cat.panels.symbols_category_order)
+    bin_put_str_vec(mut b, cat.panels.symbols_recent_default)
+    bin_put_str_vec_map(mut b, cat.panels.symbols_category_order, cat.panels.symbols)
+    // symbol_names (iterate symbol_search for deterministic keys)
+    let sn_keys: Vec<str> = []
+    for se in cat.symbol_search {
+        if cat.panels.symbol_names.contains(se.sym) {
+            sn_keys.push(se.sym.clone())
+        }
+    }
+    bin_put_u32(mut b, sn_keys.len().to_u32())
+    for k in sn_keys {
+        bin_put_str(mut b, k)
+        bin_put_str(mut b, cat.panels.symbol_names.lookup(k) ?? "")
+    }
+
+    // 6. precomputed kaomoji_search & symbol_search
+    bin_put_u32(mut b, cat.kaomoji_search.len().to_u32())
+    for ke in cat.kaomoji_search {
+        bin_put_str(mut b, ke.text)
+        bin_put_str(mut b, ke.lower_text)
+        bin_put_str(mut b, ke.lower_cat)
+        bin_put_str(mut b, ke.lower_tags_and_cat)
+        bin_put_u32(mut b, ke.char_mask)
+    }
+    bin_put_u32(mut b, cat.symbol_search.len().to_u32())
+    for se in cat.symbol_search {
+        bin_put_str(mut b, se.sym)
+        bin_put_str(mut b, se.lower_sym)
+        bin_put_str(mut b, se.lower_name)
+        bin_put_str(mut b, se.lower_cat)
+        bin_put_u32(mut b, se.char_mask)
+    }
+
+    // 8-byte trailer FNV-1a checksum covering header + full payload
+    let ck = bin_fnv1a(b.view_of())
+    bin_put_u64(mut b, ck)
+    b
+}
+
+pub fn decode_catalog_bin(data: [u8], e_len: u64, e_mtime: u64, p_len: u64, p_mtime: u64) -> Option<Catalog> {
+    if data.len() < 48 {
+        return .None
+    }
+    let body_end = data.len() - 8
+    let cur = BinCursor { pos: body_end, bad: false }
+    let stored_ck = bin_get_u64(data, mut cur)
+    if cur.bad || bin_fnv1a(data[0..body_end]) != stored_ck {
+        return .None
+    }
+    let payload = data[0..body_end]
+    cur = BinCursor { pos: 0, bad: false }
+    // Verify 8-byte magic "EMOCAT02"
+    let magic = try { std.text.from_utf8_slice(payload[0..8])? } catch { std.Malformed { .. } => "" }
+    if magic != "EMOCAT02" {
+        return .None
+    }
+    cur.pos = 8
+    if bin_get_u64(payload, mut cur) != e_len { return .None }
+    if bin_get_u64(payload, mut cur) != e_mtime { return .None }
+    if bin_get_u64(payload, mut cur) != p_len { return .None }
+    if bin_get_u64(payload, mut cur) != p_mtime { return .None }
+
+    // 1. all_emoji + by_hex
+    let en = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || en > 20000 { return .None }
+    let all_emoji: Vec<EmojiEntry> = Vec.with_capacity(en)
+    let by_hex: Map<str, u64> = Map.new()
+    for i in 0..en {
+        if cur.pos >= payload.len() { return .None }
+        let is_base = payload[cur.pos] == 1u8
+        cur.pos += 1
+        let hex = bin_get_str(payload, mut cur)
+        let ch = bin_get_str(payload, mut cur)
+        let nm = bin_get_str(payload, mut cur)
+        let ord = bin_get_u32(payload, mut cur).to_u64()
+        let grp = if is_base { bin_get_str(payload, mut cur) } else { "" }
+        let tags = if is_base { bin_get_str_vec(payload, mut cur, 512) } else { [] }
+        if cur.bad { return .None }
+        by_hex.insert(hex.clone(), i)
+        all_emoji.push(EmojiEntry {
+            hexcode: hex,
+            chars: ch,
+            name: nm,
+            group: grp,
+            subgroup: "",
+            tags: move tags,
+            order: ord,
+        })
+    }
+
+    // 2. base_indices + base_lower_names + base_masks + by_chars_base + base_by_norm
+    let bn = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || bn > en { return .None }
+    let base_indices: Vec<u64> = Vec.with_capacity(bn)
+    let base_lower_names: Vec<str> = Vec.with_capacity(bn)
+    let base_masks: Vec<u32> = Vec.with_capacity(bn)
+    let by_chars_base: Map<str, u64> = Map.new()
+    let base_by_norm: Map<str, str> = Map.new()
+    for _ in 0..bn {
+        let idx = bin_get_u32(payload, mut cur).to_u64()
+        let nl = bin_get_str(payload, mut cur)
+        let mask = bin_get_u32(payload, mut cur)
+        if cur.bad || idx >= en { return .None }
+        let e = all_emoji[idx]
+        base_indices.push(idx)
+        base_lower_names.push(nl)
+        base_masks.push(mask)
+        by_chars_base.insert(e.chars.clone(), idx)
+        base_by_norm.insert(strip_fe0f(e.hexcode), e.hexcode.clone())
+    }
+
+    // 3. categories
+    let cn = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || cn > 64 { return .None }
+    let category_order: Vec<str> = Vec.with_capacity(cn)
+    let categories: Map<str, Vec<u64>> = Map.new()
+    for _ in 0..cn {
+        let cname = bin_get_str(payload, mut cur)
+        let ln = bin_get_u32(payload, mut cur).to_u64()
+        if cur.bad || ln > en { return .None }
+        let list: Vec<u64> = Vec.with_capacity(ln)
+        for _ in 0..ln {
+            let idx = bin_get_u32(payload, mut cur).to_u64()
+            if cur.bad || idx >= en { return .None }
+            list.push(idx)
+        }
+        category_order.push(cname.clone())
+        categories.insert(cname, move list)
+    }
+
+    // 4. tone_variants
+    let tvn = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || tvn > en { return .None }
+    let tone_variants: Map<str, Vec<u64>> = Map.new()
+    for _ in 0..tvn {
+        let hex = bin_get_str(payload, mut cur)
+        let sln = bin_get_u32(payload, mut cur).to_u64()
+        if cur.bad || sln > 16 { return .None }
+        let slots: Vec<u64> = Vec.with_capacity(sln)
+        for _ in 0..sln {
+            let idx = bin_get_u32(payload, mut cur).to_u64()
+            if cur.bad || idx >= en { return .None }
+            slots.push(idx)
+        }
+        tone_variants.insert(hex, move slots)
+    }
+
+    // 5. panels
+    let psn = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || psn > 8 { return .None }
+    let panel_size: Vec<u64> = Vec.with_capacity(psn)
+    for _ in 0..psn {
+        panel_size.push(bin_get_u32(payload, mut cur).to_u64())
+    }
+    let emoji_recent_default_chars = bin_get_str_vec(payload, mut cur, 128)
+    let kaomoji_category_order = bin_get_str_vec(payload, mut cur, 64)
+    let kaomoji_recent_default = bin_get_str_vec(payload, mut cur, 128)
+    let km_n = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || km_n > 64 { return .None }
+    let kaomoji: Map<str, Vec<str>> = Map.new()
+    for _ in 0..km_n {
+        let k = bin_get_str(payload, mut cur)
+        let items = bin_get_str_vec(payload, mut cur, 4096)
+        if cur.bad { return .None }
+        kaomoji.insert(k, move items)
+    }
+    let kt_n = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || kt_n > 4096 { return .None }
+    let kaomoji_tags: Map<str, str> = Map.new()
+    for _ in 0..kt_n {
+        let k = bin_get_str(payload, mut cur)
+        let v = bin_get_str(payload, mut cur)
+        if cur.bad { return .None }
+        kaomoji_tags.insert(k, v)
+    }
+    let symbols_category_order = bin_get_str_vec(payload, mut cur, 64)
+    let symbols_recent_default = bin_get_str_vec(payload, mut cur, 128)
+    let sm_n = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || sm_n > 64 { return .None }
+    let symbols: Map<str, Vec<str>> = Map.new()
+    for _ in 0..sm_n {
+        let k = bin_get_str(payload, mut cur)
+        let items = bin_get_str_vec(payload, mut cur, 8192)
+        if cur.bad { return .None }
+        symbols.insert(k, move items)
+    }
+    let sn_n = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || sn_n > 8192 { return .None }
+    let symbol_names: Map<str, str> = Map.new()
+    for _ in 0..sn_n {
+        let k = bin_get_str(payload, mut cur)
+        let v = bin_get_str(payload, mut cur)
+        if cur.bad { return .None }
+        symbol_names.insert(k, v)
+    }
+    let panels = PanelsData {
+        panel_size: move panel_size,
+        emoji_recent_default_chars: move emoji_recent_default_chars,
+        kaomoji_category_order: move kaomoji_category_order,
+        kaomoji_recent_default: move kaomoji_recent_default,
+        kaomoji: move kaomoji,
+        symbols_category_order: move symbols_category_order,
+        symbols_recent_default: move symbols_recent_default,
+        symbols: move symbols,
+        symbol_names: move symbol_names,
+        kaomoji_tags: move kaomoji_tags,
+    }
+
+    // 6. kaomoji_search & symbol_search
+    let ksn = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || ksn > 8192 { return .None }
+    let kaomoji_search: Vec<KaomojiSearchEntry> = Vec.with_capacity(ksn)
+    for _ in 0..ksn {
+        let text = bin_get_str(payload, mut cur)
+        let ltxt = bin_get_str(payload, mut cur)
+        let lcat = bin_get_str(payload, mut cur)
+        let ltc = bin_get_str(payload, mut cur)
+        let cmask = bin_get_u32(payload, mut cur)
+        if cur.bad { return .None }
+        kaomoji_search.push(KaomojiSearchEntry {
+            text: text,
+            lower_text: ltxt,
+            lower_cat: lcat,
+            lower_tags_and_cat: ltc,
+            char_mask: cmask,
+        })
+    }
+    let ssn = bin_get_u32(payload, mut cur).to_u64()
+    if cur.bad || ssn > 16384 { return .None }
+    let symbol_search: Vec<SymbolSearchEntry> = Vec.with_capacity(ssn)
+    for _ in 0..ssn {
+        let sym = bin_get_str(payload, mut cur)
+        let lsym = bin_get_str(payload, mut cur)
+        let lnm = bin_get_str(payload, mut cur)
+        let lcat = bin_get_str(payload, mut cur)
+        let smask = bin_get_u32(payload, mut cur)
+        if cur.bad { return .None }
+        symbol_search.push(SymbolSearchEntry {
+            sym: sym,
+            lower_sym: lsym,
+            lower_name: lnm,
+            lower_cat: lcat,
+            char_mask: smask,
+        })
+    }
+    if cur.bad || cur.pos != payload.len() {
+        return .None
+    }
+
+    .Some(Catalog {
+        all_emoji: move all_emoji,
+        base_indices: move base_indices,
+        base_lower_names: move base_lower_names,
+        base_masks: move base_masks,
+        by_hex: move by_hex,
+        by_chars_base: move by_chars_base,
+        base_by_norm: move base_by_norm,
+        tone_variants: move tone_variants,
+        categories: move categories,
+        category_order: move category_order,
+        panels: move panels,
+        kaomoji_search: move kaomoji_search,
+        symbol_search: move symbol_search,
+    })
+}
+
 pub fn load_catalog(data_dir: str) -> Catalog needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let emoji_raw = std.sys.Fs.read_text(std.path.join(data_dir, "emoji.json"))?
     let all_emoji = std.json.decode<Vec<EmojiEntry>>(emoji_raw)?
     let panels_raw = std.sys.Fs.read_text(std.path.join(data_dir, "windows_panels.json"))?
     let panels = std.json.decode<PanelsData>(panels_raw)?
     build_catalog(move all_emoji, move panels)
+}
+
+pub fn load_catalog_fast(data_dir: str, cache_path: str, allow_write: bool) -> Catalog needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let ep = std.path.join(data_dir, "emoji.json")
+    let pp = std.path.join(data_dir, "windows_panels.json")
+    let est_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(ep)?) } catch { std.sys.IoError { .. } => .None }
+    let pst_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(pp)?) } catch { std.sys.IoError { .. } => .None }
+    if est_opt is .Some(est) && pst_opt is .Some(pst) && !cache_path.is_empty()
+        && est.modified.ns > 0 && pst.modified.ns > 0 {
+        let e_mt = est.modified.ns.to_u64()
+        let p_mt = pst.modified.ns.to_u64()
+        let cached_raw: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(cache_path)?) } catch { std.sys.IoError { .. } => .None }
+        if cached_raw is .Some(raw) {
+            if decode_catalog_bin(raw.view_of(), est.len, e_mt, pst.len, p_mt) is .Some(cat) {
+                return cat
+            }
+        }
+        let cat = load_catalog(data_dir)?
+        if allow_write {
+            let pdir = try { std.path.parent(cache_path)? } catch { std.NotFound { .. } => "" }
+            if !pdir.is_empty() {
+                let _ = try { std.sys.Fs.make_dir_all(pdir)? } catch { std.sys.IoError { .. } => () }
+            }
+            let blob = encode_catalog_bin(cat, est.len, e_mt, pst.len, p_mt)
+            let bv = blob.view_of()
+            let raw_out: Vec<u8> = Vec.with_capacity(bv.len())
+            for bi in 0..bv.len() {
+                raw_out.push(bv[bi])
+            }
+            let _ = try { std.sys.Fs.write(cache_path, raw_out)? } catch { std.sys.IoError { .. } => () }
+        }
+        return cat
+    }
+    load_catalog(data_dir)?
 }
 
 pub fn display_index(cat: Catalog, base_idx: u64, tone_index: u64) -> u64 {

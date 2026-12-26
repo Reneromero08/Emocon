@@ -48,6 +48,10 @@ typedef struct {
     guint activate_map_id;
     guint reinforce_pos_id;
     guint remap_focus_id;
+    guint ibus_warm_id;
+    guint maint_id;
+    guint bg_trim_id;
+    bool ibus_warmed;
     guint gif_restore_clip_id;
     guint gif_close_after_id;
     guint gif_sync_idle_id;

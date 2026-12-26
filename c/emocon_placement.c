@@ -246,10 +246,31 @@ gboolean emocon_on_window_close_request(GtkWindow *w, gpointer data) {
     return ctx->running ? TRUE : FALSE;
 }
 
+static gboolean warm_ibus_idle_cb(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx) {
+        ctx->ibus_warm_id = 0;
+        ctx->ibus_warmed = true;
+    }
+    if (ctx && ctx->running) emocon_ibus_init();
+    return G_SOURCE_REMOVE;
+}
+
 void emocon_on_window_map(GtkWidget *w, gpointer data) {
     (void)w;
     AppCtx *ctx = (AppCtx *)data;
-    emocon_ibus_init();
+    /* Keep frame 1 non-blocking: GNOME Wayland uses the fast D-Bus bridge (lazy IBus fallback);
+     * on plain X11, warm IBus once per session at low priority after first paint. */
+    if (!getenv("WAYLAND_DISPLAY") && !ctx->ibus_warmed && !ctx->ibus_warm_id) {
+        ctx->ibus_warm_id = g_idle_add_full(G_PRIORITY_LOW, warm_ibus_idle_cb, ctx, NULL);
+    }
+    if (ctx->bg_trim_id) {
+        g_source_remove(ctx->bg_trim_id);
+        ctx->bg_trim_id = 0;
+    }
+    if (!ctx->tick_id) {
+        ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
+    }
     unsigned long xid = emocon_get_window_xid(ctx);
     if (xid) {
         ctx->xid = xid;

@@ -71,7 +71,7 @@ test "catalog_completeness_fe0f_tones_and_cldr_search" {
             std.json.Bad { .. } => { assert false; return },
         }
         // Regression guard: ensure full Emoji 17.0 base catalog & all 6 categories loaded
-        assert cat.base_emoji.len() >= 1900
+        assert cat.base_indices.len() >= 1900
         assert cat.tone_variants.len() >= 325
         for cname in cat.category_order {
             let list = cat.categories.lookup(cname) ?? []
@@ -868,7 +868,7 @@ test "view_payloads_settings_and_adversarial_queries" {
         let _ = toggle_pin(mut cfg, "snippet", "Arch Shot")
         let _ = toggle_pin(mut cfg, "emoji", "270D 1F3FB")
         for i in 0..10 {
-            record_recent(mut cfg, "emoji", cat.base_emoji[i].hexcode)
+            record_recent(mut cfg, "emoji", cat.all_emoji[cat.base_indices[i]].hexcode)
         }
 
         // Verify recents collapsed (6 items) vs expanded (10 items) and pinned snippet_img in recents
@@ -1676,6 +1676,124 @@ test "catalog_search_index_and_zero_alloc_parity" {
         assert !sh_multi.is_empty()
         let sh_fuzzy = search_symbols(cat, "arow")
         assert !sh_fuzzy.is_empty()
+    }
+}
+
+test "binary_catalog_cache_and_bitmask_search_parity" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+
+        // 1. Binary cache roundtrip preserves every index and search result identically
+        let blob = encode_catalog_bin(cat, 1111u64, 2222u64, 3333u64, 4444u64)
+        let bv = blob.view_of()
+        assert bv.len() > 100000
+        let dec_opt = decode_catalog_bin(bv, 1111u64, 2222u64, 3333u64, 4444u64)
+        assert dec_opt is .Some(_)
+        if dec_opt is .Some(cat2) {
+            assert cat2.all_emoji.len() == cat.all_emoji.len()
+            assert cat2.base_indices.len() == cat.base_indices.len()
+            assert cat2.base_lower_names.len() == cat.base_lower_names.len()
+            assert cat2.base_masks.len() == cat.base_masks.len()
+            assert cat2.tone_variants.len() == cat.tone_variants.len()
+            assert cat2.by_hex.len() == cat.by_hex.len()
+            assert cat2.by_chars_base.len() == cat.by_chars_base.len()
+            assert cat2.base_by_norm.len() == cat.base_by_norm.len()
+            assert cat2.kaomoji_search.len() == cat.kaomoji_search.len()
+            assert cat2.symbol_search.len() == cat.symbol_search.len()
+            for cname in cat.category_order {
+                let l1 = cat.categories.lookup(cname) ?? []
+                let l2 = cat2.categories.lookup(cname) ?? []
+                assert l1.len() == l2.len()
+            }
+            let empty_cfg = sanitize_config(Config {})
+            let queries: Vec<str> = ["fire", "red heart", "roket", "fzre", "firez", "frie", "100", "zzzzqx"]
+            for q in queries {
+                let r1 = search_emojis_ranked(cat, q, empty_cfg.custom_tags, empty_cfg.pinned_items, empty_cfg.emoji_recent)
+                let r2 = search_emojis_ranked(cat2, q, empty_cfg.custom_tags, empty_cfg.pinned_items, empty_cfg.emoji_recent)
+                assert r1.len() == r2.len()
+                for k in 0..r1.len() {
+                    assert r1[k] == r2[k]
+                }
+            }
+            assert search_kaomoji(cat, "acting", []).len() == search_kaomoji(cat2, "acting", []).len()
+            assert search_symbols(cat, "right arrow").len() == search_symbols(cat2, "right arrow").len()
+        }
+
+        // 2. Adversarial cache validation: stale fingerprint, truncation, flipped bit -> .None (no panic!)
+        assert decode_catalog_bin(bv, 9999u64, 2222u64, 3333u64, 4444u64) is .None
+        assert decode_catalog_bin(bv, 1111u64, 9999u64, 3333u64, 4444u64) is .None
+        assert decode_catalog_bin(bv, 1111u64, 2222u64, 9999u64, 4444u64) is .None
+        assert decode_catalog_bin(bv, 1111u64, 2222u64, 3333u64, 9999u64) is .None
+        assert decode_catalog_bin(bv[0..47], 1111u64, 2222u64, 3333u64, 4444u64) is .None
+        assert decode_catalog_bin(bv[0..bv.len() - 1], 1111u64, 2222u64, 3333u64, 4444u64) is .None
+        let corrupt: Vec<u8> = Vec.with_capacity(bv.len())
+        for i in 0..bv.len() { corrupt.push(bv[i]) }
+        corrupt[100] = corrupt[100] ^ 1u8
+        assert decode_catalog_bin(corrupt.view_of(), 1111u64, 2222u64, 3333u64, 4444u64) is .None
+
+        // 3. load_catalog_fast read-only (--selftest) vs write + corrupt self-healing
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-catcache-"
+        tmp.push(pid)
+        let cp = std.path.join(tmp, "catalog-v1.bin")
+        let _ = try { load_catalog_fast("data", cp, false)? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        assert !(try { std.sys.Fs.exists(cp)? } catch { std.sys.IoError { .. } => true })
+        let _ = try { load_catalog_fast("data", cp, true)? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        assert (try { std.sys.Fs.exists(cp)? } catch { std.sys.IoError { .. } => false })
+        let cat_hit = try { load_catalog_fast("data", cp, false)? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        assert cat_hit.all_emoji.len() == cat.all_emoji.len()
+        // Corrupt cache file on disk -> load_catalog_fast falls back to JSON & repairs cache cleanly
+        let _ = try { std.sys.Fs.write(cp, [1u8, 2u8, 3u8, 4u8])? } catch { std.sys.IoError { .. } => () }
+        let cat_healed = try { load_catalog_fast("data", cp, true)? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        assert cat_healed.all_emoji.len() == cat.all_emoji.len()
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+
+        // 4. Bitmask search edge cases: 1-bit-missing fuzzy (substitution/insertion), custom+builtin multi-word, digits & Unicode
+        assert ascii_char_mask("FIRE") == ascii_char_mask("fire")
+        assert ascii_char_mask("🔥") == 0u32
+        let cfg = sanitize_config(Config {})
+        // Substitution ("fzre" -> "fire": 'z' missing from mask -> 1-bit fuzzy fast-path!)
+        let sub_hits = search_emojis_ranked(cat, "fzre", cfg.custom_tags, cfg.pinned_items, cfg.emoji_recent)
+        let has_fire_sub = false
+        for idx in sub_hits { if cat.all_emoji[idx].name == "fire" { has_fire_sub = true } }
+        assert has_fire_sub
+        // Insertion ("firez" -> "fire": 'z' missing from mask -> 1-bit fuzzy fast-path!)
+        let ins_hits = search_emojis_ranked(cat, "firez", cfg.custom_tags, cfg.pinned_items, cfg.emoji_recent)
+        let has_fire_ins = false
+        for idx in ins_hits { if cat.all_emoji[idx].name == "fire" { has_fire_ins = true } }
+        assert has_fire_ins
+        // Custom tag + built-in name multi-word query ("work fire" -> letters 'w','o','k' only in custom_tags!)
+        let fire_hex = cat.all_emoji[cat.by_chars_base.lookup("🔥") ?? 0].hexcode
+        cfg.custom_tags.insert(fire_hex.clone(), ["work"])
+        let comb_hits = search_emojis_ranked(cat, "work fire", cfg.custom_tags, cfg.pinned_items, cfg.emoji_recent)
+        let has_fire_comb = false
+        for idx in comb_hits { if cat.all_emoji[idx].hexcode == fire_hex { has_fire_comb = true } }
+        assert has_fire_comb
+        // Digit & Unicode symbol queries
+        let h100 = search_emojis_ranked(cat, "100", cfg.custom_tags, cfg.pinned_items, cfg.emoji_recent)
+        assert !h100.is_empty()
+        let sym_uni = search_symbols(cat, "→")
+        assert !sym_uni.is_empty() && sym_uni[0] == "→"
     }
 }
 
