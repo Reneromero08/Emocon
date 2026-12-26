@@ -40,6 +40,12 @@ pub struct Config {
     pub clipboard_enabled: bool = true
     pub clipboard_clear_on_startup: bool = false
     pub clipboard_limit: u64 = 25
+    pub gif_paste_mode: str = "file"
+    pub gif_animate_mode: str = "visible"
+    pub gif_restore_clipboard: bool = true
+    pub gif_provider: str = "klipy"
+    pub gif_api_key: str = ""
+    pub gif_content_filter: str = "medium"
     pub window_x: Option<i64> = .None
     pub window_y: Option<i64> = .None
     pub window_w: Option<u64> = .None
@@ -55,6 +61,21 @@ pub struct Config {
     pub emoji_recent: Vec<str> = []
     pub kaomoji_recent: Vec<str> = []
     pub symbols_recent: Vec<str> = []
+}
+
+pub fn sanitize_snippet_category(raw: str, fallback: str) -> str {
+    let c = raw.trim()
+    if c.is_empty() {
+        return fallback.clone()
+    }
+    let low = ascii_lower(c)
+    if low == "all" || low == "trash" {
+        return fallback.clone()
+    }
+    if low == "clipboard" {
+        return "Clipboard"
+    }
+    c
 }
 
 pub fn sanitize_config(move cfg: Config) -> Config {
@@ -79,6 +100,19 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     if cfg.placement_mode != "cursor" && cfg.placement_mode != "remember" && cfg.placement_mode != "center" {
         cfg.placement_mode = "cursor"
     }
+    if cfg.gif_paste_mode != "file" && cfg.gif_paste_mode != "url" {
+        cfg.gif_paste_mode = "file"
+    }
+    if cfg.gif_animate_mode != "visible" && cfg.gif_animate_mode != "hover" {
+        cfg.gif_animate_mode = "visible"
+    }
+    if cfg.gif_provider != "klipy" && cfg.gif_provider != "giphy" {
+        cfg.gif_provider = "klipy"
+    }
+    if cfg.gif_content_filter != "off" && cfg.gif_content_filter != "low" && cfg.gif_content_filter != "medium" && cfg.gif_content_filter != "high" {
+        cfg.gif_content_filter = "medium"
+    }
+    cfg.gif_api_key = cfg.gif_api_key.trim()
     if cfg.window_w is .Some(w) {
         cfg.window_w = .Some(std.num.clamp(w, 320, 1200))
     }
@@ -100,6 +134,44 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     if cfg.snippet_trash.len() > 25 {
         cfg.snippet_trash = cfg.snippet_trash.slice(0, 25)
     }
+    let clean_snips: Vec<TextSnippet> = []
+    for sn in cfg.text_snippets {
+        let fb = if sn.is_image { "Images" } else { "AI Prompts" }
+        let cc = sanitize_snippet_category(sn.category, fb)
+        if cc == sn.category {
+            clean_snips.push(sn.clone())
+        } else {
+            clean_snips.push(TextSnippet {
+                title: sn.title.clone(),
+                text: sn.text.clone(),
+                category: cc,
+                tags: sn.tags.clone(),
+                is_image: sn.is_image,
+                width: sn.width,
+                height: sn.height,
+            })
+        }
+    }
+    cfg.text_snippets = move clean_snips
+    let clean_trash: Vec<TextSnippet> = []
+    for sn in cfg.snippet_trash {
+        let fb = if sn.is_image { "Images" } else { "AI Prompts" }
+        let cc = sanitize_snippet_category(sn.category, fb)
+        if cc == sn.category {
+            clean_trash.push(sn.clone())
+        } else {
+            clean_trash.push(TextSnippet {
+                title: sn.title.clone(),
+                text: sn.text.clone(),
+                category: cc,
+                tags: sn.tags.clone(),
+                is_image: sn.is_image,
+                width: sn.width,
+                height: sn.height,
+            })
+        }
+    }
+    cfg.snippet_trash = move clean_trash
     let clean_tones: Map<str, u64> = Map.new()
     for k in cfg.emoji_tones.keys_view() {
         if cfg.emoji_tones.lookup(k) is .Some(t) {
@@ -168,13 +240,24 @@ pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { std.sy
 }
 
 pub fn export_backup(cfg: Config, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    save_config_to(cfg, path)?
+    // Strip local GIF API key so shareable backups never leak personal credentials
+    let safe = cfg.clone()
+    safe.gif_api_key = ""
+    save_config_to(safe, path)?
 }
 
 pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let raw = std.sys.Fs.read_text(src_path)?
     let decoded = std.json.decode<Config>(raw)?
     let clean = sanitize_config(move decoded)
+    if clean.gif_api_key.is_empty() {
+        let existing = load_config_from(dst_cfg_path)
+        if !existing.gif_api_key.is_empty() {
+            // Keep the local API key paired with its matching provider so a GIPHY key is never sent to KLIPY (or vice versa)
+            clean.gif_api_key = existing.gif_api_key
+            clean.gif_provider = existing.gif_provider
+        }
+    }
     save_config_to(clean, dst_cfg_path)?
     clean
 }
@@ -310,8 +393,7 @@ pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, t
     if t.is_empty() || body.is_empty() {
         return
     }
-    let cat = category.trim()
-    let clean_cat = if cat.is_empty() { "AI Prompts" } else { cat }
+    let clean_cat = sanitize_snippet_category(category, "AI Prompts")
     let next: Vec<TextSnippet> = [TextSnippet {
         title: t.clone(),
         text: body.clone(),
@@ -468,8 +550,7 @@ pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64,
     if t.is_empty() || img_path.is_empty() {
         return
     }
-    let cat = category.trim()
-    let clean_cat = if cat.is_empty() { "Images" } else { cat }
+    let clean_cat = sanitize_snippet_category(category, "Images")
     let next: Vec<TextSnippet> = [TextSnippet {
         title: t.clone(),
         text: img_path.clone(),
@@ -497,12 +578,12 @@ pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str,
     } else {
         raw_nt
     }
-    let cat = category.trim()
     let updated = false
     let next: Vec<TextSnippet> = []
     for it in cfg.text_snippets {
         if it.title == old_title {
-            let clean_cat = if !cat.is_empty() { cat.clone() } else if it.is_image { "Images" } else { "AI Prompts" }
+            let fb = if it.is_image { "Images" } else { "AI Prompts" }
+            let clean_cat = sanitize_snippet_category(category, fb)
             next.push(TextSnippet {
                 title: nt.clone(),
                 text: it.text.clone(),

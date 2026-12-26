@@ -316,7 +316,7 @@ pub fn ingest_clip_text_with_budget(dir: str, mut idx: ClipIndex, text: str, lim
     }
 
     let next: Vec<ClipItem> = [ClipItem {
-        id: id,
+        id: id.clone(),
         preview: preview,
         bytes: text.len(),
         pinned: was_pinned,
@@ -325,6 +325,13 @@ pub fn ingest_clip_text_with_budget(dir: str, mut idx: ClipIndex, text: str, lim
         next.push(it.clone())
     }
     idx.items = move next
+    let kept_trash: Vec<ClipItem> = []
+    for t in idx.trash {
+        if t.id != id {
+            kept_trash.push(t.clone())
+        }
+    }
+    idx.trash = move kept_trash
     enforce_clip_limits(dir, mut idx, max_items, budget)
     save_clip_index(dir, idx)
     true
@@ -371,7 +378,7 @@ pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width:
     prev.push(" image")
 
     let next: Vec<ClipItem> = [ClipItem {
-        id: id,
+        id: id.clone(),
         preview: prev,
         bytes: raw.len(),
         pinned: was_pinned,
@@ -383,6 +390,13 @@ pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width:
         next.push(it.clone())
     }
     idx.items = move next
+    let kept_trash: Vec<ClipItem> = []
+    for t in idx.trash {
+        if t.id != id {
+            kept_trash.push(t.clone())
+        }
+    }
+    idx.trash = move kept_trash
     enforce_clip_limits(dir, mut idx, max_items, budget)
     save_clip_index(dir, idx)
     true

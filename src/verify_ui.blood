@@ -216,6 +216,99 @@ fn verify_back_arrow_ppm(ppm_path: str, label: str) -> bool needs { std.sys.Fs, 
     true
 }
 
+fn parse_ppm_header(raw: Vec<u8>) -> (i64, i64, u64) {
+    let pos: u64 = 0
+    let tokens: Vec<str> = []
+    while pos < raw.len() && tokens.len() < 4 {
+        while pos < raw.len() && (raw[pos] == 32 || raw[pos] == 10 || raw[pos] == 13 || raw[pos] == 9) {
+            pos += 1
+        }
+        if pos < raw.len() && raw[pos] == 35 {
+            while pos < raw.len() && raw[pos] != 10 { pos += 1 }
+            continue
+        }
+        let start = pos
+        while pos < raw.len() && raw[pos] != 32 && raw[pos] != 10 && raw[pos] != 13 && raw[pos] != 9 {
+            pos += 1
+        }
+        if pos > start {
+            let tok = try { std.text.from_utf8_slice(raw.view_of()[start..pos])? } catch { std.Malformed { .. } => "" }
+            tokens.push(tok)
+        }
+    }
+    if tokens.len() < 4 || tokens[0] != "P6" {
+        return (0, 0, 0)
+    }
+    if pos < raw.len() { pos += 1 }
+    (parse_i64_simple(tokens[1]), parse_i64_simple(tokens[2]), pos)
+}
+
+fn verify_gif_animation_ppm(ppm1_path: str, ppm2_path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let r1 = try { std.sys.Fs.read(ppm1_path)? } catch {
+        std.sys.IoError { .. } => { print_err("FAIL: could not read gif frame 1 PPM"); return false },
+    }
+    let r2 = try { std.sys.Fs.read(ppm2_path)? } catch {
+        std.sys.IoError { .. } => { print_err("FAIL: could not read gif frame 2 PPM"); return false },
+    }
+    let (w1, h1, p1) = parse_ppm_header(r1)
+    let (w2, h2, p2) = parse_ppm_header(r2)
+    if w1 <= 200 || h1 <= 350 || w1 != w2 || h1 != h2 {
+        print_err("FAIL: GIF animation PPM dimension mismatch")
+        return false
+    }
+    let colored_px: u64 = 0
+    let changed_px: u64 = 0
+    let y: i64 = 185
+    while y < 345 {
+        let x: i64 = 16
+        while x < 344 {
+            let o1 = p1 + ((y * w1 + x) * 3).to_u64()
+            let o2 = p2 + ((y * w2 + x) * 3).to_u64()
+            if o1 + 2 < r1.len() && o2 + 2 < r2.len() {
+                let a_r = r1[o1].to_i64()
+                let a_g = r1[o1 + 1].to_i64()
+                let a_b = r1[o1 + 2].to_i64()
+                let b_r = r2[o2].to_i64()
+                let b_g = r2[o2 + 1].to_i64()
+                let b_b = r2[o2 + 2].to_i64()
+                // Count rendered GIF pixels (above dark UI card background ~#111)
+                if a_r > 40 || a_g > 40 || a_b > 55 {
+                    colored_px += 1
+                }
+                let dr = if a_r >= b_r { a_r - b_r } else { b_r - a_r }
+                let dg = if a_g >= b_g { a_g - b_g } else { b_g - a_g }
+                let db = if a_b >= b_b { a_b - b_b } else { b_b - a_b }
+                if dr + dg + db > 30 {
+                    changed_px += 1
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+    if colored_px < 2000 {
+        let msg = "FAIL: GIF cards did not render in GIFs tab viewport (colored="
+        msg.push(u64_str(colored_px))
+        msg.push(" px)")
+        print_err(msg)
+        return false
+    }
+    if changed_px < 500 {
+        let msg = "FAIL: GIF cards appear frozen (no multi-frame pixel change across 180ms, colored="
+        msg.push(u64_str(colored_px))
+        msg.push(", changed=")
+        msg.push(u64_str(changed_px))
+        msg.push(")")
+        print_err(msg)
+        return false
+    }
+    let msg = "ok: GIF cards rendered and animated live ("
+    msg.push(u64_str(changed_px))
+    msg.push(" px changed across 180ms)")
+    print_out(msg)
+    true
+}
+
 fn i64_str(n: i64) -> str {
     std.json.encode(n)
 }
@@ -273,25 +366,34 @@ fn click_at(x: i64, y: i64, button: str) needs { std.sys.Process } {
     let _ = run_sh(cmd)
 }
 
-fn seed_rich_fixture(tmp_home: str) needs { std.sys.Fs, std.sys.Process } {
+fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let cfg_path = std.path.join(std.path.join(std.path.join(tmp_home, ".config"), "emocon"), "config.json")
     let clip_dir = std.path.join(std.path.join(std.path.join(tmp_home, ".cache"), "emocon"), "clip")
     let sdir = std.path.join(clip_dir, "snippets")
-    let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => return false }
 
     // Generate two real 160x90 PNGs via ImageMagick so GTK renders real image thumbnails
     let snip_png = std.path.join(sdir, "fixture_snip.png")
     let clip_tmp_png = std.path.join(clip_dir, ".fixture_clip.png")
     let mk1 = "convert -size 160x90 xc:'#C81E32' -fill white -draw 'circle 80,45 80,20' \""
     mk1.push(snip_png)
-    mk1.push("\" 2>/dev/null || true")
+    mk1.push("\"")
     let _ = run_sh(mk1)
     let mk2 = "convert -size 160x90 xc:'#1e293b' -fill '#38bdf8' -draw 'rectangle 20,20 140,70' \""
     mk2.push(clip_tmp_png)
-    mk2.push("\" 2>/dev/null || true")
+    mk2.push("\"")
     let _ = run_sh(mk2)
+    let p1_ok = try { std.sys.Fs.exists(snip_png)? } catch { std.sys.IoError { .. } => false }
+    let p2_ok = try { std.sys.Fs.exists(clip_tmp_png)? } catch { std.sys.IoError { .. } => false }
+    if !p1_ok || !p2_ok {
+        print_err("FAIL: failed to generate PNG UI test fixtures via convert")
+        return false
+    }
 
-    let cfg = sanitize_config(Config {})
+    let cfg = sanitize_config(Config {
+        gif_provider: "giphy",
+        gif_api_key: "fixture-saved-key-not-rendered",
+    })
     add_text_snippet(
         mut cfg,
         "Diff Review",
@@ -302,7 +404,7 @@ fn seed_rich_fixture(tmp_home: str) needs { std.sys.Fs, std.sys.Process } {
     add_image_snippet(mut cfg, "Brand Card", snip_png, 160, 90, "Images", ["logo", "fixture"])
     add_text_snippet(mut cfg, "Old Prompt", "Temporary trashed prompt body", "Work", ["old"])
     let _ = trash_text_snippet(mut cfg, "Old Prompt")
-    let _ = try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+    let _ = try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => return false }
 
     let cidx = ClipIndex {}
     let _ = ingest_clip_text(clip_dir, mut cidx, "Copied multi-line text snippet\nwith tabs\tand UTF-8 🚀🔥 for card overflow testing.", 25)
@@ -310,6 +412,45 @@ fn seed_rich_fixture(tmp_home: str) needs { std.sys.Fs, std.sys.Process } {
     let _ = ingest_clip_text(clip_dir, mut cidx, "Trashed clipboard sample entry", 25)
     let tid = cidx.items[0].id.clone()
     let _ = trash_clip_item(clip_dir, mut cidx, tid)
+
+    // Seed real multi-frame animated GIFs (landscape + portrait + trashed) into ~/.local/share/emocon/gifs
+    let gif_dir = std.path.join(std.path.join(std.path.join(std.path.join(tmp_home, ".local"), "share"), "emocon"), "gifs")
+    let _ = try { std.sys.Fs.make_dir_all(gif_dir)? } catch { std.sys.IoError { .. } => return false }
+    let g1_tmp = std.path.join(gif_dir, ".seed_party.gif")
+    let g2_tmp = std.path.join(gif_dir, ".seed_ship.gif")
+    let g3_tmp = std.path.join(gif_dir, ".seed_old.gif")
+    // 3-frame 160ms-per-frame GIFs (480ms loop period) so sampling 180ms apart ALWAYS lands on distinct frames (zero aliasing)
+    let mg1 = "convert -delay 16 -loop 0 -size 240x160 xc:'#1e1b4b' -fill '#C81E32' -draw 'circle 80,80 80,30' \\( -size 240x160 xc:'#1e1b4b' -fill '#22c55e' -draw 'circle 120,80 120,30' \\) \\( -size 240x160 xc:'#1e1b4b' -fill '#38bdf8' -draw 'circle 160,80 160,30' \\) \""
+    mg1.push(g1_tmp)
+    mg1.push("\"")
+    let _ = run_sh(mg1)
+    let mg2 = "convert -delay 16 -loop 0 -size 180x220 xc:'#0f172a' -fill '#38bdf8' -draw 'rectangle 20,30 160,190' \\( -size 180x220 xc:'#0f172a' -fill '#f59e0b' -draw 'rectangle 20,30 160,190' \\) \\( -size 180x220 xc:'#0f172a' -fill '#ec4899' -draw 'rectangle 20,30 160,190' \\) \""
+    mg2.push(g2_tmp)
+    mg2.push("\"")
+    let _ = run_sh(mg2)
+    let mg3 = "convert -delay 20 -loop 0 -size 160x120 xc:'#18181b' -fill '#f59e0b' -draw 'circle 80,60 80,25' \\( -size 160x120 xc:'#18181b' -fill '#fbbf24' -draw 'circle 80,60 80,40' \\) \""
+    mg3.push(g3_tmp)
+    mg3.push("\"")
+    let _ = run_sh(mg3)
+
+    let gidx = GifIndex {}
+    if ingest_gif_file(gif_dir, mut gidx, g1_tmp, "Party Blob", "Reactions", ["party", "hype"], "https://example.com/party.gif", true) is .None {
+        print_err("FAIL: failed to seed animated GIF fixture 1")
+        return false
+    }
+    if ingest_gif_file(gif_dir, mut gidx, g2_tmp, "Ship It", "Code", ["ship", "deploy"], "", true) is .Some(g2_res) {
+        let _ = toggle_gif_pin(gif_dir, mut gidx, g2_res.id)
+    } else {
+        print_err("FAIL: failed to seed animated GIF fixture 2")
+        return false
+    }
+    if ingest_gif_file(gif_dir, mut gidx, g3_tmp, "Old Reaction", "Reactions", ["old"], "", true) is .Some(g3_res) {
+        let _ = trash_gif_item(gif_dir, mut gidx, g3_res.id)
+    } else {
+        print_err("FAIL: failed to seed animated GIF fixture 3")
+        return false
+    }
+    true
 }
 
 pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
@@ -317,7 +458,11 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
     let tmp = "/tmp/emocon-ui-test-"
     tmp.push(my_pid)
     let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
-    seed_rich_fixture(tmp)
+    if !seed_rich_fixture(tmp) {
+        let rcmd = "rm -rf \""; rcmd.push(tmp); rcmd.push("\"")
+        let _ = run_sh(rcmd)
+        return 1
+    }
 
     let launch = "HOME=\""
     launch.push(tmp)
@@ -335,14 +480,15 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         ok = false
     }
 
-    // 1. All 4 top tabs with populated snippets/clipboard/image/trash fixtures
+    // 1. All 5 top tabs with populated GIFs, snippets, clipboard, image, and trash fixtures
     if ok {
         sleep_ms(450)
         let tabs: Vec<(str, str)> = [
             ("Emoji", ""),
             ("Kaomoji", "ctrl+2"),
             ("Symbols", "ctrl+3"),
-            ("Snippets", "ctrl+4"),
+            ("GIFs", "ctrl+4"),
+            ("Snippets", "ctrl+5"),
         ]
         for pair in tabs {
             let name = pair.0
@@ -351,14 +497,14 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 let kcmd = "xdotool key "
                 kcmd.push(key)
                 let _ = run_sh(kcmd)
-                sleep_ms(260)
+                sleep_ms(280)
             }
             let g = get_win_geom(wid)
             if !check_geom_ok(name, g) {
                 ok = false
                 break
             }
-            if !snap_dir.is_empty() && (name == "Emoji" || name == "Snippets") {
+            if !snap_dir.is_empty() && (name == "Emoji" || name == "GIFs" || name == "Snippets") {
                 let outp = snap_dir.clone()
                 outp.push("/ui_")
                 outp.push(ascii_lower(name))
@@ -366,6 +512,66 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 capture_png(wid, outp)
             }
         }
+    }
+
+    // 1b. Live multi-frame GIF animation pixel diff + GIF Action Sheet + GIF Trash verification
+    if ok {
+        let _ = run_sh("xdotool key ctrl+4")
+        sleep_ms(500)
+        let gf1 = tmp.clone(); gf1.push("/gif_frame1.ppm")
+        let gf2 = tmp.clone(); gf2.push("/gif_frame2.ppm")
+        capture_ppm(wid, gf1)
+        sleep_ms(180)
+        capture_ppm(wid, gf2)
+        if !verify_gif_animation_ppm(gf1, gf2) {
+            // One retry for slow software-rendered CI VMs still completing first frame decode
+            sleep_ms(450)
+            capture_ppm(wid, gf1)
+            sleep_ms(180)
+            capture_ppm(wid, gf2)
+            if !verify_gif_animation_ppm(gf1, gf2) {
+                ok = false
+            }
+        }
+    }
+    if ok {
+        let gg = get_win_geom(wid)
+        click_at(gg.x + 90, gg.y + 215, "3")
+        sleep_ms(300)
+        let ggsh = get_win_geom(wid)
+        if !check_geom_ok("GifSheet", ggsh) {
+            ok = false
+        }
+        if !snap_dir.is_empty() {
+            let gsp = snap_dir.clone()
+            gsp.push("/ui_sheet_gif.png")
+            capture_png(wid, gsp)
+        }
+        let _ = run_sh("xdotool key Escape")
+        sleep_ms(250)
+        if find_wid_for_pid(child_pid, 5).is_empty() {
+            print_err("FAIL: GifSheet did not open (Escape closed window instead of dismissing sheet)")
+            ok = false
+        }
+        if ok {
+            // Switch GIF chips: All -> Favorites -> Trash
+            let _ = run_sh("xdotool key ctrl+shift+Right")
+            sleep_ms(220)
+            let _ = run_sh("xdotool key ctrl+shift+Right")
+            sleep_ms(260)
+            let ggt = get_win_geom(wid)
+            if !check_geom_ok("GifsTrash", ggt) {
+                ok = false
+            }
+            if !snap_dir.is_empty() {
+                let gtp = snap_dir.clone()
+                gtp.push("/ui_gifs_trash.png")
+                capture_png(wid, gtp)
+            }
+        }
+        // Return to Snippets tab for Snippets sheet/clipboard/trash checks
+        let _ = run_sh("xdotool key ctrl+5")
+        sleep_ms(260)
     }
 
     // 2. Snippets sub-menus via Ctrl+Shift+Right: Clipboard (text + image cards) & Trash
@@ -463,13 +669,31 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 esp.push("/ui_sheet_emoji.png")
                 capture_png(wid, esp)
             }
-            let _ = run_sh("xdotool key Escape")
-            sleep_ms(250)
-            if find_wid_for_pid(child_pid, 5).is_empty() {
-                print_err("FAIL: EmojiSheet did not open (Escape closed window instead of dismissing sheet)")
-                ok = false
+            if ok {
+                let _ = run_sh("xdotool key Escape")
+                sleep_ms(250)
+                if find_wid_for_pid(child_pid, 5).is_empty() {
+                    print_err("FAIL: EmojiSheet did not open (Escape closed window instead of dismissing sheet)")
+                    ok = false
+                }
             }
         }
+    }
+
+    // 3b. Unified Emoji search matching saved GIFs & Snips must never overflow 360x400
+    if ok {
+        let gq = get_win_geom(wid)
+        click_at(gq.x + 150, gq.y + 128, "1")
+        sleep_ms(140)
+        let _ = run_sh("xdotool type --delay 15 party")
+        sleep_ms(280)
+        if !check_geom_ok("UnifiedSearchEmojiGifs", get_win_geom(wid)) {
+            ok = false
+        }
+        let _ = run_sh("xdotool key Escape")
+        sleep_ms(200)
+        let _ = run_sh("xdotool key Escape")
+        sleep_ms(180)
     }
 
     // 4. Settings -> Shortcuts -> Back webpage stack + pixel Back-arrow centering on BOTH views
@@ -570,6 +794,25 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 }
                 if ok {
                     let _ = run_sh("xdotool key ctrl+4")
+                    sleep_ms(250)
+                    let gllg = get_win_geom(wid)
+                    if !check_geom_ok("LightLargeGifs", gllg) { ok = false }
+                    if !snap_dir.is_empty() {
+                        let lgp = snap_dir.clone()
+                        lgp.push("/ui_light_large_gifs.png")
+                        capture_png(wid, lgp)
+                    }
+                    // Verify 5-button GifSheet (Paste/Copy/URL/Open/Trash) fits <= 360x400 in Light + Large mode
+                    if ok {
+                        click_at(gllg.x + 90, gllg.y + 215, "3")
+                        sleep_ms(300)
+                        if !check_geom_ok("LightLargeGifSheet", get_win_geom(wid)) { ok = false }
+                        let _ = run_sh("xdotool key Escape")
+                        sleep_ms(220)
+                    }
+                }
+                if ok {
+                    let _ = run_sh("xdotool key ctrl+5")
                     sleep_ms(220)
                     if !check_geom_ok("LightLargeSnippets", get_win_geom(wid)) { ok = false }
                 }

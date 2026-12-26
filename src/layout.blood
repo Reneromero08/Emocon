@@ -78,6 +78,22 @@ pub fn compute_grid_cols(panel_w: u64) -> GridCols {
     compute_grid_cols_density(panel_w, 0)
 }
 
+/// Responsive masonry column count for the GIFs grid (2 cols at 360px, 3-4 when wider).
+pub fn compute_gif_cols(panel_w: u64) -> u64 {
+    let avail: u64 = if panel_w > 314 { panel_w - 34 } else { 280 }
+    let cols = (avail + 6) / 155
+    if cols < 2 { 2 } else { cols }
+}
+
+/// Aspect-ratio-preserving masonry tile height clamped safely inside [64, 152] px.
+pub fn compute_gif_tile_height(col_w: u64, img_w: u64, img_h: u64) -> u64 {
+    if col_w == 0 || img_w == 0 || img_h == 0 {
+        return 96
+    }
+    let h = (col_w * img_h) / img_w
+    std.num.clamp(h, 64, 152)
+}
+
 /// Clamp top-left (x, y) inside a monitor rectangle with margin.
 pub fn clamp_to_rect(x: i64, y: i64, pw: i64, ph: i64, rx: i64, ry: i64, rw: i64, rh: i64, margin: i64) -> Point {
     let min_x = rx + margin
