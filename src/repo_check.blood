@@ -345,92 +345,171 @@ fn find_py_files_rec(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs
     }
 }
 
-fn read_text_or_empty(path: str) -> str needs { std.sys.Fs } {
-    try { std.sys.Fs.read_text(path)? } catch {
-        std.sys.IoError { .. } => "",
-        std.Malformed { .. } => "",
+fn read_required_text(path: str, label: str, mut errs: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => {
+            let m = "FAIL: Required file missing or unreadable: "; m.push(label)
+            errs.push(move m)
+            .None
+        },
+        std.Malformed { .. } => {
+            let m = "FAIL: Required file contains invalid UTF-8: "; m.push(label)
+            errs.push(move m)
+            .None
+        },
     }
 }
 
-pub fn run_repo_check() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn repo_join(root: str, rel: str) -> str {
+    if root == "." || root.is_empty() {
+        return rel.clone()
+    }
+    std.path.join(root, rel)
+}
+
+pub fn run_repo_check_in(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
     let errs: Vec<str> = []
 
-    // 1. Check all C sources & headers in c/
-    let c_entries = try { std.sys.Fs.list("c")? } catch { std.sys.IoError { .. } => [] }
+    // 1. Check all C sources & headers in <root>/c
+    let c_dir = repo_join(root, "c")
+    let c_ok = true
+    let c_entries = try { std.sys.Fs.list(c_dir)? } catch {
+        std.sys.IoError { .. } => {
+            c_ok = false
+            let m = "FAIL: Required directory missing or unreadable: c/"
+            errs.push(move m)
+            []
+        },
+    }
+    let c_checked: u64 = 0
     for ent in c_entries {
         if ent.kind == std.sys.FileKind.File && (ent.name.ends_with(".c") || ent.name.ends_with(".h")) {
             let rel = std.path.join("c", ent.name)
-            let txt = read_text_or_empty(rel)
-            let c_errs = check_c_source_rules(rel, txt)
-            for e in c_errs {
-                errs.push(e.clone())
+            let full = repo_join(root, rel)
+            if read_required_text(full, rel, mut errs) is .Some(txt) {
+                c_checked += 1
+                let c_errs = check_c_source_rules(rel, txt)
+                for e in c_errs {
+                    errs.push(e.clone())
+                }
             }
         }
     }
+    if c_ok && c_checked == 0 {
+        errs.push("FAIL: No C source/header files found in c/")
+    }
 
-    // Also check gnome-extension/ for magic paste trigger
-    let ge_dir = "gnome-extension/emocon-bridge@emocon"
-    let ge_entries = try { std.sys.Fs.list(ge_dir)? } catch { std.sys.IoError { .. } => [] }
+    // Check gnome-extension/ for magic paste trigger
+    let ge_rel = "gnome-extension/emocon-bridge@emocon"
+    let ge_dir = repo_join(root, ge_rel)
+    let ge_ok = true
+    let ge_entries = try { std.sys.Fs.list(ge_dir)? } catch {
+        std.sys.IoError { .. } => {
+            ge_ok = false
+            let m = "FAIL: Required directory missing or unreadable: "; m.push(ge_rel)
+            errs.push(move m)
+            []
+        },
+    }
+    let ge_checked: u64 = 0
     for ent in ge_entries {
         if ent.kind == std.sys.FileKind.File {
-            let rel = std.path.join(ge_dir, ent.name)
-            let txt = read_text_or_empty(rel)
-            if txt.contains("__EMOCON_PASTE_CLIPBOARD__") {
-                let m = "FAIL: Magic string paste trigger in "; m.push(rel)
-                errs.push(move m)
+            let rel = std.path.join(ge_rel, ent.name)
+            let full = repo_join(root, rel)
+            if read_required_text(full, rel, mut errs) is .Some(txt) {
+                ge_checked += 1
+                if txt.contains("__EMOCON_PASTE_CLIPBOARD__") {
+                    let m = "FAIL: Magic string paste trigger in "; m.push(rel)
+                    errs.push(move m)
+                }
             }
         }
+    }
+    if ge_ok && ge_checked == 0 {
+        errs.push("FAIL: No extension files found in gnome-extension/emocon-bridge@emocon")
     }
 
     // 2. Namespace hygiene across tracked files, zero .py files, CSS hygiene
     let git_cmd = std.sys.command("git")
+    std.sys.arg(mut git_cmd, "-C")
+    std.sys.arg(mut git_cmd, root)
     std.sys.arg(mut git_cmd, "ls-files")
+    let git_ok = true
     let tracked = try { std.sys.Process.run_status(git_cmd)? } catch {
-        std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Unknown, stdout: "", stderr: "" },
+        std.sys.IoError { .. } => {
+            git_ok = false
+            errs.push("FAIL: Unable to execute `git ls-files`")
+            std.sys.Output { status: std.sys.Exit.Unknown, stdout: "", stderr: "" }
+        },
     }
-    for rel in tracked.stdout.lines() {
-        let p = rel.trim()
-        if p.is_empty() || p.ends_with(".png") || p.ends_with(".gif") || p.ends_with(".svg") {
-            continue
-        }
-        let txt = read_text_or_empty(p)
-        let lno: u64 = 0
-        for ln in txt.lines() {
-            lno += 1
-            if line_has_non_canonical_namespace(ln) {
-                let m = "FAIL: Non-canonical namespace or extension UUID in "; m.push(p); m.push(":"); m.push(std.json.encode(lno))
-                errs.push(move m)
+    if git_ok {
+        let code_ok = tracked.status is std.sys.Exit.Code { code: 0 }
+        if !code_ok || tracked.stdout.trim().is_empty() {
+            errs.push("FAIL: `git ls-files` failed or returned no tracked files (must run inside repository)")
+        } else {
+            for rel in tracked.stdout.lines() {
+                let p = rel.trim()
+                if p.is_empty() || p.ends_with(".png") || p.ends_with(".gif") || p.ends_with(".svg") {
+                    continue
+                }
+                let full = repo_join(root, p)
+                if read_required_text(full, p, mut errs) is .Some(txt) {
+                    let lno: u64 = 0
+                    for ln in txt.lines() {
+                        lno += 1
+                        if line_has_non_canonical_namespace(ln) {
+                            let m = "FAIL: Non-canonical namespace or extension UUID in "; m.push(p); m.push(":"); m.push(std.json.encode(lno))
+                            errs.push(move m)
+                        }
+                    }
+                }
             }
         }
     }
 
     let py_files: Vec<str> = []
-    find_py_files_rec(".", 1, mut py_files)
+    find_py_files_rec(root, 1, mut py_files)
     for pf in py_files {
         let m = "FAIL: Python file found in 100% Blood repository: "; m.push(pf)
         errs.push(move m)
     }
 
-    let css = read_text_or_empty("assets/style.css")
-    let css_errs = check_css_rules(css)
-    for e in css_errs {
-        errs.push(e.clone())
+    if read_required_text(repo_join(root, "assets/style.css"), "assets/style.css", mut errs) is .Some(css) {
+        let css_errs = check_css_rules(css)
+        for e in css_errs {
+            errs.push(e.clone())
+        }
     }
 
     // 3. Cross-platform C symbol parity (Linux / Win32 / macOS)
-    let hdrs = read_text_or_empty("c/emocon_ibus.h")
-    hdrs.push("\n")
-    hdrs.push(read_text_or_empty("c/emocon_x11.h"))
-    let linux_src = read_text_or_empty("c/emocon_ibus.c")
-    linux_src.push("\n")
-    linux_src.push(read_text_or_empty("c/emocon_x11.c"))
-    let win32_src = read_text_or_empty("c/emocon_platform_win32.c")
-    let macos_src = read_text_or_empty("c/emocon_platform_macos.c")
-    let sym_errs = check_symbol_parity_sources(hdrs, linux_src, win32_src, macos_src)
-    for e in sym_errs {
-        errs.push(e.clone())
+    let h_ibus = read_required_text(repo_join(root, "c/emocon_ibus.h"), "c/emocon_ibus.h", mut errs)
+    let h_x11 = read_required_text(repo_join(root, "c/emocon_x11.h"), "c/emocon_x11.h", mut errs)
+    let c_ibus = read_required_text(repo_join(root, "c/emocon_ibus.c"), "c/emocon_ibus.c", mut errs)
+    let c_x11 = read_required_text(repo_join(root, "c/emocon_x11.c"), "c/emocon_x11.c", mut errs)
+    let c_win = read_required_text(repo_join(root, "c/emocon_platform_win32.c"), "c/emocon_platform_win32.c", mut errs)
+    let c_mac = read_required_text(repo_join(root, "c/emocon_platform_macos.c"), "c/emocon_platform_macos.c", mut errs)
+    if h_ibus is .Some(hi) && h_x11 is .Some(hx) && c_ibus is .Some(ci) && c_x11 is .Some(cx) && c_win is .Some(cw) && c_mac is .Some(cm) {
+        let hdrs = hi.clone()
+        hdrs.push("\n")
+        hdrs.push(hx)
+        let linux_src = ci.clone()
+        linux_src.push("\n")
+        linux_src.push(cx)
+        if extract_c_platform_symbols(hdrs).is_empty() {
+            errs.push("FAIL: No platform symbols found in c/emocon_ibus.h and c/emocon_x11.h")
+        } else {
+            let sym_errs = check_symbol_parity_sources(hdrs, linux_src, cw, cm)
+            for e in sym_errs {
+                errs.push(e.clone())
+            }
+        }
     }
 
+    errs
+}
+
+pub fn run_repo_check() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let errs = run_repo_check_in(".")
     if !errs.is_empty() {
         for e in errs {
             print_err(e)

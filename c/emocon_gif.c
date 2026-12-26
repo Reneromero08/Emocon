@@ -1248,6 +1248,7 @@ typedef struct {
     char *query;
     char *cursor;
     uint64_t search_seq;
+    uint64_t cache_gen;
     bool append;
 } GifSearchJob;
 
@@ -1308,8 +1309,8 @@ static void on_gif_search_copied(bool ok, bool oversize, gsize written, gpointer
     if (alive && ok && written > 0) {
         char *eq = emocon_escape_tsv(job->query ? job->query : "");
         char *ec = emocon_escape_tsv(job->cursor ? job->cursor : "");
-        emocon_queue_cmdf(job->ctx, "GIF_ONLINE_PARSE\t%s\t%s\t%lu\t%d\t%s\t%s",
-            job->provider, job->json_path, (unsigned long)job->search_seq, job->append ? 1 : 0, eq, ec);
+        emocon_queue_cmdf(job->ctx, "GIF_ONLINE_PARSE\t%s\t%s\t%lu\t%d\t%s\t%s\t%lu",
+            job->provider, job->json_path, (unsigned long)job->search_seq, job->append ? 1 : 0, eq, ec, (unsigned long)job->cache_gen);
         g_free(eq);
         g_free(ec);
     } else {
@@ -1362,7 +1363,7 @@ static void on_gif_search_sent(GObject *src, GAsyncResult *res, gpointer data) {
 
 void emocon_gif_http_search(
     AppCtx *ctx, const char *provider, uint64_t seq, bool append,
-    const char *url, const char *query, const char *cursor)
+    const char *url, const char *query, const char *cursor, uint64_t cache_gen)
 {
     if (!ctx || !url || !*url || !ctx->gif_online_box) return;
     if (seq != 0 && seq != ctx->gif_search_seq) return;
@@ -1385,6 +1386,7 @@ void emocon_gif_http_search(
     job->query = g_strdup(query ? query : "");
     job->cursor = g_strdup(cursor ? cursor : "");
     job->search_seq = (seq != 0) ? seq : ctx->gif_search_seq;
+    job->cache_gen = cache_gen;
     job->append = append;
     soup_session_send_async(sess, msg, G_PRIORITY_DEFAULT, job->cancel, on_gif_search_sent, job);
 }

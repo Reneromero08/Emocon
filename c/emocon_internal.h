@@ -332,7 +332,7 @@ void emocon_gif_download_and_deliver_url(AppCtx *ctx, const char *url, const cha
 void emocon_gif_download_url_with_fallback(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, GdkTexture *fallback_tex);
 void emocon_gif_schedule_online_query(AppCtx *ctx, const char *query);
 void emocon_gif_reset_online_view(AppCtx *ctx);
-void emocon_gif_http_search(AppCtx *ctx, const char *provider, uint64_t seq, bool append, const char *url, const char *query, const char *cursor);
+void emocon_gif_http_search(AppCtx *ctx, const char *provider, uint64_t seq, bool append, const char *url, const char *query, const char *cursor, uint64_t cache_gen);
 void emocon_gif_apply_online_results(AppCtx *ctx, char *buf);
 void emocon_gif_open_file_chooser(AppCtx *ctx);
 void emocon_gif_cleanup(AppCtx *ctx);

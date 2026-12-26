@@ -1895,6 +1895,13 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                             || strcmp(kind, "snippet_img") == 0 || strcmp(kind, "trash_snip_img") == 0);
                 bool is_clip = (strcmp(kind, "clip") == 0 || strcmp(kind, "clip_img") == 0
                              || strcmp(kind, "trash_clip") == 0 || strcmp(kind, "trash_clip_img") == 0);
+                /* Split Blood's "<category>\x1F<size>" before building any labels so the category pill never shows the size. */
+                const char *snip_sz = NULL;
+                char *hover_sep = (!is_clip && !is_img && hover) ? strchr(hover, '\x1F') : NULL;
+                if (hover_sep) {
+                    *hover_sep = '\0';
+                    snip_sz = hover_sep + 1;
+                }
                 GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
                 gtk_widget_add_css_class(card, "emocon-snippet-card");
                 gtk_widget_set_hexpand(card, TRUE);
@@ -1970,12 +1977,6 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                     gtk_button_set_child(GTK_BUTTON(body_btn), vbox);
                 }
 
-                const char *snip_sz = NULL;
-                char *hover_sep = (!is_clip && !is_img && hover) ? strchr(hover, '\x1F') : NULL;
-                if (hover_sep) {
-                    *hover_sep = '\0';
-                    snip_sz = hover_sep + 1;
-                }
                 CellData *cd = cell_data_new(ctx, kind, val_id, chars, hover);
                 g_object_set_data(G_OBJECT(card), "cell_data", cd);
                 g_signal_connect_data(body_btn, "clicked", G_CALLBACK(on_cell_clicked), cd, cell_data_free, 0);
@@ -3287,10 +3288,10 @@ void emocon_host_apply_response(
         }
     }
     else if (strcmp(kind, "GIF_HTTP_SEARCH") == 0) {
-        char *f[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
+        char *f[7] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL };
         char *p = buf;
         int fi = 0;
-        while (fi < 6 && p) {
+        while (fi < 7 && p) {
             f[fi++] = p;
             char *tb = strchr(p, '\t');
             if (tb) { *tb = '\0'; p = tb + 1; }
@@ -3301,11 +3302,12 @@ void emocon_host_apply_response(
             bool app = (f[2][0] == '1');
             char *uq = (fi >= 5 && f[4]) ? emocon_unescape_tsv(f[4]) : g_strdup("");
             char *uc = (fi >= 6 && f[5]) ? emocon_unescape_tsv(f[5]) : g_strdup("");
-            emocon_gif_http_search(ctx, f[0], seq, app, f[3], uq, uc);
+            uint64_t cgen = (fi >= 7 && f[6]) ? (uint64_t)strtoull(f[6], NULL, 10) : 0;
+            emocon_gif_http_search(ctx, f[0], seq, app, f[3], uq, uc, cgen);
             g_free(uq);
             g_free(uc);
         } else if (fi == 2 && f[0] && f[1]) {
-            emocon_gif_http_search(ctx, f[0], 0, false, f[1], "", "");
+            emocon_gif_http_search(ctx, f[0], 0, false, f[1], "", "", 0);
         }
     }
     else if (strcmp(kind, "GIF_ONLINE_RESULTS") == 0) {

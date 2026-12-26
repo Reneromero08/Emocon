@@ -1867,12 +1867,12 @@ test "blood_online_gif_cache_and_header_words" {
         let gif_idx = GifIndex {}
         let undo_st = UndoState {}
 
-        // Cold cache probe misses; query returns GIF_HTTP_SEARCH with escaped query & cursor
+        // Cold cache probe misses; query returns GIF_HTTP_SEARCH with escaped query, cursor & cache generation
         assert handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_CACHE_GET\tcat\t\t5\t0") is .None
         let (hk, hp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t5\t0"))
         assert hk == "GIF_HTTP_SEARCH"
         assert hp.starts_with("giphy\t5\t0\thttps://api.giphy.com/")
-        assert hp.ends_with("\tcat\t")
+        assert hp.ends_with("\tcat\t\t1")
 
         // Parse populates Blood's cache and returns GIF_ONLINE_RESULTS
         let jpath = std.path.join(tmp, "page1.json")
@@ -1880,7 +1880,7 @@ test "blood_online_gif_cache_and_header_words" {
         let _ = try { std.sys.write_text(jpath, sample_json)? } catch { std.sys.IoError { .. } => () }
         let pcmd = "GIF_ONLINE_PARSE\tgiphy\t"
         pcmd.push(jpath)
-        pcmd.push("\t5\t0\tcat\t")
+        pcmd.push("\t5\t0\tcat\t\t1")
         let (pk, pp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, pcmd))
         assert pk == "GIF_ONLINE_RESULTS"
         assert pp.starts_with("M\t5\t0\t1\nR\tg1\tHappy Cat\t")
@@ -1893,14 +1893,26 @@ test "blood_online_gif_cache_and_header_words" {
         assert qk == "GIF_ONLINE_RESULTS"
         assert qp.starts_with("M\t10\t1\t1\nR\tg1\tHappy Cat\t")
 
-        // Provider change automatically clears Blood's cache; stale parse from old provider does not repopulate
-        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET\tgif_provider\tklipy")
+        // Content filter change bumps gif_cache_gen & clears cache; in-flight parse with stale gen is rejected and never refills cache
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET\tgif_content_filter\thigh")
+        assert undo_st.gif_cache_gen == 2
         assert handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_CACHE_GET\tcat\t\t11\t0") is .None
+        let jpath_stale_gen = std.path.join(tmp, "stale-gen.json")
+        let _ = try { std.sys.write_text(jpath_stale_gen, sample_json)? } catch { std.sys.IoError { .. } => () }
+        let sgcmd = "GIF_ONLINE_PARSE\tgiphy\t"
+        sgcmd.push(jpath_stale_gen)
+        sgcmd.push("\t11\t0\tcat\t\t1")
+        assert handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, sgcmd) is .None
+        assert undo_st.gif_online_cache.entries.is_empty()
+
+        // Provider change bumps gen & clears cache; stale parse from old provider does not repopulate
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET\tgif_provider\tklipy")
+        assert undo_st.gif_cache_gen == 3
         let jpath2 = std.path.join(tmp, "stale.json")
         let _ = try { std.sys.write_text(jpath2, sample_json)? } catch { std.sys.IoError { .. } => () }
         let scmd = "GIF_ONLINE_PARSE\tgiphy\t"
         scmd.push(jpath2)
-        scmd.push("\t12\t0\tcat\t")
+        scmd.push("\t12\t0\tcat\t\t3")
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, scmd)
         assert undo_st.gif_online_cache.entries.is_empty()
 
@@ -2022,6 +2034,13 @@ test "blood_placement_formatting_system_and_repo_checks" {
         let fake_hdr = "void emocon_x11_foo(void);\nvoid emocon_ibus_bar(void);\n"
         assert check_symbol_parity_sources(fake_hdr, "void emocon_x11_foo(void){} void emocon_ibus_bar(void){}", "void emocon_x11_foo(void){} void emocon_ibus_bar(void){}", "void emocon_x11_foo(void){} void emocon_ibus_bar(void){}").is_empty()
         assert !check_symbol_parity_sources(fake_hdr, "void emocon_x11_foo(void){} void emocon_ibus_bar(void){}", "void emocon_x11_foo(void){}", "void emocon_x11_foo(void){} void emocon_ibus_bar(void){}").is_empty()
+
+        // Running repo_check outside a repo (missing required dirs/files & failed git ls-files) MUST fail loudly
+        let empty_non_repo = std.path.join(tmp, "not-a-repo")
+        let _ = try { std.sys.Fs.make_dir_all(empty_non_repo)? } catch { std.sys.IoError { .. } => () }
+        let bad_repo_errs = run_repo_check_in(empty_non_repo)
+        assert bad_repo_errs.len() >= 4
+        assert run_repo_check_in(".").is_empty()
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }

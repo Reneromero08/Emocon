@@ -146,6 +146,7 @@ pub struct UndoState {
     pub last_rehashed_from: str = ""
     pub last_rehashed_to: str = ""
     pub gif_online_cache: GifOnlineCache = GifOnlineCache {}
+    pub gif_cache_gen: u64 = 1
 }
 
 fn push_item_line(mut b: std.bytes.Bytes, kind: str, val_id: str, chars: str, hover: str, span: u64, tone_cap: bool) {
@@ -953,6 +954,7 @@ pub fn handle_host_cmd(
             apply_setting(mut cfg, parts[1], parts[2])
             if parts[1] == "gif_provider" || parts[1] == "gif_api_key" || parts[1] == "gif_content_filter" {
                 online_gif_cache_clear(mut undo_st.gif_online_cache)
+                undo_st.gif_cache_gen += 1
             }
             try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
             if parts[1] == "placement_mode" {
@@ -1507,6 +1509,8 @@ pub fn handle_host_cmd(
         resp.push(escape_tsv(q))
         resp.push("\t")
         resp.push(escape_tsv(cur))
+        resp.push("\t")
+        resp.push(std.json.encode(undo_st.gif_cache_gen))
         return reply_str("GIF_HTTP_SEARCH", resp)
     } else if op == "GIF_ONLINE_PARSE" && parts.len() >= 3 {
         let prov = parts[1]
@@ -1518,6 +1522,17 @@ pub fn handle_host_cmd(
             std.Malformed { .. } => "",
         }
         let _ = try { std.sys.Fs.remove(jpath)? } catch { std.sys.IoError { .. } => () }
+        let req_gen: u64 = if parts.len() >= 8 {
+            try { std.num.parse_u64(parts[7])? } catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+        } else {
+            undo_st.gif_cache_gen
+        }
+        if req_gen != undo_st.gif_cache_gen {
+            return .None
+        }
         let page = if prov == "giphy" { parse_giphy_page(raw_json) } else { parse_klipy_page(raw_json) }
         let rows_tsv = format_online_gif_rows_tsv(page.hits.view_of())
         if !rows_tsv.is_empty() && parts.len() >= 6 && prov == cfg.gif_provider && !cfg.gif_api_key.trim().is_empty() {
@@ -1537,6 +1552,7 @@ pub fn handle_host_cmd(
         }
         cfg = move imported
         online_gif_cache_clear(mut undo_st.gif_online_cache)
+        undo_st.gif_cache_gen += 1
         let kv = encode_config_kv(cfg)
         return reply_bytes("CONFIG", move kv)
     }
