@@ -1,0 +1,210 @@
+namespace emocon
+
+/// Escape a string safely for POSIX sh single-quoted context (`'` -> `'\''`).
+pub fn shell_single_quote(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 8)
+    b.push_str("'")
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch == 39 { // '\''
+            b.push_str("'\\''")
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    b.push_str("'")
+    try { b.to_str()? } catch { std.Malformed { .. } => "''" }
+}
+
+/// Format an Exec= path according to the FreeDesktop Desktop Entry spec.
+pub fn format_desktop_exec(path: str) -> str {
+    let needs_quote = false
+    for i in 0..path.len() {
+        let ch = path.byte(i)
+        if ch == 32 || ch == 9 || ch == 34 || ch == 39 || ch == 92 {
+            needs_quote = true
+            break
+        }
+    }
+    if !needs_quote {
+        return path.clone()
+    }
+    let b = std.bytes.Bytes.with_capacity(path.len() + 8)
+    b.push_str("\"")
+    for i in 0..path.len() {
+        let ch = path.byte(i)
+        if ch == 34 || ch == 92 || ch == 36 || ch == 96 {
+            b.push_byte(92)
+        }
+        b.push_byte(ch)
+    }
+    b.push_str("\"")
+    try { b.to_str()? } catch { std.Malformed { .. } => path.clone() }
+}
+
+pub fn build_toggle_script(cwd: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 192)
+    b.push_str("#!/usr/bin/env bash\nset -e\n")
+    b.push_str("if pgrep -x emocon-blood >/dev/null 2>&1; then\n")
+    b.push_str("    pkill -USR1 -x emocon-blood\n    exit 0\nfi\n")
+    b.push_str("cd ")
+    b.push_str(shell_single_quote(cwd))
+    b.push_str("\nexec ./emocon-blood \"$@\"\n")
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn build_desktop_entry(toggle_path: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(toggle_path.len() + 256)
+    b.push_str("[Desktop Entry]\nType=Application\nName=Emocon\n")
+    b.push_str("Comment=Fast, non-focus-stealing emoji, kaomoji, and symbol picker\n")
+    b.push_str("Exec=")
+    b.push_str(format_desktop_exec(toggle_path))
+    b.push_str("\nIcon=emocon\nTerminal=false\nCategories=Utility;\nStartupWMClass=Emocon\n")
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn run_prog2(prog: str, a1: str, a2: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    std.sys.arg(mut cmd, a1)
+    std.sys.arg(mut cmd, a2)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return "",
+    }
+    out.stdout.trim()
+}
+
+fn run_prog3(prog: str, a1: str, a2: str, a3: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    std.sys.arg(mut cmd, a1)
+    std.sys.arg(mut cmd, a2)
+    std.sys.arg(mut cmd, a3)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return "",
+    }
+    out.stdout.trim()
+}
+
+fn run_prog4(prog: str, a1: str, a2: str, a3: str, a4: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    std.sys.arg(mut cmd, a1)
+    std.sys.arg(mut cmd, a2)
+    std.sys.arg(mut cmd, a3)
+    std.sys.arg(mut cmd, a4)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return "",
+    }
+    out.stdout.trim()
+}
+
+pub const GNOME_KB_BASE: str = "org.gnome.settings-daemon.plugins.media-keys"
+pub const GNOME_KB_SCHEMA: str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding"
+pub const GNOME_KB_PERIOD: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-period/"
+pub const GNOME_KB_SEMICOLON: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-semicolon/"
+
+pub fn check_gnome_hotkey_bound() -> bool needs { std.sys.Process } {
+    let schema = GNOME_KB_SCHEMA.clone()
+    schema.push(":")
+    schema.push(GNOME_KB_PERIOD)
+    let out = run_prog3("gsettings", "get", schema, "command")
+    out.contains("emocon-toggle")
+}
+
+pub fn install_launcher_and_shortcut_in(
+    home: str,
+    cwd: str,
+    logo_path: str,
+    enable: bool,
+    run_gsettings: bool,
+) -> str needs { std.sys.Fs, std.sys.Process } {
+    let local_dir = std.path.join(home, ".local")
+    let bin_dir = std.path.join(local_dir, "bin")
+    let toggle_path = std.path.join(bin_dir, "emocon-toggle")
+    let share_dir = std.path.join(local_dir, "share")
+    let icon_dir = std.path.join(std.path.join(std.path.join(share_dir, "icons"), "hicolor"), std.path.join("scalable", "apps"))
+    let icon_dst = std.path.join(icon_dir, "emocon.svg")
+    let desk_dir = std.path.join(share_dir, "applications")
+    let desk_path = std.path.join(desk_dir, "emocon.desktop")
+
+    let s1 = GNOME_KB_SCHEMA.clone()
+    s1.push(":")
+    s1.push(GNOME_KB_PERIOD)
+    let s2 = GNOME_KB_SCHEMA.clone()
+    s2.push(":")
+    s2.push(GNOME_KB_SEMICOLON)
+
+    if enable {
+        let _ = try { std.sys.Fs.make_dir_all(bin_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(icon_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(desk_dir)? } catch { std.sys.IoError { .. } => () }
+
+        let _ = try { std.sys.write_text(toggle_path, build_toggle_script(cwd))? } catch { std.sys.IoError { .. } => () }
+        let _ = run_prog2("chmod", "0755", toggle_path)
+
+        if !logo_path.is_empty() {
+            let svg = try { std.sys.Fs.read(logo_path)? } catch { std.sys.IoError { .. } => [] }
+            if !svg.is_empty() {
+                let _ = try { std.sys.Fs.write(icon_dst, svg)? } catch { std.sys.IoError { .. } => () }
+            }
+        }
+
+        let _ = try { std.sys.write_text(desk_path, build_desktop_entry(toggle_path))? } catch { std.sys.IoError { .. } => () }
+
+        if run_gsettings {
+            let list_val = "['"
+            list_val.push(GNOME_KB_PERIOD)
+            list_val.push("', '")
+            list_val.push(GNOME_KB_SEMICOLON)
+            list_val.push("']")
+            let _ = run_prog4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val)
+            let _ = run_prog4("gsettings", "set", s1, "name", "Emocon")
+            let _ = run_prog4("gsettings", "set", s1, "binding", "<Super>period")
+            let _ = run_prog4("gsettings", "set", s1, "command", toggle_path)
+            let _ = run_prog4("gsettings", "set", s2, "name", "Emocon (alternate)")
+            let _ = run_prog4("gsettings", "set", s2, "binding", "<Super>semicolon")
+            let _ = run_prog4("gsettings", "set", s2, "command", toggle_path)
+        }
+        return "Super+. / Super+; shortcut enabled ✓"
+    }
+
+    if run_gsettings {
+        let _ = run_prog3("gsettings", "reset", s1, "binding")
+        let _ = run_prog3("gsettings", "reset", s1, "command")
+        let _ = run_prog3("gsettings", "reset", s2, "binding")
+        let _ = run_prog3("gsettings", "reset", s2, "command")
+    }
+    "Global shortcut disabled"
+}
+
+pub fn install_launcher_and_shortcut(enable: bool, logo_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let cwd = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+    install_launcher_and_shortcut_in(home, cwd, logo_path, enable, true)
+}
+
+pub fn install_gnome_bridge_in(home: str, src_dir: str, enable_ext: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+    let dst_dir = std.path.join(
+        std.path.join(std.path.join(std.path.join(home, ".local"), "share"), "gnome-shell"),
+        std.path.join("extensions", "emocon-bridge@emocon"),
+    )
+    let _ = try { std.sys.Fs.make_dir_all(dst_dir)? } catch { std.sys.IoError { .. } => () }
+    let entries = try { std.sys.Fs.list(src_dir)? } catch { std.sys.IoError { .. } => [] }
+    for ent in entries {
+        if ent.kind == std.sys.FileKind.File {
+            let src_p = std.path.join(src_dir, ent.name)
+            let dst_p = std.path.join(dst_dir, ent.name)
+            let data = try { std.sys.Fs.read(src_p)? } catch { std.sys.IoError { .. } => [] }
+            if !data.is_empty() {
+                let _ = try { std.sys.Fs.write(dst_p, data)? } catch { std.sys.IoError { .. } => () }
+            }
+        }
+    }
+    if enable_ext {
+        let _ = run_prog2("gnome-extensions", "enable", "emocon-bridge@emocon")
+    }
+    "GNOME Shell bridge installed ✓"
+}
+
+pub fn install_gnome_bridge() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    install_gnome_bridge_in(home, "gnome-extension/emocon-bridge@emocon", true)
+}

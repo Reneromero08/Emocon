@@ -60,17 +60,8 @@ jobs:
       - name: Add Blood to PATH
         run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Run static governance & cross-OS C parity checks
+      - name: Run C syntax & warning check
         run: |
-          ! grep -rnE "xdotool|xclip|xsel|wl-copy|wl-paste" c/
-          ! grep -rnEi '\b(loupe|eog|gedit|gnome-text-editor|pineapple)\b' c/
-          ! grep -rn "__EMOCON_PASTE_CLIPBOARD__" c/ gnome-extension/
-          ! grep -nE "#0078d4|#0067b8|rgba\(0,\s*120,\s*212" assets/style.css
-          for sym in $(grep -hoE 'emocon_(x11|ibus|bridge)_[a-z0-9_]+' c/emocon_ibus.h c/emocon_x11.h | sort -u); do
-            grep -qE "\b${sym}\s*\(" c/emocon_ibus.c c/emocon_x11.c
-            grep -qE "\b${sym}\s*\(" c/emocon_platform_win32.c
-            grep -qE "\b${sym}\s*\(" c/emocon_platform_macos.c
-          done
           clang -fsyntax-only -Wall -Wextra -Wshadow -Wformat=2 -Werror=unused-function \
             $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0 libsoup-3.0) -Ic \
             c/emocon_x11.c c/emocon_ibus.c c/emocon_draw.c c/emocon_gif.c c/emocon_sheet.c \
@@ -81,6 +72,9 @@ jobs:
 
       - name: Build native binary
         run: blood build -o emocon-blood && ls -lh emocon-blood
+
+      - name: Run Blood repo governance & cross-OS C parity checks
+        run: ./emocon-blood --check-repo
 
       - name: Generate emoji catalog (Blood)
         run: ./emocon-blood --build-data

@@ -22,9 +22,47 @@ pub fn export_grid_cols_density(panel_w: u64, density_code: u64) -> u64 {
     (c.emoji * 65536) + (c.kaomoji * 256) + c.symbols
 }
 
-@export("emocon_blood_clamp_axis")
-pub fn export_clamp_axis(v: i64, size: i64, origin: i64, span: i64, margin: i64) -> i64 {
-    clamp_to_rect(v, 0, size, 0, origin, 0, span, 0, margin).x
+@export("emocon_blood_place_x")
+pub fn export_place_x(
+    mode_code: u64,
+    saved_x: i64,
+    saved_y: i64,
+    ptr_x: i64,
+    ptr_y: i64,
+    mon_x: i64,
+    mon_y: i64,
+    mon_w: i64,
+    mon_h: i64,
+    win_w: i64,
+    win_h: i64,
+    margin: i64,
+) -> i64 {
+    compute_window_pos(mode_code, saved_x, saved_y, ptr_x, ptr_y, mon_x, mon_y, mon_w, mon_h, win_w, win_h, margin).x
+}
+
+@export("emocon_blood_place_y")
+pub fn export_place_y(
+    mode_code: u64,
+    saved_x: i64,
+    saved_y: i64,
+    ptr_x: i64,
+    ptr_y: i64,
+    mon_x: i64,
+    mon_y: i64,
+    mon_w: i64,
+    mon_h: i64,
+    win_w: i64,
+    win_h: i64,
+    margin: i64,
+) -> i64 {
+    compute_window_pos(mode_code, saved_x, saved_y, ptr_x, ptr_y, mon_x, mon_y, mon_w, mon_h, win_w, win_h, margin).y
+}
+
+@export("emocon_blood_write_next_pos")
+pub fn export_write_next_pos(x: i64, y: i64) {
+    provide { std.sys.Host } {
+        write_next_pos_hint(x, y)
+    }
 }
 
 @export("emocon_blood_gif_cols")
@@ -35,6 +73,11 @@ pub fn export_gif_cols(panel_w: u64) -> u64 {
 @export("emocon_blood_gif_tile_h")
 pub fn export_gif_tile_h(col_w: u64, img_w: u64, img_h: u64) -> u64 {
     compute_gif_tile_height(col_w, img_w, img_h)
+}
+
+@export("emocon_blood_valid_gif_header")
+pub fn export_valid_gif_header(lo: u64, hi: u64) -> u64 {
+    if is_valid_gif_header_words(lo, hi) { 1 } else { 0 }
 }
 
 pub fn escape_tsv(s: str) -> str {
@@ -102,6 +145,8 @@ pub struct UndoState {
     pub active_edit_file: str = ""
     pub last_rehashed_from: str = ""
     pub last_rehashed_to: str = ""
+    pub gif_online_cache: GifOnlineCache = GifOnlineCache {}
+    pub gif_cache_gen: u64 = 1
 }
 
 fn push_item_line(mut b: std.bytes.Bytes, kind: str, val_id: str, chars: str, hover: str, span: u64, tone_cap: bool) {
@@ -125,6 +170,7 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("density="); b.push_str(cfg.density); b.push_str("\n")
     b.push_str("accent="); b.push_str(cfg.accent); b.push_str("\n")
     b.push_str("placement_mode="); b.push_str(cfg.placement_mode); b.push_str("\n")
+    b.push_str("placement_desc="); b.push_str(placement_description(cfg.placement_mode)); b.push_str("\n")
     b.push_str("recents_expanded="); b.push_str(if cfg.recents_expanded { "1\n" } else { "0\n" })
     b.push_str("recent_limit="); b.push_u64(cfg.recent_limit); b.push_str("\n")
     b.push_str("close_on_pick="); b.push_str(if cfg.close_on_pick { "1\n" } else { "0\n" })
@@ -383,6 +429,31 @@ fn push_clip_item_line(mut b: std.bytes.Bytes, clip_dir: str, it: ClipItem, is_t
     }
 }
 
+pub fn format_gif_footer_text(title: str, w: u64, h: u64, size_str: str, is_trash: bool) -> str {
+    let t = if title.is_empty() { "GIF" } else { title }
+    let b = std.bytes.Bytes.with_capacity(t.len() + size_str.len() + 64)
+    if is_trash {
+        b.push_str("In Trash (")
+        b.push_str(t)
+        b.push_str(" · ")
+        b.push_str(if size_str.is_empty() { "GIF" } else { size_str })
+        b.push_str(") · Restore or Delete forever")
+    } else if !size_str.is_empty() {
+        b.push_str(t)
+        b.push_str("  (")
+        b.push_u64(w)
+        b.push_str("×")
+        b.push_u64(h)
+        b.push_str(" · ")
+        b.push_str(size_str)
+        b.push_str(") · Click or Drag")
+    } else {
+        b.push_str(t)
+        b.push_str(" · Click to place · Drag to drop")
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => t.clone() }
+}
+
 fn push_snippet_item_line(mut b: std.bytes.Bytes, cfg: Config, sn: TextSnippet, is_trash: bool) {
     if sn.is_image {
         let k = if is_trash { "trash_snip_img" } else { "snippet_img" }
@@ -396,26 +467,28 @@ fn push_snippet_item_line(mut b: std.bytes.Bytes, cfg: Config, sn: TextSnippet, 
         push_item_line(mut b, k, sn.title, sn.text, meta, 6, is_pinned(cfg, "snippet", sn.title))
     } else {
         let k = if is_trash { "trash_snip" } else { "snippet" }
-        push_item_line(mut b, k, sn.title, sn.text, sn.category, 6, is_pinned(cfg, "snippet", sn.title))
+        // Pack category and Blood-formatted byte size with ASCII US (0x1F) so C never formats sizes.
+        let mb = std.bytes.Bytes.with_capacity(sn.category.len() + 24)
+        mb.push_str(sn.category)
+        mb.push_byte(31u8)
+        mb.push_str(format_byte_size(sn.text.len()))
+        let meta = try { mb.to_str()? } catch { std.Malformed { .. } => sn.category.clone() }
+        push_item_line(mut b, k, sn.title, sn.text, meta, 6, is_pinned(cfg, "snippet", sn.title))
     }
 }
 
 fn push_gif_item_line(mut b: std.bytes.Bytes, gif_dir: str, g: GifItem, is_trash: bool) {
     let k = if is_trash { "trash_gif" } else { "gif" }
-    // Pack title, width, height, byte-size, category, source_url with ASCII US (0x1F)
-    // so the strict 7-column TSV item format stays intact.
-    let mb = std.bytes.Bytes.with_capacity(128)
-    mb.push_str(g.title)
+    // Pack width, height, and Blood-formatted footer string with ASCII US (0x1F).
+    let w = if g.width > 0 { g.width } else { 160 }
+    let h = if g.height > 0 { g.height } else { 100 }
+    let footer = format_gif_footer_text(g.title, w, h, format_byte_size(g.bytes), is_trash)
+    let mb = std.bytes.Bytes.with_capacity(footer.len() + 24)
+    mb.push_u64(w)
     mb.push_byte(31u8)
-    mb.push_u64(g.width)
+    mb.push_u64(h)
     mb.push_byte(31u8)
-    mb.push_u64(g.height)
-    mb.push_byte(31u8)
-    mb.push_str(format_byte_size(g.bytes))
-    mb.push_byte(31u8)
-    mb.push_str(g.category)
-    mb.push_byte(31u8)
-    mb.push_str(g.source_url)
+    mb.push_str(footer)
     let meta = try { mb.to_str()? } catch { std.Malformed { .. } => g.title.clone() }
     push_item_line(mut b, k, g.id, gif_file_path(gif_dir, g.id), meta, 1, g.pinned)
 }
@@ -832,7 +905,7 @@ pub fn handle_host_cmd(
     clip_dir: str,
     gif_dir: str,
     raw: str,
-) -> Option<HostReply> needs { std.sys.Fs } {
+) -> Option<HostReply> needs { std.sys.Fs, std.sys.Clock } {
     let parts = raw.split("\t")
     if parts.is_empty() {
         return .None
@@ -879,7 +952,14 @@ pub fn handle_host_cmd(
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         } else {
             apply_setting(mut cfg, parts[1], parts[2])
+            if parts[1] == "gif_provider" || parts[1] == "gif_api_key" || parts[1] == "gif_content_filter" {
+                online_gif_cache_clear(mut undo_st.gif_online_cache)
+                undo_st.gif_cache_gen += 1
+            }
             try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            if parts[1] == "placement_mode" {
+                return reply_str("PLACE_DESC", placement_description(cfg.placement_mode))
+            }
         }
     } else if op == "CLIP_INGEST" && parts.len() >= 2 {
         if cfg.clipboard_enabled {
@@ -1396,11 +1476,25 @@ pub fn handle_host_cmd(
         let resp = "none\t\t"
         resp.push(gif_file_path(gif_dir, parts[1]))
         return reply_str("OPEN_EDITOR", resp)
-    } else if op == "GIF_ONLINE_QUERY" && parts.len() >= 2 {
+    } else if op == "GIF_ONLINE_CACHE_GET" && parts.len() >= 2 {
+        let q = unescape_tsv(parts[1])
         let cur = if parts.len() >= 3 { unescape_tsv(parts[2]) } else { "" }
         let seq = if parts.len() >= 4 { parts[3].clone() } else { "0" }
         let app = if parts.len() >= 5 { parts[4].clone() } else { "0" }
-        let url = build_online_gif_url_page(cfg.gif_provider, cfg.gif_api_key, unescape_tsv(parts[1]), cfg.gif_content_filter, ONLINE_GIF_PAGE_LIMIT, cur)
+        let key = make_online_gif_cache_key(cfg.gif_provider, cfg.gif_content_filter, q, cur)
+        if online_gif_cache_lookup(mut undo_st.gif_online_cache, key, std.sys.Clock.now()) is .Some(hit) {
+            return reply_bytes("GIF_ONLINE_RESULTS", format_online_gif_reply(seq, app, hit.next_cursor, hit.rows_tsv))
+        }
+    } else if op == "GIF_ONLINE_QUERY" && parts.len() >= 2 {
+        let q = unescape_tsv(parts[1])
+        let cur = if parts.len() >= 3 { unescape_tsv(parts[2]) } else { "" }
+        let seq = if parts.len() >= 4 { parts[3].clone() } else { "0" }
+        let app = if parts.len() >= 5 { parts[4].clone() } else { "0" }
+        let key = make_online_gif_cache_key(cfg.gif_provider, cfg.gif_content_filter, q, cur)
+        if online_gif_cache_lookup(mut undo_st.gif_online_cache, key, std.sys.Clock.now()) is .Some(hit) {
+            return reply_bytes("GIF_ONLINE_RESULTS", format_online_gif_reply(seq, app, hit.next_cursor, hit.rows_tsv))
+        }
+        let url = build_online_gif_url_page(cfg.gif_provider, cfg.gif_api_key, q, cfg.gif_content_filter, ONLINE_GIF_PAGE_LIMIT, cur)
         if url.is_empty() {
             return reply_str("STATUS", "Add a KLIPY or GIPHY key in Settings for online search (or + Add local/URL GIFs)")
         }
@@ -1411,6 +1505,12 @@ pub fn handle_host_cmd(
         resp.push(app)
         resp.push("\t")
         resp.push(url)
+        resp.push("\t")
+        resp.push(escape_tsv(q))
+        resp.push("\t")
+        resp.push(escape_tsv(cur))
+        resp.push("\t")
+        resp.push(std.json.encode(undo_st.gif_cache_gen))
         return reply_str("GIF_HTTP_SEARCH", resp)
     } else if op == "GIF_ONLINE_PARSE" && parts.len() >= 3 {
         let prov = parts[1]
@@ -1422,35 +1522,26 @@ pub fn handle_host_cmd(
             std.Malformed { .. } => "",
         }
         let _ = try { std.sys.Fs.remove(jpath)? } catch { std.sys.IoError { .. } => () }
-        let page = if prov == "giphy" { parse_giphy_page(raw_json) } else { parse_klipy_page(raw_json) }
-        let b = std.bytes.Bytes.with_capacity(8192)
-        b.push_str("M\t")
-        b.push_str(seq)
-        b.push_str("\t")
-        b.push_str(app)
-        b.push_str("\t")
-        b.push_str(escape_tsv(page.next_cursor))
-        b.push_str("\n")
-        for h in page.hits {
-            b.push_str("R\t")
-            b.push_str(escape_tsv(h.id))
-            b.push_str("\t")
-            b.push_str(escape_tsv(h.title))
-            b.push_str("\t")
-            b.push_str(escape_tsv(h.preview_url))
-            b.push_str("\t")
-            b.push_str(escape_tsv(h.gif_url))
-            b.push_str("\t")
-            b.push_u64(h.width)
-            b.push_str("\t")
-            b.push_u64(h.height)
-            b.push_str("\t")
-            b.push_u64(h.bytes)
-            b.push_str("\t")
-            b.push_str(escape_tsv(std.text.join(h.tags, ", ")))
-            b.push_str("\n")
+        let req_gen: u64 = if parts.len() >= 8 {
+            try { std.num.parse_u64(parts[7])? } catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+        } else {
+            undo_st.gif_cache_gen
         }
-        return reply_bytes("GIF_ONLINE_RESULTS", move b)
+        if req_gen != undo_st.gif_cache_gen {
+            return .None
+        }
+        let page = if prov == "giphy" { parse_giphy_page(raw_json) } else { parse_klipy_page(raw_json) }
+        let rows_tsv = format_online_gif_rows_tsv(page.hits.view_of())
+        if !rows_tsv.is_empty() && parts.len() >= 6 && prov == cfg.gif_provider && !cfg.gif_api_key.trim().is_empty() {
+            let q = unescape_tsv(parts[5])
+            let cur = if parts.len() >= 7 { unescape_tsv(parts[6]) } else { "" }
+            let key = make_online_gif_cache_key(prov, cfg.gif_content_filter, q, cur)
+            online_gif_cache_store(mut undo_st.gif_online_cache, key, page.next_cursor, rows_tsv, std.sys.Clock.now())
+        }
+        return reply_bytes("GIF_ONLINE_RESULTS", format_online_gif_reply(seq, app, page.next_cursor, rows_tsv))
     } else if op == "EXPORT" && parts.len() >= 2 {
         try { export_backup(cfg, parts[1])? } catch { std.sys.IoError { .. } => () }
     } else if op == "IMPORT" && parts.len() >= 2 {
@@ -1460,13 +1551,36 @@ pub fn handle_host_cmd(
             std.json.Bad { .. } => return .None,
         }
         cfg = move imported
+        online_gif_cache_clear(mut undo_st.gif_online_cache)
+        undo_st.gif_cache_gen += 1
         let kv = encode_config_kv(cfg)
         return reply_bytes("CONFIG", move kv)
     }
     .None
 }
 
-pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_idx: ClipIndex, mut gif_idx: GifIndex, mut undo_st: UndoState, raw: str) needs { std.sys.Env, std.sys.Fs, EmoconHost } {
+pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_idx: ClipIndex, mut gif_idx: GifIndex, mut undo_st: UndoState, raw: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, EmoconHost } {
+    if raw == "SYS_CHECK_HOTKEY" {
+        let bound = if check_gnome_hotkey_bound() { "1" } else { "0" }
+        EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATE"), std.bytes.of_str(bound))
+        return
+    }
+    if raw.starts_with("SYS_SET_HOTKEY\t") {
+        let parts = raw.split("\t")
+        let enable = (parts.len() >= 2 && parts[1] == "1")
+        let logo = if parts.len() >= 3 { unescape_tsv(parts[2]) } else { "assets/emocon.svg" }
+        let msg = install_launcher_and_shortcut(enable, logo)
+        let bound = if enable { check_gnome_hotkey_bound() } else { false }
+        let resp = if bound { "1\t" } else { "0\t" }
+        resp.push(msg)
+        EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATUS"), std.bytes.of_str(resp))
+        return
+    }
+    if raw == "SYS_INSTALL_BRIDGE" {
+        let msg = install_gnome_bridge()
+        EmoconHost.apply_response(handle, std.bytes.of_str("STATUS"), std.bytes.of_str(msg))
+        return
+    }
     if handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, config_path(), clip_cache_dir(), gif_vault_dir(), raw) is .Some(rep) {
         EmoconHost.apply_response(handle, std.bytes.of_str(rep.kind), rep.payload.view_of())
     }

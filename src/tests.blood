@@ -1797,6 +1797,255 @@ test "binary_catalog_cache_and_bitmask_search_parity" {
     }
 }
 
+fn pack_gif_hdr_words(b: [u8]) -> (u64, u64) {
+    let lo: u64 = 0
+    for i in 0..8 {
+        lo = lo | (b[i].to_u64() << (i * 8))
+    }
+    let hi = b[8].to_u64() | (b[9].to_u64() << 8)
+    (lo, hi)
+}
+
+test "blood_online_gif_cache_and_header_words" {
+    provide { std.sys.Host } {
+        // 1. Word-packed GIF header validator matches parse_gif_header (GIF89a, GIF87a, bad magic, 0 dims)
+        let g89: Vec<u8> = [71u8, 73u8, 70u8, 56u8, 57u8, 97u8, 64u8, 1u8, 240u8, 0u8]
+        let (lo89, hi89) = pack_gif_hdr_words(g89.view_of())
+        assert is_valid_gif_header_words(lo89, hi89)
+        let g87: Vec<u8> = [71u8, 73u8, 70u8, 56u8, 55u8, 97u8, 1u8, 0u8, 1u8, 0u8]
+        let (lo87, hi87) = pack_gif_hdr_words(g87.view_of())
+        assert is_valid_gif_header_words(lo87, hi87)
+        let png: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 1u8, 1u8]
+        let (lop, hip) = pack_gif_hdr_words(png.view_of())
+        assert !is_valid_gif_header_words(lop, hip)
+        let zero_w: Vec<u8> = [71u8, 73u8, 70u8, 56u8, 57u8, 97u8, 0u8, 0u8, 10u8, 0u8]
+        let (loz, hiz) = pack_gif_hdr_words(zero_w.view_of())
+        assert !is_valid_gif_header_words(loz, hiz)
+
+        // 2. Cache key normalization, TTL expiry, and 64-entry bounded FIFO eviction
+        assert make_online_gif_cache_key("", "", "  Cat Dance  ", " 20 ") == "klipy|medium|cat dance|20"
+        assert make_online_gif_cache_key("giphy", "high", "CAT DANCE", "") == "giphy|high|cat dance|"
+        let cache = GifOnlineCache {}
+        let k1 = make_online_gif_cache_key("klipy", "medium", "cat", "")
+        online_gif_cache_store(mut cache, k1, "next1", "R\tid1\tCat\tp\tg\t100\t100\t1000\tfun\n", 1000u64)
+        let hit1 = online_gif_cache_lookup(mut cache, k1, 1000u64 + ONLINE_GIF_CACHE_TTL_NS - 1u64)
+        assert hit1 is .Some(_)
+        let exp1 = online_gif_cache_lookup(mut cache, k1, 1000u64 + ONLINE_GIF_CACHE_TTL_NS)
+        assert exp1 is .None
+        assert cache.entries.is_empty()
+
+        for i in 0..70 {
+            let ki = "klipy|medium|q"
+            ki.push(std.json.encode(i))
+            ki.push("|")
+            online_gif_cache_store(mut cache, ki, "", "R\tid\tT\tp\tg\t10\t10\t10\t\n", 5000u64 + i)
+        }
+        assert cache.entries.len() == ONLINE_GIF_CACHE_MAX_ENTRIES
+        // Oldest entries (q0..q5) evicted; newest (q69) retained
+        assert online_gif_cache_lookup(mut cache, "klipy|medium|q0|", 6000u64) is .None
+        assert online_gif_cache_lookup(mut cache, "klipy|medium|q69|", 6000u64) is .Some(_)
+        online_gif_cache_clear(mut cache)
+        assert cache.entries.is_empty()
+
+        // 3. End-to-end handle_host_cmd online cache hit, pagination, stale provider guard & invalidation
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-gifcache-"
+        tmp.push(pid)
+        let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let cfg = sanitize_config(Config {})
+        cfg.gif_provider = "giphy"
+        cfg.gif_api_key = "test-demo-key"
+        let clip_idx = ClipIndex {}
+        let gif_idx = GifIndex {}
+        let undo_st = UndoState {}
+
+        // Cold cache probe misses; query returns GIF_HTTP_SEARCH with escaped query, cursor & cache generation
+        assert handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_CACHE_GET\tcat\t\t5\t0") is .None
+        let (hk, hp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t5\t0"))
+        assert hk == "GIF_HTTP_SEARCH"
+        assert hp.starts_with("giphy\t5\t0\thttps://api.giphy.com/")
+        assert hp.ends_with("\tcat\t\t1")
+
+        // Parse populates Blood's cache and returns GIF_ONLINE_RESULTS
+        let jpath = std.path.join(tmp, "page1.json")
+        let sample_json = "{\"data\":[{\"id\":\"g1\",\"title\":\"Happy Cat\",\"images\":{\"original\":{\"url\":\"https://media.giphy.com/g1.gif\",\"width\":\"320\",\"height\":\"240\",\"size\":\"12345\"},\"fixed_width_small\":{\"url\":\"https://media.giphy.com/g1s.gif\"}}}],\"pagination\":{\"offset\":0,\"count\":1,\"total_count\":40}}"
+        let _ = try { std.sys.write_text(jpath, sample_json)? } catch { std.sys.IoError { .. } => () }
+        let pcmd = "GIF_ONLINE_PARSE\tgiphy\t"
+        pcmd.push(jpath)
+        pcmd.push("\t5\t0\tcat\t\t1")
+        let (pk, pp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, pcmd))
+        assert pk == "GIF_ONLINE_RESULTS"
+        assert pp.starts_with("M\t5\t0\t1\nR\tg1\tHappy Cat\t")
+
+        // Subsequent cache probe & query hit directly with updated seq/append (zero HTTP!)
+        let (ck, cp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_CACHE_GET\tCAT\t\t9\t0"))
+        assert ck == "GIF_ONLINE_RESULTS"
+        assert cp.starts_with("M\t9\t0\t1\nR\tg1\tHappy Cat\t")
+        let (qk, qp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t10\t1"))
+        assert qk == "GIF_ONLINE_RESULTS"
+        assert qp.starts_with("M\t10\t1\t1\nR\tg1\tHappy Cat\t")
+
+        // Content filter change bumps gif_cache_gen & clears cache; in-flight parse with stale gen is rejected and never refills cache
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET\tgif_content_filter\thigh")
+        assert undo_st.gif_cache_gen == 2
+        assert handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_CACHE_GET\tcat\t\t11\t0") is .None
+        let jpath_stale_gen = std.path.join(tmp, "stale-gen.json")
+        let _ = try { std.sys.write_text(jpath_stale_gen, sample_json)? } catch { std.sys.IoError { .. } => () }
+        let sgcmd = "GIF_ONLINE_PARSE\tgiphy\t"
+        sgcmd.push(jpath_stale_gen)
+        sgcmd.push("\t11\t0\tcat\t\t1")
+        assert handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, sgcmd) is .None
+        assert undo_st.gif_online_cache.entries.is_empty()
+
+        // Provider change bumps gen & clears cache; stale parse from old provider does not repopulate
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET\tgif_provider\tklipy")
+        assert undo_st.gif_cache_gen == 3
+        let jpath2 = std.path.join(tmp, "stale.json")
+        let _ = try { std.sys.write_text(jpath2, sample_json)? } catch { std.sys.IoError { .. } => () }
+        let scmd = "GIF_ONLINE_PARSE\tgiphy\t"
+        scmd.push(jpath2)
+        scmd.push("\t12\t0\tcat\t\t3")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, scmd)
+        assert undo_st.gif_online_cache.entries.is_empty()
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "blood_placement_formatting_system_and_repo_checks" {
+    provide { std.sys.Host } {
+        // 1. Window placement policy across cursor (below + bottom flip), remember (incl. negative multi-monitor), and center
+        let p_cur = compute_window_pos(0, 0, 0, 500, 300, 0, 0, 1920, 1080, 360, 400, 12)
+        assert p_cur.x == 320 && p_cur.y == 318
+        let p_flip = compute_window_pos(0, 0, 0, 500, 900, 0, 0, 1920, 1080, 360, 400, 12)
+        assert p_flip.x == 320 && p_flip.y == 482
+        let p_rem_neg = compute_window_pos(1, -1800, 200, 0, 0, -1920, 0, 1920, 1080, 360, 400, 12)
+        assert p_rem_neg.x == -1800 && p_rem_neg.y == 200
+        let p_rem_clamp = compute_window_pos(1, -2500, 900, 0, 0, -1920, 0, 1920, 1080, 360, 400, 12)
+        assert p_rem_clamp.x == -1908 && p_rem_clamp.y == 668
+        let p_rem_nomon = compute_window_pos(1, -400, 123, 0, 0, 0, 0, 0, 0, 360, 400, 12)
+        assert p_rem_nomon.x == -400 && p_rem_nomon.y == 123
+        let p_ctr = compute_window_pos(2, 0, 0, 0, 0, 1920, 0, 1920, 1080, 360, 400, 12)
+        assert p_ctr.x == 1920 + 780 && p_ctr.y == 258
+
+        // 2. Placement descriptions, CONFIG kv & SET placement_mode -> PLACE_DESC
+        assert placement_description("cursor").contains("pointer")
+        assert placement_description("remember").contains("dragged")
+        assert placement_description("center").contains("centered")
+        assert placement_description("unknown") == placement_description("cursor")
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-sys-"
+        tmp.push(pid)
+        let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let cfg = sanitize_config(Config {})
+        let kv_str = try { std.text.from_utf8_slice(encode_config_kv(cfg).view_of())? } catch { std.Malformed { .. } => "" }
+        assert kv_str.contains("placement_desc=Open below pointer on active monitor\n")
+        let clip_idx = ClipIndex {}
+        let gif_idx = GifIndex {}
+        let undo_st = UndoState {}
+        let (pdk, pdp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET\tplacement_mode\tcenter"))
+        assert pdk == "PLACE_DESC" && pdp == "Open centered on active monitor"
+
+        // 3. next_pos.json writing (incl. negative coords) and display formatters
+        let np_path = std.path.join(tmp, "next_pos.json")
+        write_next_pos_hint_to(np_path, -640, 240)
+        let np_raw = try { std.sys.Fs.read_text(np_path)? } catch {
+            std.sys.IoError { .. } => "",
+            std.Malformed { .. } => "",
+        }
+        let np_dec = try { std.json.decode<NextPosHint>(np_raw)? } catch {
+            std.json.Bad { .. } => NextPosHint { x: 0, y: 0 },
+        }
+        assert np_dec.x == -640 && np_dec.y == 240
+        assert format_gif_footer_text("Wave", 320, 240, "120 KB", false) == "Wave  (320×240 · 120 KB) · Click or Drag"
+        assert format_gif_footer_text("Wave", 320, 240, "120 KB", true) == "In Trash (Wave · 120 KB) · Restore or Delete forever"
+        assert format_gif_footer_text("", 160, 100, "", false) == "GIF · Click to place · Drag to drop"
+        let (svk, svp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "VIEW\tsnippets\tAll\t\t0"))
+        assert format_byte_size(cfg.text_snippets[0].text.len()) == "83 B"
+        let exp_meta_b = std.bytes.Bytes.with_capacity(24)
+        exp_meta_b.push_str("Prompts")
+        exp_meta_b.push_byte(31u8)
+        exp_meta_b.push_str("83 B")
+        let exp_meta = try { exp_meta_b.to_str()? } catch { std.Malformed { .. } => "" }
+        assert svk == "VIEW" && svp.contains(exp_meta)
+
+        // 4. Desktop launcher, icon, .desktop & GNOME bridge installer (isolated temp home, safe quoting)
+        assert shell_single_quote("/dir with space/a'b") == "'/dir with space/a'\\''b'"
+        assert format_desktop_exec("/home/u/.local/bin/emocon-toggle") == "/home/u/.local/bin/emocon-toggle"
+        assert format_desktop_exec("/home/u/my bin/emocon-toggle") == "\"/home/u/my bin/emocon-toggle\""
+        let fake_home = std.path.join(tmp, "home")
+        let msg_on = install_launcher_and_shortcut_in(fake_home, "/path with spaces/Emocon", "assets/emocon.svg", true, false)
+        assert msg_on.contains("enabled")
+        let tog_p = std.path.join(std.path.join(std.path.join(fake_home, ".local"), "bin"), "emocon-toggle")
+        let tog_txt = try { std.sys.Fs.read_text(tog_p)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        assert tog_txt.contains("cd '/path with spaces/Emocon'")
+        assert tog_txt.contains("exec ./emocon-blood")
+        let desk_p = std.path.join(std.path.join(std.path.join(std.path.join(fake_home, ".local"), "share"), "applications"), "emocon.desktop")
+        let desk_txt = try { std.sys.Fs.read_text(desk_p)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        assert desk_txt.contains("StartupWMClass=Emocon")
+        let msg_off = install_launcher_and_shortcut_in(fake_home, "/tmp", "", false, false)
+        assert msg_off.contains("disabled")
+        let bmsg = install_gnome_bridge_in(fake_home, "gnome-extension/emocon-bridge@emocon", false)
+        assert bmsg.contains("installed")
+        let ext_js = std.path.join(std.path.join(std.path.join(std.path.join(fake_home, ".local"), "share"), "gnome-shell"), std.path.join(std.path.join("extensions", "emocon-bridge@emocon"), "extension.js"))
+        assert (try { std.sys.Fs.exists(ext_js)? } catch { std.sys.IoError { .. } => false })
+
+        // 5. Blood repo_check static governance & cross-OS parity rules (construct negative fixtures dynamically)
+        assert check_c_source_rules("c/emocon_host.c", "FILE *f = g_fopen(p, \"rb\");\n").is_empty()
+        assert check_c_source_rules("c/emocon_ibus.c", "FILE *f = fopen(p, \"rb\");\n").is_empty()
+        assert !check_c_source_rules("c/emocon_host.c", "FILE *f = fopen(p, \"rb\");\n").is_empty()
+        let bad_tool = "system(\"xdo"
+        bad_tool.push("tool key a\");\n")
+        assert !check_c_source_rules("c/emocon_host.c", bad_tool).is_empty()
+        let bad_app = "spawn(\"ge"
+        bad_app.push("dit\");\n")
+        assert !check_c_source_rules("c/emocon_host.c", bad_app).is_empty()
+        assert !check_c_source_rules("c/emocon_host.c", "gdk_clipboard_set_text(cb, \"hi\");\n").is_empty()
+        assert check_c_source_rules("c/emocon_host.c", "emocon_gif_discard_pending_restore(ctx);\ngdk_clipboard_set_text(cb, \"hi\");\n").is_empty()
+        assert !check_c_source_rules("c/emocon_settings.c", "gtk_editable_set_text(e, ctx->gif_api_key);\n").is_empty()
+        let bad_css = ".x { color: #0078"
+        bad_css.push("d4; }\n")
+        assert !check_css_rules(bad_css).is_empty()
+        assert check_css_rules(".x { color: #C81E32; }\n").is_empty()
+        assert !line_has_non_canonical_namespace("io.github.reneromero08.Emocon")
+        assert !line_has_non_canonical_namespace("emocon-bridge@emocon")
+        let bad_ns = "io.github."
+        bad_ns.push("someoneelse.Emocon")
+        assert line_has_non_canonical_namespace(bad_ns)
+        let bad_ext = "emocon-bridge@"
+        bad_ext.push("other")
+        assert line_has_non_canonical_namespace(bad_ext)
+        let fake_hdr = "void emocon_x11_foo(void);\nvoid emocon_ibus_bar(void);\n"
+        assert check_symbol_parity_sources(fake_hdr, "void emocon_x11_foo(void){} void emocon_ibus_bar(void){}", "void emocon_x11_foo(void){} void emocon_ibus_bar(void){}", "void emocon_x11_foo(void){} void emocon_ibus_bar(void){}").is_empty()
+        assert !check_symbol_parity_sources(fake_hdr, "void emocon_x11_foo(void){} void emocon_ibus_bar(void){}", "void emocon_x11_foo(void){}", "void emocon_x11_foo(void){} void emocon_ibus_bar(void){}").is_empty()
+
+        // Running repo_check outside a repo (missing required dirs/files & failed git ls-files) MUST fail loudly
+        let empty_non_repo = std.path.join(tmp, "not-a-repo")
+        let _ = try { std.sys.Fs.make_dir_all(empty_non_repo)? } catch { std.sys.IoError { .. } => () }
+        let bad_repo_errs = run_repo_check_in(empty_non_repo)
+        assert bad_repo_errs.len() >= 4
+        assert run_repo_check_in(".").is_empty()
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

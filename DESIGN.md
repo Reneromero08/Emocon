@@ -22,7 +22,7 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 ┌────────────────────────────────────────┐
 │ [logo] Emocon                    ⚙  ×  │  Draggable GtkWindowHandle + 16×16 Cairo icons
 ├────────────────────────────────────────┤
-│  Emoji   Kaomoji   Symbols   Snippets  │  4 persistent top tabs (bold accent active, no bar)
+│  Emoji  Kaomoji  Symbols  GIFs  Snips  │  5 persistent top tabs (bold accent active, no bar)
 ├────────────────────────────────────────┤
 │   ☺    👤    ★    ☕    🌐    ♡        │  6 uniform 16×16 Cairo icons (or scrollable chip bar)
 ├────────────────────────────────────────┤
@@ -39,19 +39,21 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 └────────────────────────────────────────┘
 ```
 
-### 100% Blood + Modular C11 Architecture
+### Majority-Blood Core + Thin C11 GTK4/OS Host
 
 - **In-memory Blood core (`src/`):**
-  - `main.blood`, `bridge.blood`: Loads `data/emoji.json` (3,943 rendered emojis + 5,594 CLDR annotations), `data/windows_panels.json` (470 kaomojis + 1,273 symbols), `~/.config/emocon/config.json`, and `~/.cache/emocon/clip/index.json` **once** at startup; pumps GTK via `emocon_host_pump()` (0% idle CPU) and dispatches queued TSV commands directly against RAM state in < 0.2ms.
-  - `clipboard.blood`: Content-addressed (FNV-1a 64-bit) disk-backed clipboard history for untruncated text & PNG images with bounded <= 122-byte RAM previews, 50 MB unpinned cache budget, pinning, 25-item Trash, orphan crash-recovery pruning, and live editor re-ID + working-copy cleanup.
-  - `config.blood`, `catalog.blood`, `search.blood`, `layout.blood`: Config sanitization & atomic saves, FE0F-aware skin-tone resolution, case-insensitive / multi-word / fuzzy / frecency ranked search, density-aware column layout, and multi-monitor axis clamping.
-  - `build_data.blood`, `verify_ui.blood`, `tests.blood`: Pure Blood catalog generator (`--build-data`), 22-check Xvfb UI/geometry verifier (`--verify-ui`), and 9 unit/protocol/0-tofu font test suites.
+  - `main.blood`, `bridge.blood`: Loads catalog via checksummed binary cache (`~/.cache/emocon/catalog-v2.bin`, auto-invalidated against `data/emoji.json` & `data/windows_panels.json`), `~/.config/emocon/config.json`, `~/.cache/emocon/clip/index.json`, and `~/.local/share/emocon/gifs/index.json` **once** at startup; pumps GTK via `emocon_host_pump()` (`0.00 wakeups/sec` when hidden) and dispatches queued TSV commands directly against RAM state in < 0.2ms.
+  - `catalog.blood`, `search.blood`: FE0F-aware skin-tone maps, pure-Blood binary catalog cache (`catalog-v2.bin`, 8-byte word FNV-1a checksum), 32-bit ASCII bitmask Bloom filter + zero-allocation fuzzy / multi-word / frecency ranked search.
+  - `gif.blood`, `clipboard.blood`: Local-first animated GIF Vault (`GIF87a`/`89a` header validation, categories, tags, 25-item Trash, 15-min bounded FIFO online search cache with generation guards, KLIPY/GIPHY parsers) and disk-backed text/image clipboard history (50 MB unpinned budget, <= 122-byte RAM previews, 25-item Trash, orphan recovery, live editor re-ID).
+  - `config.blood`, `layout.blood`, `system.blood`: Config sanitization & backup export/import, `next_pos.json` handoff, density-aware column & masonry math, multi-monitor window placement policy (`cursor`/`remember`/`center`), and direct-argv Linux launcher / GNOME shortcut / Shell bridge installation.
+  - `build_data.blood`, `repo_check.blood`, `verify_ui.blood`, `tests.blood`: Pure Blood catalog generator (`--build-data`), static C safety / hygiene / cross-OS symbol parity checker (`--check-repo`), 33-check Xvfb UI/geometry/animation verifier (`--verify-ui`), and 19 unit/protocol/0-tofu font test suites.
 - **Modular C11 GTK4 host & platform backends (`c/`):**
-  - `emocon_host.c`: Main grid, snippet/clipboard/image/trash cards, clipboard monitor (skipping password-manager concealed MIME types), debounced + mtime-checked editor file monitor, 3-step `Esc`, keyboard navigation, and Blood FFI loop.
-  - `emocon_placement.c`: Multi-monitor GDK/X11/Mutter placement, `next_pos.json` handoff, and geometry persistence.
-  - `emocon_draw.c`: All Cairo vector icons (gear, close, back arrow, chevrons, 6 emoji categories, pin/edit/view/save/trash/undo/redo, tone swatches, resize grip), hover-expanding overlay scrollbar, and Pango no-fallback unknown-glyph probe.
-  - `emocon_sheet.c`: Docked slide-up right-click Action Sheet (Pin/Unpin, 6 one-off skin tones, custom search tags, snippet creator, metadata editor, save clipboard item as named snippet).
-  - `emocon_settings.c`: Settings and integrated Shortcuts views (Appearance, Density, Accent, Placement, Behavior, Clipboard toggles, Default skin tone, `Super+.` / `Super+;` toggle + background mode, Export/Import backup, Clear recents/clipboard, Reset window).
+  - `emocon_host.c`: Progressive chunked grid, GIF masonry, snippet/clipboard/image/trash cards, scaled & cached PNG thumbnails, clipboard monitor (skipping password-manager concealed MIME types), debounced editor monitor, 2s deferred background idle trim (`malloc_trim`), 3-step `Esc`, keyboard navigation, and Blood FFI loop.
+  - `emocon_gif.c`: `EmoconGifPaintable` (0% idle CPU, early-wakeup timer slack), clipboard-preserving animated GIF paste, drag-out / drop-in, and bounded streaming `libsoup-3.0` fetches.
+  - `emocon_placement.c`: GDK/X11 monitor/pointer queries, window positioning, and geometry persistence (delegating placement policy & `next_pos.json` to Blood).
+  - `emocon_draw.c`: All Cairo vector icons, hover-expanding overlay scrollbar, and Pango no-fallback unknown-glyph probe.
+  - `emocon_sheet.c`: Docked slide-up right-click Action Sheet (Pin/Unpin, 6 one-off skin tones, custom search tags, snippet/GIF creators, metadata editors, online GIF actions).
+  - `emocon_settings.c`: Lazy-built 4-tab Settings view (**General · GIFs & Clips · System · Shortcuts** with all 11 shortcuts above the fold and 0 `gsettings` forks on normal interactions).
   - `emocon_ibus.c` & `emocon_x11.c` (Linux), `emocon_platform_win32.c` (Windows), `emocon_platform_macos.c` (macOS): Cross-OS insertion, paste, focus handoff, and window hint backends.
 
 ## Focus, Positioning & Delivery Pipeline
@@ -67,8 +69,7 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 
 ## Planned for a Future Release
 
-- **Rune GPU host (`rune` branch):** Bring the experimental Blood + Rune GPU frontend to full feature and `--verify-ui` parity with `main`.
-- **GIF tab:** Optional live GIF search (Tenor/Klipy) with direct paste.
+- **Native Blood GPU host (`pkg/ui`):** Replace the C11 GTK4/Cairo host with Blood's built-in `pkg/ui` (`WindowKind.FloatingPanel`, `pkg/image`, `pkg/http`/`pkg/tls`) once Blood adds Linux color emoji rendering (`FT_LOAD_COLOR` / BGRA) and Linux `ui.desktop` portal/MIME clipboard support.
 
 ## Identity & Clean-Room Rules
 

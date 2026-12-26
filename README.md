@@ -30,21 +30,22 @@ A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker
 
 ## Benchmarks
 
-Measured locally on Linux (Xvfb `1920×2160` + `/proc/<pid>/smaps_rollup`):
+Measured locally on Linux (Xvfb `1920×2160`, `/proc/<pid>/smaps_rollup`, `/proc/<pid>/status`):
 
-| Metric | Smile *(Python + GTK4 Flatpak, ref)* | Emocon **Blood + GTK4** (`main`) | Emocon **Blood + Rune** (`rune` branch, WIP) |
-|---|---:|---:|---:|
-| **Cold start** *(to visible window)* | ~700–1,200 ms | **363.8 ms** | **140.4 ms** *(2.6× faster)* |
-| **Warm `SIGUSR1` wake** *(5-run avg)* | N/A | **6.2 ms** *(min 3.6 ms)* | *(WIP)* |
-| **Visible RAM** *(Private Dirty / PSS / RSS)* | ~60–90 MB / — / ~120–160 MB | **47.5 MB** / **75.2 MB** / 183.3 MB | **30.2 MB** / **67.5 MB** / 155.9 MB *(default)* |
-| **Background / hidden RAM & idle CPU** | N/A *(exits on close)* | **47.5 MB** / **75.3 MB** / 183.3 MB · **0.0% CPU** | *(WIP)* |
-| **Linux binary size** | Flatpak runtime (~200+ MB) | **1.1 MB** *(0.52 MB gz)* | **37 MB** *(17.6 MB gz)* |
+| Metric | Smile *(Python + GTK4 Flatpak, ref)* | Emocon **Blood + GTK4** (`main`) |
+|---|---:|---:|
+| **Cold start** *(to visible window, 7-run median)* | ~700–1,200 ms | **279–301 ms** |
+| **Warm `SIGUSR1` wake** *(5-run avg / min)* | N/A | **7.3 ms** *(min **5.6 ms**)* |
+| **Init RAM** *(Private Dirty)* | ~60–90 MB | **40.1 MB** |
+| **After-tabs RAM** *(Private Dirty)* | ~60–90 MB | **56.3 MB** |
+| **Background / hidden RAM & idle wakeups** *(after 2s trim)* | N/A *(exits on close)* | **50.6 MB** *(75.2 MB PSS)* · **0.00 wakeups/sec · 0.0% CPU** |
+| **Linux binary size** | Flatpak runtime (~200+ MB) | **1.5 MB** *(single binary incl. catalog builder, repo checker & UI verifier)* |
 
-> **Platform & Branch Notes:**
+> **Platform & Future UI Notes:**
 > - **Linux (GNOME Wayland / X11):** Primary, daily-driven target (`main`).
 > - **Windows (`x86_64`):** Compiled automatically in CI (`msys2` UCRT64 GTK4 + native Win32 `SendInput` backend); packaged as a pruned self-contained `.zip` on tagged releases.
 > - **macOS (`arm64`):** **Experimental / untested on real Apple hardware** — compiled automatically in CI (Homebrew GTK4 + CoreGraphics `CGEvent` backend) without interactive hardware verification.
-> - **`rune` branch (WIP):** An experimental GPU-rendered **Blood + [Rune](https://github.com/anomalyco/rune)** UI host lives on the [`rune`](https://github.com/Reneromero08/Emocon/tree/rune) branch. It is still a work in progress and does not yet have full feature parity with `main`.
+> - **Future native Blood GPU UI (`pkg/ui`):** Once Blood's built-in [`pkg/ui`](https://github.com/anomalyco/blood/tree/main/pkg/ui) adds Linux color emoji (`FT_LOAD_COLOR` / BGRA) and Linux `ui.desktop` portal/MIME clipboard support, Emocon plans to replace the C11 GTK4 host with a 100% Blood GPU frontend.
 
 ## Quick Start
 
@@ -106,13 +107,15 @@ src/                           100% Blood core, catalog builder, tests, and UI v
   bridge.blood                 Command dispatcher, undo/redo + session edit tracking, payload builders
   catalog.blood                Emoji 17.0 + Kaomoji + Symbols loader, FE0F-aware skin-tone maps, precomputed bitmask indices & binary cache (`catalog-v2.bin`)
   clipboard.blood              Disk-backed text/image clipboard store, 50 MB budget, Trash, orphan pruning
-  gif.blood                    Local GIF Vault store, GIF87a/89a header parser, search, optional KLIPY/GIPHY parsers
+  gif.blood                    Local GIF Vault store, GIF87a/89a header parser, search, online TTL cache & KLIPY/GIPHY parsers
   search.blood                 32-bit ASCII bitmask Bloom-filtered ranked search (custom tags -> exact name -> CLDR tags -> multi-word -> fuzzy)
-  layout.blood                 Density-aware column math, GIF masonry heights, mixed recents spans, multi-monitor clamping
-  config.blood                 JSON config, recents, pins, text/image snippets, GIF prefs, Trash, backup export/import
+  layout.blood                 Density-aware column math, GIF masonry heights, mixed recents spans, multi-monitor placement policy
+  config.blood                 JSON config, recents, pins, text/image snippets, GIF prefs, Trash, next_pos.json handoff, backup export/import
+  system.blood                 Linux launcher (`emocon-toggle`), `.desktop`, GNOME `Super+.` keybindings & Shell bridge installer
+  repo_check.blood             Pure-Blood static C safety, namespace/CSS hygiene, and Linux/Win32/macOS symbol parity checker (`--check-repo`)
   build_data.blood             Pure Blood catalog builder (`./emocon-blood --build-data`)
   verify_ui.blood              Pure Blood 33-check Xvfb geometry, live animated GIF, 4-tab Settings, centering, Esc & SIGUSR1 verifier (`--verify-ui`)
-  tests.blood                  17 Blood unit, protocol, binary-cache, bitmask-search, clipboard, GIF vault, and 3,943-emoji 0-tofu font test suites
+  tests.blood                  19 Blood unit, protocol, binary-cache, bitmask-search, clipboard, GIF vault/cache, placement, system, repo-check & 3,943-emoji 0-tofu test suites
 c/                             Modular C11 GTK4 / libadwaita host & cross-OS backends
   emocon_internal.h            Shared AppCtx & module prototypes
   emocon_host.c                Grid, GIF masonry, snippet/clip cards, clipboard capture, editor watcher, shortcuts, Blood loop
@@ -140,7 +143,8 @@ data/
 ## Development & Verification
 
 ```bash
-make test            # Run `blood check` and all 17 `blood test` suites (incl. binary cache, bitmask search, GIF vault & 3,943-emoji 0-tofu check)
+make test            # Run `blood check` and all 19 `blood test` suites (incl. binary cache, bitmask search, GIF vault/cache, placement, repo-check & 3,943-emoji 0-tofu check)
+make check-repo      # Build and run pure-Blood static C safety, hygiene & Linux/Win32/macOS C parity checks
 make test-ui         # Build and run the 33-check Xvfb UI & geometry governance suite
 make build           # Compile native ./emocon-blood (-O2)
 make build-data      # Rebuild data/emoji.json from emoji-test.txt + system CLDR emoji-en.dict

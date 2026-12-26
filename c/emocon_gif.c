@@ -1023,11 +1023,10 @@ static bool file_has_valid_gif_header(const char *path) {
     size_t n = fread(hdr, 1, sizeof(hdr), fp);
     fclose(fp);
     if (n < 10) return false;
-    bool sig = (memcmp(hdr, "GIF87a", 6) == 0) || (memcmp(hdr, "GIF89a", 6) == 0);
-    if (!sig) return false;
-    uint16_t w = (uint16_t)(hdr[6] | ((uint16_t)hdr[7] << 8));
-    uint16_t h = (uint16_t)(hdr[8] | ((uint16_t)hdr[9] << 8));
-    return (w > 0 && h > 0);
+    uint64_t lo = 0;
+    for (int i = 0; i < 8; i++) lo |= ((uint64_t)hdr[i]) << (i * 8);
+    uint64_t hi = (uint64_t)hdr[8] | ((uint64_t)hdr[9] << 8);
+    return emocon_blood_valid_gif_header(lo, hi) != 0;
 }
 
 static void gif_download_handle_failure(GifDownloadJob *job, const char *err_msg) {
@@ -1211,69 +1210,9 @@ void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, co
     gif_download_start(ctx, url, title, cat, tags, NULL, false, false, false);
 }
 
-/* ---- Optional Online Provider Search (KLIPY v2 / GIPHY v1, Debounced + Cached + Paginated) ---- */
+/* ---- Optional Online Provider Search (KLIPY v2 / GIPHY v1; Blood owns cache & JSON parsing) ---- */
 
 #define EMOCON_ONLINE_DEBOUNCE_MS 350U
-#define EMOCON_ONLINE_CACHE_TTL_US (15LL * 60LL * G_USEC_PER_SEC)
-#define EMOCON_ONLINE_CACHE_MAX_ENTRIES 64U
-
-typedef struct {
-    char *payload;
-    gint64 stored_us;
-} OnlineCacheEntry;
-
-static void online_cache_entry_free(gpointer p) {
-    OnlineCacheEntry *e = (OnlineCacheEntry *)p;
-    if (e) {
-        g_free(e->payload);
-        g_free(e);
-    }
-}
-
-static char *make_online_cache_key(AppCtx *ctx, const char *query, const char *cursor) {
-    char *q = g_strstrip(g_strdup(query ? query : ""));
-    for (char *p = q; *p; p++) {
-        if (*p >= 'A' && *p <= 'Z') *p = (char)(*p + 32);
-    }
-    char *c = g_strstrip(g_strdup(cursor ? cursor : ""));
-    char *key = g_strdup_printf("%s|%s|%s|%s",
-        ctx && ctx->gif_provider[0] ? ctx->gif_provider : "klipy",
-        ctx && ctx->gif_content_filter[0] ? ctx->gif_content_filter : "medium",
-        q, c);
-    g_free(q);
-    g_free(c);
-    return key;
-}
-
-static const char *online_cache_lookup(AppCtx *ctx, const char *key) {
-    if (!ctx || !ctx->gif_online_cache || !key || !*key) return NULL;
-    OnlineCacheEntry *e = (OnlineCacheEntry *)g_hash_table_lookup(ctx->gif_online_cache, key);
-    if (!e || !e->payload) return NULL;
-    if ((g_get_monotonic_time() - e->stored_us) >= EMOCON_ONLINE_CACHE_TTL_US) {
-        g_hash_table_remove(ctx->gif_online_cache, key);
-        return NULL;
-    }
-    return e->payload;
-}
-
-static void online_cache_store(AppCtx *ctx, const char *key, const char *payload) {
-    if (!ctx || !key || !*key || !payload || !*payload) return;
-    if (!ctx->gif_online_cache) {
-        ctx->gif_online_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, online_cache_entry_free);
-    }
-    if (g_hash_table_size(ctx->gif_online_cache) >= EMOCON_ONLINE_CACHE_MAX_ENTRIES) {
-        g_hash_table_remove_all(ctx->gif_online_cache);
-    }
-    OnlineCacheEntry *e = g_new0(OnlineCacheEntry, 1);
-    e->payload = g_strdup(payload);
-    e->stored_us = g_get_monotonic_time();
-    g_hash_table_replace(ctx->gif_online_cache, g_strdup(key), e);
-}
-
-void emocon_gif_clear_online_cache(AppCtx *ctx) {
-    if (!ctx) return;
-    if (ctx->gif_online_cache) g_hash_table_remove_all(ctx->gif_online_cache);
-}
 
 void emocon_gif_reset_online_view(AppCtx *ctx) {
     if (!ctx) return;
@@ -1297,7 +1236,6 @@ void emocon_gif_reset_online_view(AppCtx *ctx) {
     ctx->gif_online_loading_more = false;
     ctx->gif_online_search_deferred = false;
     g_clear_pointer(&ctx->gif_online_next_cursor, g_free);
-    g_clear_pointer(&ctx->gif_pending_cache_key, g_free);
     if (ctx->gif_online_seen_ids) g_hash_table_remove_all(ctx->gif_online_seen_ids);
 }
 
@@ -1307,7 +1245,10 @@ typedef struct {
     GCancellable *cancel;
     char *provider;
     char *json_path;
+    char *query;
+    char *cursor;
     uint64_t search_seq;
+    uint64_t cache_gen;
     bool append;
 } GifSearchJob;
 
@@ -1317,6 +1258,8 @@ static void gif_search_job_free(GifSearchJob *j) {
     if (j->cancel) g_object_unref(j->cancel);
     g_free(j->provider);
     g_free(j->json_path);
+    g_free(j->query);
+    g_free(j->cursor);
     g_free(j);
 }
 
@@ -1340,7 +1283,6 @@ static void set_online_box_message(AppCtx *ctx, const char *msg) {
 
 static void handle_online_search_error(AppCtx *ctx, bool append, const char *msg) {
     if (!ctx || !ctx->running) return;
-    g_clear_pointer(&ctx->gif_pending_cache_key, g_free);
     if (append) {
         ctx->gif_online_loading_more = false;
         if (ctx->gif_load_more_btn && GTK_IS_BUTTON(ctx->gif_load_more_btn)) {
@@ -1365,8 +1307,12 @@ static void on_gif_search_copied(bool ok, bool oversize, gsize written, gpointer
         && job->ctx && job->ctx->running
         && job->search_seq == job->ctx->gif_search_seq;
     if (alive && ok && written > 0) {
-        emocon_queue_cmdf(job->ctx, "GIF_ONLINE_PARSE\t%s\t%s\t%lu\t%d",
-            job->provider, job->json_path, (unsigned long)job->search_seq, job->append ? 1 : 0);
+        char *eq = emocon_escape_tsv(job->query ? job->query : "");
+        char *ec = emocon_escape_tsv(job->cursor ? job->cursor : "");
+        emocon_queue_cmdf(job->ctx, "GIF_ONLINE_PARSE\t%s\t%s\t%lu\t%d\t%s\t%s\t%lu",
+            job->provider, job->json_path, (unsigned long)job->search_seq, job->append ? 1 : 0, eq, ec, (unsigned long)job->cache_gen);
+        g_free(eq);
+        g_free(ec);
     } else {
         if (job->json_path) g_unlink(job->json_path);
         if (alive) {
@@ -1415,7 +1361,10 @@ static void on_gif_search_sent(GObject *src, GAsyncResult *res, gpointer data) {
     g_object_unref(is);
 }
 
-void emocon_gif_http_search(AppCtx *ctx, const char *provider, uint64_t seq, bool append, const char *url) {
+void emocon_gif_http_search(
+    AppCtx *ctx, const char *provider, uint64_t seq, bool append,
+    const char *url, const char *query, const char *cursor, uint64_t cache_gen)
+{
     if (!ctx || !url || !*url || !ctx->gif_online_box) return;
     if (seq != 0 && seq != ctx->gif_search_seq) return;
     if (ctx->gif_search_cancellable) {
@@ -1434,12 +1383,15 @@ void emocon_gif_http_search(AppCtx *ctx, const char *provider, uint64_t seq, boo
     job->msg = msg;
     job->cancel = g_object_ref(ctx->gif_search_cancellable);
     job->provider = g_strdup(provider ? provider : "klipy");
+    job->query = g_strdup(query ? query : "");
+    job->cursor = g_strdup(cursor ? cursor : "");
     job->search_seq = (seq != 0) ? seq : ctx->gif_search_seq;
+    job->cache_gen = cache_gen;
     job->append = append;
     soup_session_send_async(sess, msg, G_PRIORITY_DEFAULT, job->cancel, on_gif_search_sent, job);
 }
 
-static void render_online_results(AppCtx *ctx, char *buf, bool append, bool from_cache);
+static void render_online_results(AppCtx *ctx, char *buf);
 
 static gboolean gif_online_debounce_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
@@ -1476,25 +1428,14 @@ void emocon_gif_schedule_online_query(AppCtx *ctx, const char *query) {
     g_free(ctx->gif_online_query);
     ctx->gif_online_query = g_strstrip(g_strdup(query ? query : ""));
 
-    char *key = make_online_cache_key(ctx, ctx->gif_online_query, "");
-    const char *cached = online_cache_lookup(ctx, key);
-    if (cached) {
-        g_free(key);
-        g_clear_pointer(&ctx->gif_pending_cache_key, g_free);
-        char *dup = g_strdup(cached);
-        render_online_results(ctx, dup, false, true);
-        g_free(dup);
-        return;
-    }
-
-    g_free(ctx->gif_pending_cache_key);
-    ctx->gif_pending_cache_key = key;
-
     if (!ctx->gif_online_query[0]) {
-        /* Initial Trending/Featured load (user is not actively typing): fire immediately */
+        /* Initial Trending/Featured load: Blood checks cache first, else fires HTTP search */
         emocon_queue_cmdf(ctx, "GIF_ONLINE_QUERY\t\t\t%lu\t0", (unsigned long)ctx->gif_search_seq);
     } else {
-        /* Wait 350ms after typing stops before spending an online API call (local Vault stays 20ms!) */
+        /* Probe Blood's cache immediately (0ms); only spend an API call if debounce completes */
+        char *eq = emocon_escape_tsv(ctx->gif_online_query);
+        emocon_queue_cmdf(ctx, "GIF_ONLINE_CACHE_GET\t%s\t\t%lu\t0", eq, (unsigned long)ctx->gif_search_seq);
+        g_free(eq);
         ctx->gif_online_debounce_id = g_timeout_add(EMOCON_ONLINE_DEBOUNCE_MS, gif_online_debounce_cb, ctx);
     }
 }
@@ -1509,19 +1450,6 @@ static void on_gif_load_more_clicked(GtkButton *btn, gpointer data) {
     ctx->gif_search_seq++;
 
     const char *q = ctx->gif_online_query ? ctx->gif_online_query : "";
-    char *key = make_online_cache_key(ctx, q, ctx->gif_online_next_cursor);
-    const char *cached = online_cache_lookup(ctx, key);
-    if (cached) {
-        g_free(key);
-        g_clear_pointer(&ctx->gif_pending_cache_key, g_free);
-        char *dup = g_strdup(cached);
-        render_online_results(ctx, dup, true, true);
-        g_free(dup);
-        return;
-    }
-
-    g_free(ctx->gif_pending_cache_key);
-    ctx->gif_pending_cache_key = key;
     char *eq = emocon_escape_tsv(q);
     char *ec = emocon_escape_tsv(ctx->gif_online_next_cursor);
     emocon_queue_cmdf(ctx, "GIF_ONLINE_QUERY\t%s\t%s\t%lu\t1", eq, ec, (unsigned long)ctx->gif_search_seq);
@@ -1637,10 +1565,10 @@ static void on_thumb_sent(GObject *src, GAsyncResult *res, gpointer data) {
     g_object_unref(is);
 }
 
-static void render_online_results(AppCtx *ctx, char *buf, bool append_override, bool from_cache) {
+static void render_online_results(AppCtx *ctx, char *buf) {
     if (!ctx || !ctx->gif_online_box || !buf) return;
 
-    bool append = append_override;
+    bool append = false;
     uint64_t resp_seq = 0;
     char *next_cursor = NULL;
     char *body = buf;
@@ -1659,26 +1587,21 @@ static void render_online_results(AppCtx *ctx, char *buf, bool append_override, 
             else mp = NULL;
         }
         if (mi >= 1 && mf[0]) resp_seq = (uint64_t)strtoull(mf[0], NULL, 10);
-        if (!from_cache && mi >= 2 && mf[1]) append = (mf[1][0] == '1');
+        if (mi >= 2 && mf[1]) append = (mf[1][0] == '1');
         if (mi >= 3 && mf[2] && mf[2][0]) next_cursor = emocon_unescape_tsv(mf[2]);
         g_free(hdr);
 
-        if (!from_cache && resp_seq != 0 && resp_seq != ctx->gif_search_seq) {
+        if (resp_seq != 0 && resp_seq != ctx->gif_search_seq) {
             g_free(next_cursor);
             return;
         }
     }
 
-    /* Cache non-empty responses before strtok_r mutates body in place */
-    if (!from_cache && ctx->gif_pending_cache_key && ctx->gif_pending_cache_key[0]
-        && (strncmp(body, "R\t", 2) == 0 || strstr(body, "\nR\t") != NULL)) {
-        char *enc_next = emocon_escape_tsv(next_cursor ? next_cursor : "");
-        char *cached_blob = g_strdup_printf("M\t0\t0\t%s\n%s", enc_next, body);
-        online_cache_store(ctx, ctx->gif_pending_cache_key, cached_blob);
-        g_free(cached_blob);
-        g_free(enc_next);
+    /* If Blood satisfied this query immediately from cache, cancel any pending debounce HTTP timer */
+    if (ctx->gif_online_debounce_id) {
+        g_source_remove(ctx->gif_online_debounce_id);
+        ctx->gif_online_debounce_id = 0;
     }
-    g_clear_pointer(&ctx->gif_pending_cache_key, g_free);
 
     int cols = ctx->gif_cols >= 2 ? ctx->gif_cols : 2;
     if (cols > 8) cols = 8;
@@ -1873,7 +1796,7 @@ static void render_online_results(AppCtx *ctx, char *buf, bool append_override, 
 }
 
 void emocon_gif_apply_online_results(AppCtx *ctx, char *buf) {
-    render_online_results(ctx, buf, false, false);
+    render_online_results(ctx, buf);
 }
 
 void emocon_gif_cleanup(AppCtx *ctx) {
@@ -1892,14 +1815,9 @@ void emocon_gif_cleanup(AppCtx *ctx) {
     g_clear_pointer(&ctx->last_auto_gif_url, g_free);
     g_clear_pointer(&ctx->gif_online_query, g_free);
     g_clear_pointer(&ctx->gif_online_next_cursor, g_free);
-    g_clear_pointer(&ctx->gif_pending_cache_key, g_free);
     if (ctx->gif_online_seen_ids) {
         g_hash_table_destroy(ctx->gif_online_seen_ids);
         ctx->gif_online_seen_ids = NULL;
-    }
-    if (ctx->gif_online_cache) {
-        g_hash_table_destroy(ctx->gif_online_cache);
-        ctx->gif_online_cache = NULL;
     }
     if (ctx->gif_search_cancellable) {
         g_cancellable_cancel(ctx->gif_search_cancellable);

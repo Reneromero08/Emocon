@@ -105,3 +105,56 @@ pub fn clamp_to_rect(x: i64, y: i64, pw: i64, ph: i64, rx: i64, ry: i64, rw: i64
         y: std.num.clamp(y, min_y, max_y),
     }
 }
+
+/// Human-readable one-line description for the active window placement mode.
+pub fn placement_description(mode: str) -> str {
+    if mode == "remember" {
+        return "Reopen where you last dragged it"
+    }
+    if mode == "center" {
+        return "Open centered on active monitor"
+    }
+    "Open below pointer on active monitor"
+}
+
+/// Compute clamped window top-left position for the chosen placement policy:
+/// mode_code: 0 = cursor (below pointer, flips above near bottom), 1 = remember, 2 = center (38% vertical).
+pub fn compute_window_pos(
+    mode_code: u64,
+    saved_x: i64,
+    saved_y: i64,
+    ptr_x: i64,
+    ptr_y: i64,
+    mon_x: i64,
+    mon_y: i64,
+    mon_w: i64,
+    mon_h: i64,
+    win_w: i64,
+    win_h: i64,
+    margin: i64,
+) -> Point {
+    if mode_code == 1 {
+        if mon_w <= 0 || mon_h <= 0 {
+            return Point { x: saved_x, y: saved_y }
+        }
+        return clamp_to_rect(saved_x, saved_y, win_w, win_h, mon_x, mon_y, mon_w, mon_h, margin)
+    }
+    if mode_code == 2 {
+        let cx = mon_x + (mon_w - win_w) / 2
+        let cy = mon_y + ((mon_h - win_h) * 38) / 100
+        if mon_w <= 0 || mon_h <= 0 {
+            return Point { x: cx, y: cy }
+        }
+        return clamp_to_rect(cx, cy, win_w, win_h, mon_x, mon_y, mon_w, mon_h, margin)
+    }
+    let tx = ptr_x - win_w / 2
+    let ty = if ptr_y + 18 + win_h + margin <= mon_y + mon_h {
+        ptr_y + 18
+    } else {
+        ptr_y - win_h - 18
+    }
+    if mon_w <= 0 || mon_h <= 0 {
+        return Point { x: tx, y: ty }
+    }
+    clamp_to_rect(tx, ty, win_w, win_h, mon_x, mon_y, mon_w, mon_h, margin)
+}
