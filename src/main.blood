@@ -145,6 +145,7 @@ pub fn main() -> u8 {
             EmoconHost.close(handle)
         }
         let _ = prune_clip_edit_files(clip_dir, "", false)
+        let _ = prune_gif_cache(gif_cache_dir(), MAX_GIF_CACHE_THUMBS, MAX_GIF_CACHE_BYTES, 60)
         0
     }
 }

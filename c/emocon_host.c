@@ -2610,6 +2610,10 @@ static gboolean bg_idle_trim_cb(gpointer data) {
     ctx->bg_trim_id = 0;
     if (!ctx->running || !ctx->win || gtk_widget_get_visible(ctx->win)) return G_SOURCE_REMOVE;
     emocon_clear_thumb_cache(ctx);
+    if (!ctx->maint_done && strcmp(ctx->page, "gifs") != 0) {
+        ctx->maint_done = true;
+        emocon_queue_cmd(ctx, "MAINT");
+    }
 #if defined(__linux__) && defined(__GLIBC__)
     malloc_trim(0);
 #endif
@@ -2948,14 +2952,6 @@ static void tighten_config_dir_perms(void) {
 
 /* ---- FFI entry points driven by Blood's main loop ---- */
 
-static gboolean post_init_maint_cb(gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
-    if (!ctx) return G_SOURCE_REMOVE;
-    ctx->maint_id = 0;
-    if (ctx->running) emocon_queue_cmd(ctx, "MAINT");
-    return G_SOURCE_REMOVE;
-}
-
 uint64_t emocon_host_open(
     const uint8_t *css_path, size_t css_path_len,
     const uint8_t *logo_path, size_t logo_path_len,
@@ -3223,7 +3219,6 @@ uint64_t emocon_host_open(
     g_signal_connect(ctx->win, "map", G_CALLBACK(emocon_on_window_map), ctx);
     g_signal_connect(ctx->win, "close-request", G_CALLBACK(emocon_on_window_close_request), ctx);
     ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
-    ctx->maint_id = g_timeout_add(1500, post_init_maint_cb, ctx);
 #ifdef __linux__
     ctx->sigusr1_id = g_unix_signal_add(SIGUSR1, on_sigusr1_toggle, ctx);
 #endif
@@ -3460,8 +3455,6 @@ void emocon_host_close(uint64_t handle) {
     if (ctx->activate_map_id) g_source_remove(ctx->activate_map_id);
     if (ctx->reinforce_pos_id) g_source_remove(ctx->reinforce_pos_id);
     if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
-    if (ctx->ibus_warm_id) g_source_remove(ctx->ibus_warm_id);
-    if (ctx->maint_id) g_source_remove(ctx->maint_id);
     if (ctx->bg_trim_id) g_source_remove(ctx->bg_trim_id);
     if (ctx->gif_sync_idle_id) g_source_remove(ctx->gif_sync_idle_id);
     emocon_gif_cleanup(ctx);
