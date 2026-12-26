@@ -25,9 +25,25 @@ pub struct PanelsData {
     pub kaomoji_tags: Map<str, str> = Map.new()
 }
 
+pub struct KaomojiSearchEntry {
+    pub text: str
+    pub lower_text: str
+    pub lower_cat: str
+    pub lower_tags_and_cat: str
+}
+
+pub struct SymbolSearchEntry {
+    pub sym: str
+    pub lower_sym: str
+    pub lower_name: str
+    pub lower_cat: str
+}
+
 pub struct Catalog {
     pub all_emoji: Vec<EmojiEntry>
     pub base_emoji: Vec<EmojiEntry>
+    pub base_indices: Vec<u64>
+    pub base_lower_names: Vec<str>
     pub by_hex: Map<str, u64>
     pub by_chars_base: Map<str, u64>
     pub base_by_norm: Map<str, str>
@@ -35,54 +51,111 @@ pub struct Catalog {
     pub categories: Map<str, Vec<u64>>
     pub category_order: Vec<str>
     pub panels: PanelsData
+    pub kaomoji_search: Vec<KaomojiSearchEntry>
+    pub symbol_search: Vec<SymbolSearchEntry>
+}
+
+fn hex_span_tone_index(s: str, start: u64, len: u64) -> u64 {
+    if len != 5 {
+        return 0
+    }
+    if s.byte(start) == 49 && s.byte(start + 1) == 70 && s.byte(start + 2) == 51 && s.byte(start + 3) == 70 {
+        let last = s.byte(start + 4)
+        if last == 66 { return 1 } // 1F3FB
+        if last == 67 { return 2 } // 1F3FC
+        if last == 68 { return 3 } // 1F3FD
+        if last == 69 { return 4 } // 1F3FE
+        if last == 70 { return 5 } // 1F3FF
+    }
+    0
+}
+
+fn hex_span_is_fe0f(s: str, start: u64, len: u64) -> bool {
+    len == 4
+        && s.byte(start) == 70
+        && s.byte(start + 1) == 69
+        && s.byte(start + 2) == 48
+        && s.byte(start + 3) == 70
 }
 
 pub fn tone_token_index(tok: str) -> u64 {
-    if tok == "1F3FB" { return 1 }
-    if tok == "1F3FC" { return 2 }
-    if tok == "1F3FD" { return 3 }
-    if tok == "1F3FE" { return 4 }
-    if tok == "1F3FF" { return 5 }
-    0
+    hex_span_tone_index(tok, 0, tok.len())
 }
 
 pub fn is_tone_token(tok: str) -> bool {
     tone_token_index(tok) > 0
 }
 
-pub fn strip_fe0f(hexcode: str) -> str {
-    let parts = hexcode.split(" ")
-    let out: Vec<str> = []
-    for p in parts {
-        if p != "FE0F" && !p.is_empty() {
-            out.push(p.clone())
+fn filter_hex_tokens(hexcode: str, drop_fe0f: bool, drop_tones: bool) -> str {
+    let n = hexcode.len()
+    let needs_filter = false
+    let i: u64 = 0
+    while i < n {
+        while i < n && hexcode.byte(i) == 32 { i += 1 }
+        let start = i
+        while i < n && hexcode.byte(i) != 32 { i += 1 }
+        let len = i - start
+        if len > 0 {
+            if (drop_fe0f && hex_span_is_fe0f(hexcode, start, len))
+                || (drop_tones && hex_span_tone_index(hexcode, start, len) > 0) {
+                needs_filter = true
+                break
+            }
         }
     }
-    std.text.join(out, " ")
+    if !needs_filter {
+        return hexcode.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let first = true
+    i = 0
+    while i < n {
+        while i < n && hexcode.byte(i) == 32 { i += 1 }
+        let start = i
+        while i < n && hexcode.byte(i) != 32 { i += 1 }
+        let len = i - start
+        if len == 0 { continue }
+        if (drop_fe0f && hex_span_is_fe0f(hexcode, start, len))
+            || (drop_tones && hex_span_tone_index(hexcode, start, len) > 0) {
+            continue
+        }
+        if !first {
+            out.push_byte(32)
+        }
+        for k in start..i {
+            out.push_byte(hexcode.byte(k))
+        }
+        first = false
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => hexcode.clone() }
+}
+
+pub fn strip_fe0f(hexcode: str) -> str {
+    filter_hex_tokens(hexcode, true, false)
 }
 
 pub fn strip_tones(hexcode: str) -> str {
-    let parts = hexcode.split(" ")
-    let out: Vec<str> = []
-    for p in parts {
-        if !is_tone_token(p) && !p.is_empty() {
-            out.push(p.clone())
-        }
-    }
-    std.text.join(out, " ")
+    filter_hex_tokens(hexcode, false, true)
 }
 
 pub fn uniform_tone_index(hexcode: str) -> u64 {
-    let parts = hexcode.split(" ")
+    let n = hexcode.len()
     let found: u64 = 0
-    for p in parts {
-        let ti = tone_token_index(p)
-        if ti > 0 {
-            if found == 0 {
-                found = ti
-            } else if found != ti {
-                // Multi-person mixed tone: skip for uniform 1..5 mapping
-                return 99
+    let i: u64 = 0
+    while i < n {
+        while i < n && hexcode.byte(i) == 32 { i += 1 }
+        let start = i
+        while i < n && hexcode.byte(i) != 32 { i += 1 }
+        let len = i - start
+        if len == 5 {
+            let ti = hex_span_tone_index(hexcode, start, len)
+            if ti > 0 {
+                if found == 0 {
+                    found = ti
+                } else if found != ti {
+                    // Multi-person mixed tone: skip for uniform 1..5 mapping
+                    return 99
+                }
             }
         }
     }
@@ -113,6 +186,8 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
     let by_chars_base: Map<str, u64> = Map.new()
     let base_by_norm: Map<str, str> = Map.new()
     let base_emoji: Vec<EmojiEntry> = []
+    let base_indices: Vec<u64> = []
+    let base_lower_names: Vec<str> = []
     let categories: Map<str, Vec<u64>> = Map.new()
     let category_order: Vec<str> = [
         "Smiley faces and animals",
@@ -132,6 +207,8 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
         let ti = uniform_tone_index(e.hexcode)
         if ti == 0 {
             base_emoji.push(e.clone())
+            base_indices.push(i)
+            base_lower_names.push(ascii_lower(e.name))
             by_chars_base.insert(e.chars.clone(), i)
             base_by_norm.insert(strip_fe0f(e.hexcode), e.hexcode.clone())
             let cname = map_group_to_category(e.group)
@@ -147,7 +224,7 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
         let e = all_emoji[i]
         let ti = uniform_tone_index(e.hexcode)
         if ti >= 1 && ti <= 5 {
-            let norm = strip_fe0f(strip_tones(e.hexcode))
+            let norm = filter_hex_tokens(e.hexcode, true, true)
             if base_by_norm.lookup(norm) is .Some(base_hex) {
                 let base_idx = by_hex.lookup(base_hex) ?? i
                 let slots = tone_variants.lookup(base_hex) ?? [base_idx, base_idx, base_idx, base_idx, base_idx, base_idx]
@@ -157,9 +234,69 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
         }
     }
 
+    // Precompute deduplicated lowercase kaomoji & symbol search indices once at startup
+    let kaomoji_search: Vec<KaomojiSearchEntry> = []
+    let seen_k: Set<str> = Set.new()
+    for cname in panels.kaomoji_category_order {
+        if cname == "Recent" {
+            continue
+        }
+        let cl = ascii_lower(cname)
+        if panels.kaomoji.lookup(cname) is .Some(items) {
+            for item in items {
+                if !seen_k.insert(item.clone()) {
+                    continue
+                }
+                let comb = if panels.kaomoji_tags.lookup(item) is .Some(tags) {
+                    let s = ascii_lower(tags)
+                    s.push(" ")
+                    s.push(cl)
+                    s
+                } else {
+                    ""
+                }
+                kaomoji_search.push(KaomojiSearchEntry {
+                    text: item.clone(),
+                    lower_text: ascii_lower(item),
+                    lower_cat: cl.clone(),
+                    lower_tags_and_cat: comb,
+                })
+            }
+        }
+    }
+
+    let symbol_search: Vec<SymbolSearchEntry> = []
+    let seen_s: Set<str> = Set.new()
+    for cname in panels.symbols_category_order {
+        if cname == "Recent" {
+            continue
+        }
+        let cl = ascii_lower(cname)
+        if panels.symbols.lookup(cname) is .Some(items) {
+            for sym in items {
+                if !seen_s.insert(sym.clone()) {
+                    continue
+                }
+                let lnm = if panels.symbol_names.lookup(sym) is .Some(nm) {
+                    ascii_lower(nm)
+                } else {
+                    ""
+                }
+                symbol_search.push(SymbolSearchEntry {
+                    sym: sym.clone(),
+                    lower_sym: ascii_lower(sym),
+                    lower_name: lnm,
+                    lower_cat: cl.clone(),
+                })
+            }
+        }
+    }
+
     Catalog {
         all_emoji: move all_emoji,
         base_emoji: move base_emoji,
+        base_indices: move base_indices,
+        base_lower_names: move base_lower_names,
         by_hex: move by_hex,
         by_chars_base: move by_chars_base,
         base_by_norm: move base_by_norm,
@@ -167,13 +304,14 @@ pub fn build_catalog(move all_emoji: Vec<EmojiEntry>, move panels: PanelsData) -
         categories: move categories,
         category_order: move category_order,
         panels: move panels,
+        kaomoji_search: move kaomoji_search,
+        symbol_search: move symbol_search,
     }
 }
 
 pub fn resolve_base_hex(cat: Catalog, hexcode: str) -> str {
-    let stripped = strip_tones(hexcode)
-    let norm = strip_fe0f(stripped)
-    cat.base_by_norm.lookup(norm) ?? stripped
+    let norm = filter_hex_tokens(hexcode, true, true)
+    cat.base_by_norm.lookup(norm) ?? strip_tones(hexcode)
 }
 
 pub fn load_catalog(data_dir: str) -> Catalog needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {

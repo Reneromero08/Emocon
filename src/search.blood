@@ -1,8 +1,20 @@
 namespace emocon
 
 pub fn ascii_lower(s: str) -> str {
-    let b = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
+    let n = s.len()
+    let has_upper = false
+    for i in 0..n {
+        let ch = s.byte(i)
+        if ch >= 65 && ch <= 90 {
+            has_upper = true
+            break
+        }
+    }
+    if !has_upper {
+        return s.clone()
+    }
+    let b = std.bytes.Bytes.with_capacity(n)
+    for i in 0..n {
         let ch = s.byte(i)
         if ch >= 65 && ch <= 90 {
             b.push_byte(ch + 32)
@@ -28,11 +40,7 @@ fn cmp_scored(a: ScoredIdx, b: ScoredIdx) -> Ordering {
     .Equal
 }
 
-// Fast O(N), zero-allocation Damerau-Levenshtein distance <= 1 check for typos:
-// catches 1 transposition (frie -> fire), 1 substitution (smiel), 1 deletion (shrg -> shrug),
-// or 1 insertion (laught -> laugh). Requires length >= 4 to avoid noisy short matches.
-pub fn fuzzy_edit1(a: str, b: str) -> bool {
-    let la = a.len()
+fn fuzzy_edit1_span(a: str, a_start: u64, la: u64, b: str) -> bool {
     let lb = b.len()
     if la < 4 || lb < 4 {
         return false
@@ -41,9 +49,9 @@ pub fn fuzzy_edit1(a: str, b: str) -> bool {
         let diff: u64 = 0
         let i: u64 = 0
         while i < la {
-            if a.byte(i) != b.byte(i) {
+            if a.byte(a_start + i) != b.byte(i) {
                 // Check adjacent transposition (e.g. frie <-> fire)
-                if i + 1 < la && a.byte(i) == b.byte(i + 1) && a.byte(i + 1) == b.byte(i) {
+                if i + 1 < la && a.byte(a_start + i) == b.byte(i + 1) && a.byte(a_start + i + 1) == b.byte(i) {
                     diff += 1
                     i += 2
                     if diff > 1 { return false }
@@ -61,7 +69,7 @@ pub fn fuzzy_edit1(a: str, b: str) -> bool {
         let j: u64 = 0
         let skipped = false
         while i < la && j < lb {
-            if a.byte(i) == b.byte(j) {
+            if a.byte(a_start + i) == b.byte(j) {
                 i += 1
                 j += 1
             } else {
@@ -77,7 +85,7 @@ pub fn fuzzy_edit1(a: str, b: str) -> bool {
         let j: u64 = 0
         let skipped = false
         while i < la && j < lb {
-            if a.byte(i) == b.byte(j) {
+            if a.byte(a_start + i) == b.byte(j) {
                 i += 1
                 j += 1
             } else {
@@ -91,13 +99,51 @@ pub fn fuzzy_edit1(a: str, b: str) -> bool {
     false
 }
 
+// Fast O(N), zero-allocation Damerau-Levenshtein distance <= 1 check for typos:
+// catches 1 transposition (frie -> fire), 1 substitution (smiel), 1 deletion (shrg -> shrug),
+// or 1 insertion (laught -> laugh). Requires length >= 4 to avoid noisy short matches.
+pub fn fuzzy_edit1(a: str, b: str) -> bool {
+    fuzzy_edit1_span(a, 0, a.len(), b)
+}
+
 fn fuzzy_matches_text(haystack: str, q: str) -> bool {
-    if q.len() < 4 {
+    let ql = q.len()
+    if ql < 4 {
         return false
     }
-    for w in haystack.split(" ") {
-        if fuzzy_edit1(w, q) {
-            return true
+    let n = haystack.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && haystack.byte(i) == 32 { i += 1 }
+        let start = i
+        while i < n && haystack.byte(i) != 32 { i += 1 }
+        let wlen = i - start
+        if wlen >= 4 && wlen + 1 >= ql && ql + 1 >= wlen {
+            if fuzzy_edit1_span(haystack, start, wlen, q) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn has_exact_word(haystack: str, word: str) -> bool {
+    let wl = word.len()
+    let n = haystack.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && haystack.byte(i) == 32 { i += 1 }
+        let start = i
+        while i < n && haystack.byte(i) != 32 { i += 1 }
+        if i - start == wl {
+            let ok = true
+            for k in 0..wl {
+                if haystack.byte(start + k) != word.byte(k) {
+                    ok = false
+                    break
+                }
+            }
+            if ok { return true }
         }
     }
     false
@@ -120,45 +166,49 @@ pub fn search_emojis_ranked(
     if q.is_empty() {
         return []
     }
+    let has_custom = !custom_tags.is_empty()
     let pinned_set: Set<str> = Set.new()
     for it in pinned_items {
         if it.kind == "emoji" {
             let _ = pinned_set.insert(resolve_base_hex(cat, it.value))
         }
     }
+    let has_pins = !pinned_set.is_empty()
     let recent_set: Set<str> = Set.new()
     for h in emoji_recent {
         let _ = recent_set.insert(resolve_base_hex(cat, h))
     }
+    let has_recents = !recent_set.is_empty()
 
     let tokens = q.split(" ")
     let single_tok = (tokens.len() == 1 && q.len() >= 4)
     let scored: Vec<ScoredIdx> = []
 
-    for i in 0..cat.all_emoji.len() {
+    // Iterate pre-indexed base emojis only (skips ~2,030 skin-tone variants & zero ascii_lower allocs!)
+    for bi in 0..cat.base_indices.len() {
+        let i = cat.base_indices[bi]
         let e = cat.all_emoji[i]
-        if uniform_tone_index(e.hexcode) != 0 {
-            continue
-        }
         let best: u64 = 99
 
         // 1. User custom tags rank #1 (rank 3..5; room below for frecency boost)
-        if custom_tags.lookup(e.hexcode) is .Some(utags) {
-            for t in utags {
-                let tl = ascii_lower(t)
-                if tl == q {
-                    best = 3
-                } else if tl.starts_with(q) && best > 4 {
-                    best = 4
-                } else if tl.contains(q) && best > 5 {
-                    best = 5
+        if has_custom {
+            if custom_tags.lookup(e.hexcode) is .Some(utags) {
+                for t in utags {
+                    let tl = ascii_lower(t)
+                    if tl == q {
+                        best = 3
+                    } else if tl.starts_with(q) && best > 4 {
+                        best = 4
+                    } else if tl.contains(q) && best > 5 {
+                        best = 5
+                    }
                 }
             }
         }
 
         // 2. Emoji name & CLDR keyword annotations (rank 6..10)
         if best > 6 {
-            let nl = ascii_lower(e.name)
+            let nl = cat.base_lower_names[bi]
             if nl == q {
                 best = 6
             } else {
@@ -192,7 +242,7 @@ pub fn search_emojis_ranked(
                                 }
                             }
                         }
-                        if !tok_ok {
+                        if !tok_ok && has_custom {
                             if custom_tags.lookup(e.hexcode) is .Some(utags) {
                                 for ut in utags {
                                     if ascii_lower(ut).contains(tok) {
@@ -231,10 +281,9 @@ pub fn search_emojis_ranked(
 
         if best < 99 {
             // Frecency boost: pinned items float up by 3 tiers, recent items by 2 tiers
-            let base_hex = resolve_base_hex(cat, e.hexcode)
-            if pinned_set.contains(base_hex) {
+            if has_pins && pinned_set.contains(e.hexcode) {
                 best = if best >= 3 { best - 3 } else { 0 }
-            } else if recent_set.contains(base_hex) {
+            } else if has_recents && recent_set.contains(e.hexcode) {
                 best = if best >= 2 { best - 2 } else { 0 }
             }
             scored.push(ScoredIdx { rank: best, order: e.order, idx: i })
@@ -261,12 +310,25 @@ fn tokens_match(haystack: str, tokens: Vec<str>) -> bool {
     true
 }
 
+fn tokens_match_pair(a: str, b: str, tokens: Vec<str>) -> bool {
+    for tok in tokens {
+        if tok.is_empty() {
+            continue
+        }
+        if !a.contains(tok) && !b.contains(tok) {
+            return false
+        }
+    }
+    true
+}
+
 pub fn search_kaomoji(cat: Catalog, query: str, custom_snippets: Vec<CustomSnippet>) -> Vec<str> {
     let q = ascii_lower(query.trim())
     if q.is_empty() {
         return []
     }
     let tokens = q.split(" ")
+    let single_tok = (tokens.len() == 1 && q.len() >= 4)
     let out: Vec<str> = []
     let seen: Set<str> = Set.new()
 
@@ -286,28 +348,18 @@ pub fn search_kaomoji(cat: Catalog, query: str, custom_snippets: Vec<CustomSnipp
         }
     }
 
-    // 2. Built-in kaomoji: enriched tags + category + glyph
-    for cname in cat.panels.kaomoji_category_order {
-        if cname == "Recent" {
-            continue
+    // 2. Built-in kaomoji: precomputed lowercase search index (zero allocations per item!)
+    let has_custom_hits = !seen.is_empty()
+    for ent in cat.kaomoji_search {
+        let hit = ent.lower_text.contains(q) || ent.lower_cat.contains(q)
+        if !hit && !ent.lower_tags_and_cat.is_empty() {
+            if tokens_match(ent.lower_tags_and_cat, tokens) || (single_tok && fuzzy_matches_text(ent.lower_tags_and_cat, q)) {
+                hit = true
+            }
         }
-        let cl = ascii_lower(cname)
-        if cat.panels.kaomoji.lookup(cname) is .Some(items) {
-            for item in items {
-                let hit = ascii_lower(item).contains(q) || cl.contains(q)
-                if !hit {
-                    if cat.panels.kaomoji_tags.lookup(item) is .Some(tags) {
-                        let comb = ascii_lower(tags)
-                        comb.push(" ")
-                        comb.push(cl)
-                        if tokens_match(comb, tokens) || (tokens.len() == 1 && fuzzy_matches_text(comb, q)) {
-                            hit = true
-                        }
-                    }
-                }
-                if hit && seen.insert(item.clone()) {
-                    out.push(item.clone())
-                }
+        if hit {
+            if !has_custom_hits || !seen.contains(ent.text) {
+                out.push(ent.text.clone())
             }
         }
     }
@@ -320,51 +372,32 @@ pub fn search_symbols(cat: Catalog, query: str) -> Vec<str> {
         return []
     }
     let tokens = q.split(" ")
+    let single_tok = (tokens.len() == 1 && q.len() >= 4)
     let exact: Vec<str> = []
     let partial: Vec<str> = []
-    let seen: Set<str> = Set.new()
-    for cname in cat.panels.symbols_category_order {
-        if cname == "Recent" {
-            continue
-        }
-        let cl = ascii_lower(cname)
-        if cat.panels.symbols.lookup(cname) is .Some(items) {
-            for sym in items {
-                let is_exact = false
-                let hit = (ascii_lower(sym) == q)
-                if hit {
-                    is_exact = true
-                }
-                if cat.panels.symbol_names.lookup(sym) is .Some(nm) {
-                    let nml = ascii_lower(nm)
-                    if !is_exact {
-                        for w in nml.split(" ") {
-                            if w == q {
-                                is_exact = true
-                                hit = true
-                                break
-                            }
-                        }
-                    }
-                    if !hit {
-                        let comb = nml.clone()
-                        comb.push(" ")
-                        comb.push(cl)
-                        if tokens_match(comb, tokens) || (tokens.len() == 1 && fuzzy_matches_text(nml, q)) {
-                            hit = true
-                        }
-                    }
-                }
-                if !hit && cl.contains(q) {
+    for ent in cat.symbol_search {
+        let is_exact = (ent.lower_sym == q)
+        let hit = is_exact
+        if !ent.lower_name.is_empty() {
+            if !is_exact && has_exact_word(ent.lower_name, q) {
+                is_exact = true
+                hit = true
+            }
+            if !hit {
+                if tokens_match_pair(ent.lower_name, ent.lower_cat, tokens)
+                    || (single_tok && fuzzy_matches_text(ent.lower_name, q)) {
                     hit = true
                 }
-                if hit && seen.insert(sym.clone()) {
-                    if is_exact {
-                        exact.push(sym.clone())
-                    } else {
-                        partial.push(sym.clone())
-                    }
-                }
+            }
+        }
+        if !hit && ent.lower_cat.contains(q) {
+            hit = true
+        }
+        if hit {
+            if is_exact {
+                exact.push(ent.sym.clone())
+            } else {
+                partial.push(ent.sym.clone())
             }
         }
     }

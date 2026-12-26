@@ -7,6 +7,9 @@
 #include <fcntl.h>
 #include <gio/gunixfdlist.h>
 #include <glib-unix.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <signal.h>
 #include <unistd.h>
 #endif
@@ -99,6 +102,56 @@ void emocon_queue_cmdf(AppCtx *ctx, const char *fmt, ...) {
 
 void emocon_set_setting(AppCtx *ctx, const char *k, const char *v) {
     emocon_queue_cmdf(ctx, "SET\t%s\t%s", k, v);
+}
+
+void emocon_clear_nav_cells(AppCtx *ctx) {
+    if (!ctx || !ctx->nav_cells) return;
+    if (ctx->sel_idx >= 0 && ctx->sel_idx < (int)ctx->nav_cells->len) {
+        GtkWidget *old_w = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, ctx->sel_idx));
+        if (old_w) gtk_widget_remove_css_class(old_w, "emocon-cell-selected");
+    }
+    g_ptr_array_set_size(ctx->nav_cells, 0);
+    ctx->sel_idx = -1;
+}
+
+void emocon_clear_thumb_cache(AppCtx *ctx) {
+    if (!ctx || !ctx->thumb_tex_cache) return;
+    g_hash_table_remove_all(ctx->thumb_tex_cache);
+}
+
+static GdkTexture *get_scaled_thumb_texture(AppCtx *ctx, const char *path, int max_w, int max_h) {
+    if (!ctx || !path || !*path) return NULL;
+    if (ctx->thumb_tex_cache) {
+        GdkTexture *hit = (GdkTexture *)g_hash_table_lookup(ctx->thumb_tex_cache, path);
+        if (hit) return g_object_ref(hit);
+    }
+    GdkPixbuf *pb = gdk_pixbuf_new_from_file_at_scale(path, max_w, max_h, TRUE, NULL);
+    if (!pb) return NULL;
+    int w = gdk_pixbuf_get_width(pb);
+    int h = gdk_pixbuf_get_height(pb);
+    int rs = gdk_pixbuf_get_rowstride(pb);
+    bool has_a = gdk_pixbuf_get_has_alpha(pb);
+    int nch = gdk_pixbuf_get_n_channels(pb);
+    int bps = gdk_pixbuf_get_bits_per_sample(pb);
+    GdkTexture *tex = NULL;
+    if (w > 0 && h > 0 && rs > 0 && bps == 8 && nch == (has_a ? 4 : 3)) {
+        GBytes *bytes = gdk_pixbuf_read_pixel_bytes(pb);
+        if (bytes) {
+            tex = gdk_memory_texture_new(
+                w, h, has_a ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8, bytes, (gsize)rs);
+            g_bytes_unref(bytes);
+        }
+    }
+    g_object_unref(pb);
+    if (!tex) return NULL;
+    if (!ctx->thumb_tex_cache) {
+        ctx->thumb_tex_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+    }
+    if (g_hash_table_size(ctx->thumb_tex_cache) >= 48) {
+        g_hash_table_remove_all(ctx->thumb_tex_cache);
+    }
+    g_hash_table_replace(ctx->thumb_tex_cache, g_strdup(path), g_object_ref(tex));
+    return tex;
 }
 
 void emocon_request_view(AppCtx *ctx, bool preserve_scroll) {
@@ -1323,6 +1376,7 @@ static void on_clear_clip_pill(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
     emocon_flush_pending_edit(ctx);
+    emocon_clear_thumb_cache(ctx);
     emocon_queue_cmd(ctx, "CLIP_CLEAR");
     emocon_request_view(ctx, false);
     gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard history cleared");
@@ -1332,6 +1386,7 @@ static void on_empty_trash_pill(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
     emocon_flush_pending_edit(ctx);
+    emocon_clear_thumb_cache(ctx);
     emocon_queue_cmd(ctx, "TRASH_EMPTY");
     snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
     emocon_request_chips(ctx, "snippets");
@@ -1520,24 +1575,67 @@ static void append_empty_gif_notice(AppCtx *ctx, GtkWidget *dest, GtkWidget *mas
     gtk_box_append(GTK_BOX(dest), lbl);
 }
 
-static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recents_target, GtkWidget *main_target) {
-    GtkWidget *cur_grid = NULL;
-    GtkWidget *cur_masonry = NULL;
-    GtkWidget *cur_gif_dest = NULL;
-    GtkWidget *m_cols[8] = { NULL };
-    int m_col_h[8] = { 0 };
-    int m_ncols = 2;
-    int m_col_w = 150;
-    int cur_gif_count = 0;
-    bool cur_is_gif_sec = false;
-    char cur_sec_kind[32] = "";
-    int col = 0, row = 0, max_col = 0;
-    int cols = ctx->emoji_cols;
+typedef struct {
+    char *buf;
+    char *cursor;
+    GtkWidget *recents_target;
+    GtkWidget *main_target;
+    GtkWidget *cur_grid;
+    GtkWidget *cur_masonry;
+    GtkWidget *cur_gif_dest;
+    GtkWidget *m_cols[8];
+    int m_col_h[8];
+    int m_ncols;
+    int m_col_w;
+    int cur_gif_count;
+    bool cur_is_gif_sec;
+    bool cur_sec_in_main;
+    char cur_sec_kind[32];
+    int col;
+    int row;
+    int max_col;
+    int cols;
+} ViewPumpState;
 
-    char *saveptr = NULL;
-    for (char *line = strtok_r(buf, "\n", &saveptr); line; line = strtok_r(NULL, "\n", &saveptr)) {
+static void cancel_view_pump(AppCtx *ctx) {
+    if (!ctx) return;
+    if (ctx->view_pump_id) {
+        g_source_remove(ctx->view_pump_id);
+        ctx->view_pump_id = 0;
+    }
+    if (ctx->view_pump) {
+        ViewPumpState *st = (ViewPumpState *)ctx->view_pump;
+        g_free(st->buf);
+        g_free(st);
+        ctx->view_pump = NULL;
+    }
+}
+
+static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool append_nav) {
+    GtkWidget *recents_target = st->recents_target;
+    GtkWidget *main_target = st->main_target;
+    GtkWidget *cur_grid = st->cur_grid;
+    GtkWidget *cur_masonry = st->cur_masonry;
+    GtkWidget *cur_gif_dest = st->cur_gif_dest;
+    int m_ncols = st->m_ncols;
+    int m_col_w = st->m_col_w;
+    int cur_gif_count = st->cur_gif_count;
+    bool cur_is_gif_sec = st->cur_is_gif_sec;
+    bool cur_sec_in_main = st->cur_sec_in_main;
+    int col = st->col, row = st->row, max_col = st->max_col;
+    int cols = st->cols > 0 ? st->cols : ctx->emoji_cols;
+    int items_done = 0;
+
+    while (st->cursor && *st->cursor) {
+        char *line = st->cursor;
+        char *nl = strchr(line, '\n');
+        if (nl) { *nl = '\0'; st->cursor = nl + 1; }
+        else { st->cursor = line + strlen(line); }
+        if (line[0] == '\0') continue;
+
         if (line[0] == 'T' && line[1] == '\t') {
-            gtk_widget_set_visible(ctx->tone_bar, (line[2] == '1') && !ctx->in_settings && !ctx->in_shortcuts);
+            bool tv = (line[2] == '1');
+            gtk_widget_set_visible(ctx->tone_bar, tv && !ctx->in_settings && !ctx->in_shortcuts);
         } else if (line[0] == 'S' && line[1] == '\t') {
             if (cur_grid && max_col > 0 && max_col < cols) {
                 for (int c = max_col; c < cols; c++) {
@@ -1565,11 +1663,12 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
             char *t3 = strchr(p2, '\t');
             if (t3) { *t3 = '\0'; total_count = atoi(t3 + 1); }
             const char *skind = p2;
-            snprintf(cur_sec_kind, sizeof(cur_sec_kind), "%s", skind);
+            snprintf(st->cur_sec_kind, sizeof(st->cur_sec_kind), "%s", skind);
 
             bool is_rec_sec = (strcmp(skind, "recents") == 0 || strcmp(skind, "pinned") == 0);
             GtkWidget *dest = (is_rec_sec && recents_target) ? recents_target : main_target;
             if (!dest) continue;
+            cur_sec_in_main = (dest == main_target);
 
             GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
             gtk_widget_set_margin_start(hdr, 14);
@@ -1657,7 +1756,7 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 gtk_box_append(GTK_BOX(hdr), emp_pill);
             }
             gtk_box_append(GTK_BOX(dest), hdr);
-            if (main_target && ctx->section_widgets) {
+            if (main_target && ctx->section_widgets && cur_sec_in_main) {
                 g_hash_table_insert(ctx->section_widgets, g_strdup(title), hdr);
             }
 
@@ -1681,9 +1780,9 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 gtk_widget_set_margin_end(cur_masonry, 14);
                 gtk_widget_set_margin_top(cur_masonry, 2);
                 for (int i = 0; i < m_ncols; i++) {
-                    m_cols[i] = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-                    m_col_h[i] = 0;
-                    gtk_box_append(GTK_BOX(cur_masonry), m_cols[i]);
+                    st->m_cols[i] = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+                    st->m_col_h[i] = 0;
+                    gtk_box_append(GTK_BOX(cur_masonry), st->m_cols[i]);
                 }
                 gtk_box_append(GTK_BOX(dest), cur_masonry);
                 cur_gif_dest = dest;
@@ -1748,7 +1847,7 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 parse_gif_hover_meta(hover, g_title, sizeof(g_title), &img_w, &img_h, g_sz, sizeof(g_sz));
                 int best_c = 0;
                 for (int i = 1; i < m_ncols; i++) {
-                    if (m_col_h[i] < m_col_h[best_c]) best_c = i;
+                    if (st->m_col_h[i] < st->m_col_h[best_c]) best_c = i;
                 }
                 int th = (int)emocon_blood_gif_tile_h((uint64_t)m_col_w, (uint64_t)img_w, (uint64_t)img_h);
 
@@ -1808,8 +1907,8 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 }
                 gtk_overlay_add_overlay(GTK_OVERLAY(ov), bar);
                 gtk_box_append(GTK_BOX(card), ov);
-                gtk_box_append(GTK_BOX(m_cols[best_c]), card);
-                m_col_h[best_c] += th + 8;
+                gtk_box_append(GTK_BOX(st->m_cols[best_c]), card);
+                st->m_col_h[best_c] += th + 8;
                 cur_gif_count++;
                 g_free(val_id); g_free(chars); g_free(hover);
                 continue;
@@ -1818,7 +1917,7 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                 g_free(val_id); g_free(chars); g_free(hover);
                 continue;
             }
-            bool is_mixed = (strcmp(cur_sec_kind, "recents") == 0 || strcmp(cur_sec_kind, "pinned") == 0 || strcmp(cur_sec_kind, "mixed") == 0);
+            bool is_mixed = (strcmp(st->cur_sec_kind, "recents") == 0 || strcmp(st->cur_sec_kind, "pinned") == 0 || strcmp(st->cur_sec_kind, "mixed") == 0);
             if (!is_mixed) span = 1;
             if (span > cols) span = cols;
             if (col + span > cols) { row++; col = 0; }
@@ -1853,7 +1952,9 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                     gtk_label_set_ellipsize(GTK_LABEL(tl), PANGO_ELLIPSIZE_END);
                     gtk_box_append(GTK_BOX(trow_s), tl);
                     gtk_box_append(GTK_BOX(vbox), trow_s);
-                    GtkWidget *pic = gtk_picture_new_for_filename(chars);
+                    GdkTexture *ttex = get_scaled_thumb_texture(ctx, chars, 360, 160);
+                    GtkWidget *pic = ttex ? gtk_picture_new_for_paintable(GDK_PAINTABLE(ttex)) : gtk_picture_new_for_filename(chars);
+                    if (ttex) g_object_unref(ttex);
                     gtk_picture_set_content_fit(GTK_PICTURE(pic), GTK_CONTENT_FIT_CONTAIN);
                     gtk_widget_add_css_class(pic, "emocon-clip-thumb");
                     gtk_widget_set_size_request(pic, -1, 76);
@@ -1861,7 +1962,9 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
                     gtk_box_append(GTK_BOX(vbox), pic);
                     gtk_button_set_child(GTK_BUTTON(body_btn), vbox);
                 } else if (is_img) {
-                    GtkWidget *pic = gtk_picture_new_for_filename(chars);
+                    GdkTexture *ttex = get_scaled_thumb_texture(ctx, chars, 360, 180);
+                    GtkWidget *pic = ttex ? gtk_picture_new_for_paintable(GDK_PAINTABLE(ttex)) : gtk_picture_new_for_filename(chars);
+                    if (ttex) g_object_unref(ttex);
                     gtk_picture_set_content_fit(GTK_PICTURE(pic), GTK_CONTENT_FIT_CONTAIN);
                     gtk_widget_add_css_class(pic, "emocon-clip-thumb");
                     gtk_widget_set_size_request(pic, -1, 84);
@@ -2023,10 +2126,29 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
             g_free(val_id); g_free(chars); g_free(hover);
             g_object_set_data(G_OBJECT(btn), "cell_data", cd);
             g_signal_connect_data(btn, "clicked", G_CALLBACK(on_cell_clicked), cd, cell_data_free, 0);
+            if (append_nav && ctx->nav_cells) {
+                g_ptr_array_add(ctx->nav_cells, btn);
+            }
 
             gtk_grid_attach(GTK_GRID(cur_grid), btn, col, row, span, 1);
             col += span;
             if (col > max_col) max_col = col;
+            items_done++;
+            if (max_items > 0 && items_done >= max_items && cur_sec_in_main && !cur_is_gif_sec && st->cursor && *st->cursor) {
+                st->cur_grid = cur_grid;
+                st->cur_masonry = cur_masonry;
+                st->cur_gif_dest = cur_gif_dest;
+                st->m_ncols = m_ncols;
+                st->m_col_w = m_col_w;
+                st->cur_gif_count = cur_gif_count;
+                st->cur_is_gif_sec = cur_is_gif_sec;
+                st->cur_sec_in_main = cur_sec_in_main;
+                st->col = col;
+                st->row = row;
+                st->max_col = max_col;
+                st->cols = cols;
+                return false;
+            }
         }
     }
     if (cur_grid && max_col > 0 && max_col < cols) {
@@ -2039,6 +2161,37 @@ static void populate_sections_from_buf(AppCtx *ctx, char *buf, GtkWidget *recent
     if (cur_is_gif_sec && cur_gif_count == 0 && strcmp(ctx->page, "gifs") == 0) {
         append_empty_gif_notice(ctx, cur_gif_dest, cur_masonry);
     }
+    return true;
+}
+
+static gboolean on_view_pump_idle(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || !ctx->running || !ctx->view_pump) {
+        if (ctx) ctx->view_pump_id = 0;
+        return G_SOURCE_REMOVE;
+    }
+    ViewPumpState *st = (ViewPumpState *)ctx->view_pump;
+    if (pump_view_lines(ctx, st, 120, true)) {
+        ctx->view_pump_id = 0;
+        g_free(st->buf);
+        g_free(st);
+        ctx->view_pump = NULL;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void flush_view_pump(AppCtx *ctx) {
+    if (!ctx || !ctx->view_pump) return;
+    if (ctx->view_pump_id) {
+        g_source_remove(ctx->view_pump_id);
+        ctx->view_pump_id = 0;
+    }
+    ViewPumpState *st = (ViewPumpState *)ctx->view_pump;
+    pump_view_lines(ctx, st, 0, true);
+    g_free(st->buf);
+    g_free(st);
+    ctx->view_pump = NULL;
 }
 
 /* ---- Scroll preservation helpers ---- */
@@ -2092,9 +2245,10 @@ static void collect_nav_cells_rec(GtkWidget *w, GPtrArray *out) {
 
 void emocon_rebuild_nav_cells(AppCtx *ctx, int preferred_idx) {
     if (!ctx || !ctx->nav_cells) return;
-    g_ptr_array_set_size(ctx->nav_cells, 0);
-    ctx->sel_idx = -1;
-    collect_nav_cells_rec(ctx->recents_box, ctx->nav_cells);
+    emocon_clear_nav_cells(ctx);
+    if (ctx->recents_box && gtk_widget_get_visible(ctx->recents_box)) {
+        collect_nav_cells_rec(ctx->recents_box, ctx->nav_cells);
+    }
     collect_nav_cells_rec(ctx->main_box, ctx->nav_cells);
     if (ctx->nav_cells->len > 0) {
         int idx = preferred_idx;
@@ -2142,9 +2296,14 @@ static void apply_recents_buf(AppCtx *ctx, char *buf) {
     double old_v = adj ? gtk_adjustment_get_value(adj) : 0.0;
     int old_h = gtk_widget_get_height(ctx->recents_box);
     int prev_sel = ctx->sel_idx;
+    emocon_clear_nav_cells(ctx);
     if (old_h > 0) gtk_widget_set_size_request(ctx->recents_box, -1, old_h);
     emocon_clear_box(ctx->recents_box);
-    populate_sections_from_buf(ctx, buf, ctx->recents_box, NULL);
+    ViewPumpState rst = {0};
+    rst.cursor = buf;
+    rst.recents_target = ctx->recents_box;
+    rst.cols = ctx->emoji_cols;
+    pump_view_lines(ctx, &rst, 0, false);
     emocon_rebuild_nav_cells(ctx, prev_sel >= 0 ? prev_sel : 0);
     RecentsScrollFix *fix = g_new0(RecentsScrollFix, 1);
     fix->ctx = ctx; fix->old_val = old_v; fix->old_recents_h = old_h;
@@ -2174,13 +2333,31 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
     GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ctx->scroll));
     double saved_v = (preserve_scroll && adj) ? gtk_adjustment_get_value(adj) : 0.0;
     int prev_sel = preserve_scroll ? ctx->sel_idx : 0;
+    cancel_view_pump(ctx);
+    ctx->view_needs_reload = false;
+    emocon_clear_nav_cells(ctx);
     emocon_gif_clear_slots(ctx);
     emocon_gif_reset_online_view(ctx);
     emocon_clear_box(ctx->recents_box);
     emocon_clear_box(ctx->main_box);
+    gtk_widget_set_visible(ctx->recents_box, TRUE);
     if (ctx->section_widgets) g_hash_table_remove_all(ctx->section_widgets);
-    populate_sections_from_buf(ctx, buf, ctx->recents_box, ctx->main_box);
+
+    ViewPumpState st = {0};
+    st.cursor = buf;
+    st.recents_target = ctx->recents_box;
+    st.main_target = ctx->main_box;
+    st.cols = ctx->emoji_cols;
+    /* Paint first 96 items immediately (< 10ms) and stream remaining off-screen cells in idle slices */
+    bool done = pump_view_lines(ctx, &st, preserve_scroll ? 0 : 96, false);
     emocon_rebuild_nav_cells(ctx, prev_sel >= 0 ? prev_sel : 0);
+    if (!done && st.cursor && *st.cursor) {
+        ViewPumpState *heap = (ViewPumpState *)g_memdup2(&st, sizeof(st));
+        heap->buf = g_strdup(st.cursor);
+        heap->cursor = heap->buf;
+        ctx->view_pump = heap;
+        ctx->view_pump_id = g_idle_add(on_view_pump_idle, ctx);
+    }
     if (preserve_scroll && adj && saved_v > 0.0) {
         ScrollRestore *sr1 = g_new0(ScrollRestore, 1);
         sr1->ctx = ctx; sr1->adj = g_object_ref(adj); sr1->val = saved_v;
@@ -2212,6 +2389,10 @@ static void on_chip_clicked(GtkButton *btn, gpointer data) {
     }
     if (!ctx->section_widgets) return;
     GtkWidget *hdr = (GtkWidget *)g_hash_table_lookup(ctx->section_widgets, cname);
+    if (!hdr && ctx->view_pump) {
+        flush_view_pump(ctx);
+        hdr = (GtkWidget *)g_hash_table_lookup(ctx->section_widgets, cname);
+    }
     if (!hdr) return;
     graphene_point_t pt;
     if (gtk_widget_compute_point(hdr, ctx->content_box, &GRAPHENE_POINT_INIT(0.0f, 0.0f), &pt)) {
@@ -2328,6 +2509,7 @@ static void on_tab_clicked(GtkButton *btn, gpointer data) {
     else if (strcmp(name, "emoji") == 0) snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", EMOJI_CATS[0]);
     ctx->in_settings = false;
     ctx->in_shortcuts = false;
+    if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
     emocon_dismiss_action_sheet(ctx);
     gtk_widget_remove_css_class(ctx->settings_btn, "active");
     gtk_stack_set_visible_child_name(GTK_STACK(ctx->stack), "main");
@@ -2427,6 +2609,16 @@ void emocon_hide_or_quit(AppCtx *ctx) {
     emocon_flush_pending_edit(ctx);
     if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
         emocon_gif_pause_all(ctx, true);
+        if (ctx->view_pump) {
+            ctx->view_needs_reload = true;
+            cancel_view_pump(ctx);
+        }
+        /* Release cached thumbnail textures & return freed glibc heap pages while hidden */
+        emocon_clear_thumb_cache(ctx);
+        ctx->hotkey_checked = false;
+#if defined(__linux__) && defined(__GLIBC__)
+        malloc_trim(0);
+#endif
         emocon_save_window_geometry(ctx);
         emocon_dismiss_action_sheet(ctx);
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
@@ -2472,6 +2664,10 @@ static gboolean on_sigusr1_toggle(gpointer data) {
             emocon_select_nav_cell(ctx, 0, false);
         }
         schedule_gif_playback_sync(ctx);
+        if (ctx->view_needs_reload && !ctx->in_settings && !ctx->in_shortcuts) {
+            ctx->view_needs_reload = false;
+            emocon_request_view(ctx, false);
+        }
         if (ctx->gif_online_search_deferred && ctx->gif_online_box && strcmp(ctx->page, "gifs") == 0) {
             ctx->gif_online_search_deferred = false;
             emocon_gif_schedule_online_query(ctx, ctx->query);
@@ -2564,11 +2760,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
             emocon_dismiss_action_sheet(ctx);
             return TRUE;
         }
-        if (ctx->in_shortcuts) {
-            emocon_show_settings(ctx);
-            return TRUE;
-        }
-        if (ctx->in_settings) {
+        if (ctx->in_settings || ctx->in_shortcuts) {
             emocon_close_overlays(ctx);
             return TRUE;
         }
@@ -2586,6 +2778,11 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
             return TRUE;
         }
         emocon_hide_or_quit(ctx);
+        return TRUE;
+    }
+
+    if (ctx->in_settings && ctrl_held && shift_held && (keyval == GDK_KEY_Left || keyval == GDK_KEY_Right)) {
+        emocon_step_settings_tab(ctx, keyval == GDK_KEY_Right ? 1 : -1);
         return TRUE;
     }
 
@@ -2897,6 +3094,9 @@ uint64_t emocon_host_open(
 
     /* Main stack (content + settings) */
     ctx->stack = gtk_stack_new();
+    gtk_stack_set_transition_type(GTK_STACK(ctx->stack), GTK_STACK_TRANSITION_TYPE_NONE);
+    gtk_stack_set_hhomogeneous(GTK_STACK(ctx->stack), FALSE);
+    gtk_stack_set_vhomogeneous(GTK_STACK(ctx->stack), FALSE);
     gtk_widget_set_vexpand(ctx->stack, TRUE);
     ctx->scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ctx->scroll), GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
@@ -2928,11 +3128,8 @@ uint64_t emocon_host_open(
         }
     }
 
-    ctx->settings_scroll = emocon_build_settings_view(ctx);
-    ctx->shortcuts_scroll = emocon_build_shortcuts_view(ctx);
+    /* Settings & Shortcuts view is lazy-built on first open (saves ~115 widgets at startup!) */
     gtk_stack_add_named(GTK_STACK(ctx->stack), emocon_wrap_with_thin_scrollbar(ctx, ctx->scroll), "main");
-    gtk_stack_add_named(GTK_STACK(ctx->stack), emocon_wrap_with_thin_scrollbar(ctx, ctx->settings_scroll), "settings");
-    gtk_stack_add_named(GTK_STACK(ctx->stack), emocon_wrap_with_thin_scrollbar(ctx, ctx->shortcuts_scroll), "shortcuts");
     gtk_box_append(GTK_BOX(panel), ctx->stack);
 
     /* Docked Action Sheet */
@@ -3223,7 +3420,9 @@ void emocon_host_close(uint64_t handle) {
     g_free(ctx->sheet_val_id);
     g_free(ctx->sheet_chars);
     g_free(ctx->sheet_hover);
+    cancel_view_pump(ctx);
     if (ctx->clip_html_fallbacks) g_hash_table_destroy(ctx->clip_html_fallbacks);
+    if (ctx->thumb_tex_cache) g_hash_table_destroy(ctx->thumb_tex_cache);
     if (ctx->section_widgets) g_hash_table_destroy(ctx->section_widgets);
     if (ctx->nav_cells) g_ptr_array_free(ctx->nav_cells, TRUE);
     g_queue_clear_full(&ctx->cmd_queue, g_free);

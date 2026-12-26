@@ -1603,6 +1603,75 @@ test "online_gif_pagination_and_protocol" {
     }
 }
 
+test "catalog_search_index_and_zero_alloc_parity" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+
+        // 1. Precomputed search indices match catalog invariants
+        assert cat.base_indices.len() == cat.base_lower_names.len()
+        assert cat.base_indices.len() > 1800 && cat.base_indices.len() < cat.all_emoji.len()
+        let i: u64 = 0
+        while i < cat.base_indices.len() {
+            let e = cat.all_emoji[cat.base_indices[i]]
+            assert uniform_tone_index(e.hexcode) == 0
+            assert cat.base_lower_names[i] == ascii_lower(e.name)
+            i += 1
+        }
+        assert cat.kaomoji_search.len() > 300
+        assert cat.symbol_search.len() > 900
+
+        // 2. Zero-allocation hexcode tone & FE0F scanners cover edge cases
+        assert uniform_tone_index("1F44D") == 0
+        assert uniform_tone_index("1F44D 1F3FB") == 1
+        assert uniform_tone_index("1F44D 1F3FC") == 2
+        assert uniform_tone_index("1F44D 1F3FD") == 3
+        assert uniform_tone_index("1F44D 1F3FE") == 4
+        assert uniform_tone_index("1F44D 1F3FF") == 5
+        assert uniform_tone_index("1F9D1 1F3FB 200D 1F91D 200D 1F9D1 1F3FF") == 99
+        assert uniform_tone_index("1F9D1 1F3FD 200D 1F91D 200D 1F9D1 1F3FD") == 3
+        assert strip_fe0f("2764 FE0F") == "2764"
+        assert strip_fe0f("  2764   FE0F  ") == "2764"
+        assert strip_tones("1F44D 1F3FD") == "1F44D"
+        assert strip_tones("1F9D1 1F3FB 200D 1F91D 200D 1F9D1 1F3FF") == "1F9D1 200D 1F91D 200D 1F9D1"
+
+        // 3. Zero-alloc fuzzy & word-boundary search parity across emojis, kaomoji, and symbols
+        let cfg = sanitize_config(Config {})
+        let fire_lo = search_emojis_ranked(cat, "fire", cfg.custom_tags, cfg.pinned_items, cfg.emoji_recent)
+        let fire_hi = search_emojis_ranked(cat, "FIRE", cfg.custom_tags, cfg.pinned_items, cfg.emoji_recent)
+        assert !fire_lo.is_empty() && fire_lo.len() == fire_hi.len()
+        assert cat.all_emoji[fire_lo[0]].chars == cat.all_emoji[fire_hi[0]].chars && cat.all_emoji[fire_lo[0]].name == "fire"
+
+        // Fuzzy 1-edit typo on emoji, kaomoji, and symbol
+        let typo_e = search_emojis_ranked(cat, "roket", cfg.custom_tags, cfg.pinned_items, cfg.emoji_recent)
+        let has_rocket = false
+        for ei in typo_e {
+            if cat.all_emoji[ei].name == "rocket" { has_rocket = true }
+        }
+        assert has_rocket
+        let multi_e = search_emojis_ranked(cat, "red heart", cfg.custom_tags, cfg.pinned_items, cfg.emoji_recent)
+        assert !multi_e.is_empty() && cat.all_emoji[multi_e[0]].name == "red heart"
+        let none_e = search_emojis_ranked(cat, "zzzzqx", cfg.custom_tags, cfg.pinned_items, cfg.emoji_recent)
+        assert none_e.is_empty()
+
+        let cust_k: Vec<CustomSnippet> = [CustomSnippet { text: "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧", tags: ["sparkle", "magic"] }]
+        let kh_exact = search_kaomoji(cat, "shrug", cust_k)
+        assert !kh_exact.is_empty()
+        let kh_custom = search_kaomoji(cat, "sparkle", cust_k)
+        assert !kh_custom.is_empty() && kh_custom[0] == "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧"
+        let kh_fuzzy = search_kaomoji(cat, "shrg", cust_k)
+        assert !kh_fuzzy.is_empty()
+
+        let sh_multi = search_symbols(cat, "right arrow")
+        assert !sh_multi.is_empty()
+        let sh_fuzzy = search_symbols(cat, "arow")
+        assert !sh_fuzzy.is_empty()
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

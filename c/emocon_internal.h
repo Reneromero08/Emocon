@@ -67,6 +67,10 @@ typedef struct {
     GtkWidget *recents_box;
     GtkWidget *main_box;
     GHashTable *section_widgets;
+    GHashTable *thumb_tex_cache;
+    void *view_pump;
+    guint view_pump_id;
+    bool view_needs_reload;
     GPtrArray *nav_cells;
     int sel_idx;
 
@@ -127,10 +131,14 @@ typedef struct {
     GtkWidget *footer_label;
     GtkWidget *settings_btn;
 
-    /* Settings & Shortcuts views */
+    /* Settings view (4 top tabs: General, GIFs & Clips, System, Shortcuts — lazy-built) */
     GtkWidget *stack;
-    GtkWidget *settings_scroll;
-    GtkWidget *shortcuts_scroll;
+    GtkWidget *settings_box;
+    GtkWidget *settings_stack;
+    GtkWidget *settings_tab_btns[4];
+    GtkWidget *place_desc_label;
+    char settings_tab[16];
+    bool hotkey_checked;
     GtkWidget *theme_btns[3];
     GtkWidget *density_btns[3];
     GtkWidget *accent_btns[5];
@@ -224,6 +232,7 @@ char *emocon_unescape_tsv(const char *s);
 void emocon_utf8_truncate(char *buf, size_t max_bytes);
 void emocon_set_setting(AppCtx *ctx, const char *k, const char *v);
 void emocon_request_view(AppCtx *ctx, bool preserve_scroll);
+void emocon_clear_thumb_cache(AppCtx *ctx);
 void emocon_request_recents(AppCtx *ctx);
 void emocon_request_chips(AppCtx *ctx, const char *page);
 void emocon_clear_box(GtkWidget *box);
@@ -243,6 +252,7 @@ void emocon_update_tab_indicators(AppCtx *ctx);
 void emocon_update_cat_indicators(AppCtx *ctx);
 void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view);
 void emocon_attach_cell_data(AppCtx *ctx, GtkWidget *w, const char *kind, const char *val_id, const char *chars, const char *hover);
+void emocon_clear_nav_cells(AppCtx *ctx);
 void emocon_rebuild_nav_cells(AppCtx *ctx, int preferred_idx);
 void emocon_on_tone_clicked(GtkButton *btn, gpointer data);
 void emocon_quit(AppCtx *ctx);
@@ -318,11 +328,11 @@ void emocon_gif_apply_online_results(AppCtx *ctx, char *buf);
 void emocon_gif_open_file_chooser(AppCtx *ctx);
 void emocon_gif_cleanup(AppCtx *ctx);
 
-/* Settings & Shortcuts views (emocon_settings.c) */
-GtkWidget *emocon_build_settings_view(AppCtx *ctx);
-GtkWidget *emocon_build_shortcuts_view(AppCtx *ctx);
+/* Settings view (4 top tabs, lazy-built) (emocon_settings.c) */
 void emocon_sync_settings_ui(AppCtx *ctx);
 void emocon_show_settings(AppCtx *ctx);
+void emocon_show_settings_tab(AppCtx *ctx, const char *tab);
+void emocon_step_settings_tab(AppCtx *ctx, int dir);
 void emocon_show_shortcuts(AppCtx *ctx);
 void emocon_close_overlays(AppCtx *ctx);
 void emocon_on_settings_toggle(GtkButton *btn, gpointer data);

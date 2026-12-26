@@ -408,6 +408,10 @@ scrolledwindow.emocon-scroll > scrollbar.overlay-indicator > range > trough > sl
   padding: 8px 10px;
 }
 
+.emocon-shortcuts-card {
+  padding: 6px 10px;
+}
+
 .emocon-choice-row {
   padding: 6px 8px;
   border-radius: 6px;
@@ -447,6 +451,23 @@ scrolledwindow.emocon-scroll > scrollbar.overlay-indicator > range > trough > sl
   color: #8a8a8a;
   font-size: 11px;
   font-weight: 400;
+}
+
+.emocon-settings-tabbar {
+  margin: 4px 14px 4px 14px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.emocon-settings-tab {
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.emocon-settings-tab.active {
+  font-weight: 700;
 }
 
 .emocon-danger-pill {
@@ -564,7 +585,7 @@ scrolledwindow.emocon-scroll > scrollbar.overlay-indicator > range > trough > sl
 }
 
 .emocon-kbd {
-  padding: 2px 7px;
+  padding: 1px 6px;
   border-radius: 5px;
   background-color: rgba(255, 255, 255, 0.07);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -782,6 +803,10 @@ window.emocon-root.light .emocon-cell-flash {
 window.emocon-root.light .emocon-settings-card {
   background-color: #f3f3f3;
   border: 1px solid rgba(0, 0, 0, 0.07);
+}
+
+window.emocon-root.light .emocon-settings-tabbar {
+  border-bottom-color: rgba(0, 0, 0, 0.08);
 }
 
 window.emocon-root.light .emocon-choice-row:hover {

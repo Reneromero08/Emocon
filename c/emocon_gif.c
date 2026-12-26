@@ -1299,6 +1299,7 @@ static void gif_search_job_free(GifSearchJob *j) {
 
 static void set_online_box_message(AppCtx *ctx, const char *msg) {
     if (!ctx || !ctx->gif_online_box) return;
+    emocon_clear_nav_cells(ctx);
     emocon_gif_clear_online_slots(ctx);
     emocon_clear_box(ctx->gif_online_box);
     ctx->gif_online_masonry = NULL;
@@ -1311,6 +1312,7 @@ static void set_online_box_message(AppCtx *ctx, const char *msg) {
     gtk_widget_add_css_class(lbl, "emocon-gif-empty");
     gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
     gtk_box_append(GTK_BOX(ctx->gif_online_box), lbl);
+    emocon_rebuild_nav_cells(ctx, 0);
 }
 
 static void handle_online_search_error(AppCtx *ctx, bool append, const char *msg) {
@@ -1662,6 +1664,7 @@ static void render_online_results(AppCtx *ctx, char *buf, bool append_override, 
 
     if (!append || !ctx->gif_online_masonry || ctx->gif_online_ncols <= 0) {
         append = false;
+        emocon_clear_nav_cells(ctx);
         emocon_gif_clear_online_slots(ctx);
         emocon_clear_box(ctx->gif_online_box);
         ctx->gif_load_more_btn = NULL;
