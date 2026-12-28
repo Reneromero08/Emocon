@@ -576,9 +576,18 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         return 1
     }
 
-    let launch = "HOME=\""
-    launch.push(tmp)
-    launch.push("\" EMOCON_SELFTEST=1 EMOCON_NO_GSETTINGS=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
+    let xdg_env = "HOME=\""
+    xdg_env.push(tmp)
+    xdg_env.push("\" XDG_CONFIG_HOME=\"")
+    xdg_env.push(tmp)
+    xdg_env.push("/.config\" XDG_CACHE_HOME=\"")
+    xdg_env.push(tmp)
+    xdg_env.push("/.cache\" XDG_DATA_HOME=\"")
+    xdg_env.push(tmp)
+    xdg_env.push("/.local/share\" ")
+
+    let launch = xdg_env.clone()
+    launch.push("EMOCON_SELFTEST=1 EMOCON_NO_GSETTINGS=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
     let child_pid = run_sh(launch)
     if child_pid.is_empty() {
         print_err("FAIL: could not launch ./emocon-blood")
@@ -711,6 +720,52 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         if find_wid_for_pid(child_pid, 5).is_empty() {
             print_err("FAIL: SnippetSheet did not open (Escape closed window instead of dismissing sheet)")
             ok = false
+        }
+        // Live Ctrl+Shift+Down keyboard reorder + Ctrl+Z undo persisted to config.json!
+        if ok {
+            let cfg_p = std.path.join(std.path.join(std.path.join(tmp, ".config"), "emocon"), "config.json")
+            let before_cfg = load_config_from(cfg_p)
+            let before_t0 = if before_cfg.text_snippets.len() >= 2 { before_cfg.text_snippets[0].title.clone() } else { "" }
+            let before_t1 = if before_cfg.text_snippets.len() >= 2 { before_cfg.text_snippets[1].title.clone() } else { "" }
+            let _ = run_sh("xdotool key ctrl+shift+Down")
+            let swapped = false
+            let after_t0 = ""
+            let after_t1 = ""
+            for _ in 0..10 {
+                sleep_ms(100)
+                let after_cfg = load_config_from(cfg_p)
+                after_t0 = if after_cfg.text_snippets.len() >= 2 { after_cfg.text_snippets[0].title.clone() } else { "" }
+                after_t1 = if after_cfg.text_snippets.len() >= 2 { after_cfg.text_snippets[1].title.clone() } else { "" }
+                if !before_t0.is_empty() && after_t0 == before_t1 && after_t1 == before_t0 {
+                    swapped = true
+                    break
+                }
+            }
+            if !swapped {
+                let emsg = "FAIL: Ctrl+Shift+Down did not reorder top snippet and persist to config.json (before="
+                emsg.push(before_t0); emsg.push("/"); emsg.push(before_t1)
+                emsg.push(", after="); emsg.push(after_t0); emsg.push("/"); emsg.push(after_t1); emsg.push(")")
+                print_err(emsg)
+                ok = false
+            } else {
+                let _ = run_sh("xdotool key ctrl+z")
+                let reverted = false
+                for _ in 0..10 {
+                    sleep_ms(100)
+                    let undo_cfg = load_config_from(cfg_p)
+                    let undo_t0 = if undo_cfg.text_snippets.len() >= 2 { undo_cfg.text_snippets[0].title.clone() } else { "" }
+                    if undo_t0 == before_t0 {
+                        reverted = true
+                        break
+                    }
+                }
+                if !reverted {
+                    print_err("FAIL: Ctrl+Z did not undo snippet keyboard reorder")
+                    ok = false
+                } else {
+                    print_out("ok: Snips Ctrl+Shift+Down reorder & Ctrl+Z undo persisted cleanly")
+                }
+            }
         }
     }
 
@@ -939,8 +994,21 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
             }
             if ok {
                 let _ = run_sh("xdotool key ctrl+5")
-                sleep_ms(220)
-                if !check_geom_ok("LightLargeSnippets", get_win_geom(wid)) { ok = false }
+                sleep_ms(240)
+                let glls = get_win_geom(wid)
+                if !check_geom_ok("LightLargeSnippets", glls) { ok = false }
+                // Verify SnippetSheet with Top / Up / Down row opens cleanly & fits <= 360x400 in Light + Large mode
+                if ok {
+                    click_at(glls.x + 120, glls.y + 235, "3")
+                    sleep_ms(300)
+                    if !check_geom_ok("LightLargeSnippetSheet", get_win_geom(wid)) { ok = false }
+                    let _ = run_sh("xdotool key Escape")
+                    sleep_ms(220)
+                    if ok && find_wid_for_pid(child_pid, 5).is_empty() {
+                        print_err("FAIL: LightLargeSnippetSheet did not open (Escape closed window instead of dismissing sheet)")
+                        ok = false
+                    }
+                }
             }
         }
     }
@@ -954,9 +1022,8 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
 
     // 5. Launch normal background-capable instance to verify 3-stage Esc flow + SIGUSR1 toggle!
     if ok {
-        let launch2 = "HOME=\""
-        launch2.push(tmp)
-        launch2.push("\" EMOCON_NO_GSETTINGS=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
+        let launch2 = xdg_env.clone()
+        launch2.push("EMOCON_NO_GSETTINGS=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
         let pid2 = run_sh(launch2)
         if pid2.is_empty() {
             print_err("FAIL: could not launch second instance for Esc/SIGUSR1 check")
@@ -1175,9 +1242,8 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
 
     // 6. Cold-start `./emocon-blood --snips` opens directly on the Snips tab
     if ok {
-        let launch3 = "HOME=\""
-        launch3.push(tmp)
-        launch3.push("\" EMOCON_SELFTEST=1 EMOCON_NO_GSETTINGS=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood --snips >/dev/null 2>&1 & echo $!")
+        let launch3 = xdg_env.clone()
+        launch3.push("EMOCON_SELFTEST=1 EMOCON_NO_GSETTINGS=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood --snips >/dev/null 2>&1 & echo $!")
         let pid3 = run_sh(launch3)
         if pid3.is_empty() {
             print_err("FAIL: could not launch ./emocon-blood --snips")

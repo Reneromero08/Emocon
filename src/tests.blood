@@ -2209,6 +2209,255 @@ test "snips_super_v_shortcut_default_and_gsettings_merge" {
     }
 }
 
+test "snips_organization_pinned_first_reorder_recat_and_undo" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-snip-org-"
+        tmp.push(pid)
+        let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let cfg = sanitize_config(Config { seeded_default_snippets: true })
+        add_text_snippet(mut cfg, "Alpha", "body alpha", "AI Prompts", ["a"])
+        add_text_snippet(mut cfg, "Beta", "body beta", "Code", ["b"])
+        add_text_snippet(mut cfg, "Gamma", "body gamma", "AI Prompts", ["g"])
+        add_text_snippet(mut cfg, "Delta", "body delta", "Work", ["d"])
+        // Prepend order in cfg.text_snippets: [Delta, Gamma, Beta, Alpha]
+        let clip_idx = ClipIndex {}
+        let gif_idx = GifIndex {}
+        let undo_st = UndoState {}
+
+        // 1. Pinned snips always float to top inside Snips tab (both All and filtered chips)
+        let _ = toggle_pin(mut cfg, "snippet", "Alpha")
+        let vis1 = ordered_snippet_indices(cfg, "")
+        assert vis1.len() == 4
+        assert cfg.text_snippets[vis1[0]].title == "Alpha"
+        assert cfg.text_snippets[vis1[1]].title == "Delta"
+        let (vk, vp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "VIEW\tsnippets\tAll\t\t0"))
+        assert vk == "VIEW"
+        // Alpha appears before Delta in rendered Snips VIEW
+        let lines: Vec<str> = []
+        for ln in vp.lines() {
+            if ln.starts_with("I\tsnippet\t") {
+                lines.push(ln.clone())
+            }
+        }
+        assert lines.len() == 4
+        assert lines[0].contains("\tAlpha\t") && lines[1].contains("\tDelta\t")
+
+        // Pin Beta too -> pinned group preserves manual order [Beta, Alpha] above [Delta, Gamma]
+        let _ = toggle_pin(mut cfg, "snippet", "Beta")
+        let vis2 = ordered_snippet_indices(cfg, "")
+        assert cfg.text_snippets[vis2[0]].title == "Beta"
+        assert cfg.text_snippets[vis2[1]].title == "Alpha"
+        assert cfg.text_snippets[vis2[2]].title == "Delta"
+        assert cfg.text_snippets[vis2[3]].title == "Gamma"
+        let vis_ai = ordered_snippet_indices(cfg, "AI Prompts")
+        assert vis_ai.len() == 2 && cfg.text_snippets[vis_ai[0]].title == "Alpha" && cfg.text_snippets[vis_ai[1]].title == "Gamma"
+
+        // 2. Drag reorder within unpinned, within pinned, and pin-group boundary clamping + Ctrl+Z / Ctrl+Y
+        let (rk1, rp1) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "REORDER_SNIP\tGamma\tDelta\t0"))
+        assert rk1 == "STATUS" && rp1.contains("reordered")
+        let vis3 = ordered_snippet_indices(cfg, "")
+        assert cfg.text_snippets[vis3[2]].title == "Gamma" && cfg.text_snippets[vis3[3]].title == "Delta"
+        // Persisted to disk
+        let disk_cfg = load_config_from(cfg_path)
+        let disk_vis = ordered_snippet_indices(disk_cfg, "")
+        assert disk_cfg.text_snippets[disk_vis[2]].title == "Gamma" && disk_cfg.text_snippets[disk_vis[3]].title == "Delta"
+
+        // Reorder pinned Alpha before pinned Beta -> [Alpha, Beta, Gamma, Delta]
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "REORDER_SNIP\tAlpha\tBeta\t0")
+        let vis4 = ordered_snippet_indices(cfg, "")
+        assert cfg.text_snippets[vis4[0]].title == "Alpha" && cfg.text_snippets[vis4[1]].title == "Beta"
+
+        // Dragging unpinned Delta onto pinned Alpha clamps to top of unpinned WITHOUT pinning Delta
+        let (rk2, rp2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "REORDER_SNIP\tDelta\tAlpha\t0"))
+        assert rk2 == "STATUS" && rp2.contains("pin group")
+        assert !is_pinned(cfg, "snippet", "Delta")
+        let vis5 = ordered_snippet_indices(cfg, "")
+        assert cfg.text_snippets[vis5[0]].title == "Alpha" && cfg.text_snippets[vis5[1]].title == "Beta"
+        assert cfg.text_snippets[vis5[2]].title == "Delta" && cfg.text_snippets[vis5[3]].title == "Gamma"
+
+        // Undo/Redo reorder restores exact previous order
+        let (uk1, up1) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert uk1 == "STATUS" && up1.contains("Undid reorder")
+        let vis_u = ordered_snippet_indices(cfg, "")
+        assert cfg.text_snippets[vis_u[2]].title == "Gamma" && cfg.text_snippets[vis_u[3]].title == "Delta"
+        let (redk, redp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "REDO"))
+        assert redk == "STATUS" && redp.contains("Redid reorder")
+        let vis_r = ordered_snippet_indices(cfg, "")
+        assert cfg.text_snippets[vis_r[2]].title == "Delta" && cfg.text_snippets[vis_r[3]].title == "Gamma"
+
+        // 3. Keyboard step (Ctrl+Shift+Up/Down) respects pin boundary and filtered category chips
+        assert !step_text_snippet(mut cfg, "Delta", "All", -1) // Cannot cross into pinned Beta
+        add_text_snippet(mut cfg, "Epsilon", "body eps", "AI Prompts", ["e"])
+        // Unpinned in AI Prompts is now [Epsilon, Gamma] (with pinned Alpha above)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "STEP_SNIP\tGamma\tAI Prompts\t-1")
+        let vis_ai2 = ordered_snippet_indices(cfg, "AI Prompts")
+        assert vis_ai2.len() == 3
+        assert cfg.text_snippets[vis_ai2[0]].title == "Alpha"
+        assert cfg.text_snippets[vis_ai2[1]].title == "Gamma"
+        assert cfg.text_snippets[vis_ai2[2]].title == "Epsilon"
+
+        // 4. Right-click Move to top (TOP_SNIP) floats to #1 of its pin group + undoable
+        let (tk, tp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "TOP_SNIP\tEpsilon"))
+        assert tk == "STATUS" && tp.contains("top")
+        let vis_top = ordered_snippet_indices(cfg, "")
+        assert cfg.text_snippets[vis_top[0]].title == "Alpha" // still pinned
+        assert cfg.text_snippets[vis_top[1]].title == "Beta"  // still pinned
+        assert cfg.text_snippets[vis_top[2]].title == "Epsilon" // now #1 unpinned!
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "TOP_SNIP\tBeta")
+        let vis_top2 = ordered_snippet_indices(cfg, "")
+        assert cfg.text_snippets[vis_top2[0]].title == "Beta" // now #1 pinned!
+
+        // 5. Drag onto category chip (RECAT_SNIP): rejects reserved chips, updates category, tracks rename across undo
+        assert set_text_snippet_category(mut cfg, "Delta", "All") is .None
+        assert set_text_snippet_category(mut cfg, "Delta", "Clipboard") is .None
+        assert set_text_snippet_category(mut cfg, "Delta", "Trash") is .None
+        let (ck, cp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "RECAT_SNIP\tDelta\tCode"))
+        assert ck == "STATUS" && cp.contains("Moved to Code")
+        let delta_cat = for sn in load_config_from(cfg_path).text_snippets {
+            if sn.title == "Delta" { break sn.category.clone() }
+        } else { "" }
+        assert delta_cat == "Code"
+        // Rename Delta -> Delta2 and verify UNDO of recat still restores "Work" on Delta2!
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "RENAMESNIP\tDelta\tDelta2\tCode\td")
+        let (uck, ucp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert uck == "STATUS" && ucp.contains("Undid category move")
+        let d2_cat = for sn in load_config_from(cfg_path).text_snippets {
+            if sn.title == "Delta2" { break sn.category.clone() }
+        } else { "" }
+        assert d2_cat == "Work"
+        let (rck, rcp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "REDO"))
+        assert rck == "STATUS" && rcp.contains("Redid category move")
+        let d2_cat2 = for sn in load_config_from(cfg_path).text_snippets {
+            if sn.title == "Delta2" { break sn.category.clone() }
+        } else { "" }
+        assert d2_cat2 == "Code"
+
+        // 6. Regression: moving a snip originally in "Clipboard" category to "Work" MUST undo cleanly back to "Clipboard"
+        add_text_snippet(mut cfg, "ClipSaved", "saved from clip", "Clipboard", ["clip"])
+        let (cck, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "RECAT_SNIP\tClipSaved\tWork"))
+        assert cck == "STATUS"
+        let (cu_k, cu_p) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert cu_k == "STATUS" && cu_p.contains("Undid category move")
+        let cs_cat = for sn in load_config_from(cfg_path).text_snippets {
+            if sn.title == "ClipSaved" { break sn.category.clone() }
+        } else { "" }
+        assert cs_cat == "Clipboard"
+
+        // 7. Regression: no-op drop across a pinned item MUST NOT silently mutate underlying cfg.text_snippets
+        let cfg_noop = sanitize_config(Config { seeded_default_snippets: true })
+        add_text_snippet(mut cfg_noop, "B", "b", "Work", [])
+        add_text_snippet(mut cfg_noop, "P", "p", "Work", [])
+        add_text_snippet(mut cfg_noop, "A", "a", "Work", [])
+        // Underlying order: [A, P, B]; pin P -> visible [P, A, B]
+        let _ = toggle_pin(mut cfg_noop, "snippet", "P")
+        assert reorder_text_snippet(mut cfg_noop, "A", "B", false) == 0
+        // Underlying order MUST remain [A, P, B] so unpinning P later never reveals an unrecorded move!
+        assert cfg_noop.text_snippets[0].title == "A"
+        assert cfg_noop.text_snippets[1].title == "P"
+        assert cfg_noop.text_snippets[2].title == "B"
+
+        // 8. Regression: reorder undo/redo stays on stack even when prior delete+undo restored matching order
+        let cfg_h = sanitize_config(Config { seeded_default_snippets: true })
+        add_text_snippet(mut cfg_h, "C", "c", "Work", [])
+        add_text_snippet(mut cfg_h, "B", "b", "Work", [])
+        add_text_snippet(mut cfg_h, "A", "a", "Work", [])
+        // Order: [A, B, C]
+        let undo_h = UndoState {}
+        let _ = handle_host_cmd(cat, mut cfg_h, mut clip_idx, mut gif_idx, mut undo_h, cfg_path, clip_dir, gif_dir, "REORDER_SNIP\tB\tA\t0")
+        // Order: [B, A, C]
+        let _ = handle_host_cmd(cat, mut cfg_h, mut clip_idx, mut gif_idx, mut undo_h, cfg_path, clip_dir, gif_dir, "DELSNIP\tA")
+        // Undo delete -> restore prepends A -> [A, B, C]
+        let _ = handle_host_cmd(cat, mut cfg_h, mut clip_idx, mut gif_idx, mut undo_h, cfg_path, clip_dir, gif_dir, "UNDO")
+        // Next Undo MUST transfer the reorder entry to redo instead of dropping it
+        let (hk1, hp1) = reply_to_str(handle_host_cmd(cat, mut cfg_h, mut clip_idx, mut gif_idx, mut undo_h, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert hk1 == "STATUS" && hp1.contains("Undid reorder")
+        // Redo MUST replay the reorder ([B, A, C]), NOT delete A!
+        let (hk2, hp2) = reply_to_str(handle_host_cmd(cat, mut cfg_h, mut clip_idx, mut gif_idx, mut undo_h, cfg_path, clip_dir, gif_dir, "REDO"))
+        assert hk2 == "STATUS" && hp2.contains("Redid reorder")
+        assert cfg_h.text_snippets.len() == 3
+        assert cfg_h.text_snippets[0].title == "B" && cfg_h.text_snippets[1].title == "A"
+
+        // 9. CodeRabbit regressions: pinned-first Snips search, title-reuse undo isolation,
+        //    sheet category edit undo integration, IMPORT clearing undo, and atomic save rollback
+        let cfg_cr = sanitize_config(Config { seeded_default_snippets: true })
+        add_text_snippet(mut cfg_cr, "SearchPin", "shared token xyz", "Work", [])
+        add_text_snippet(mut cfg_cr, "SearchUnpin", "shared token xyz", "Work", [])
+        let _ = toggle_pin(mut cfg_cr, "snippet", "SearchPin")
+        let undo_cr = UndoState {}
+        let (sk_cr, sp_cr) = reply_to_str(handle_host_cmd(cat, mut cfg_cr, mut clip_idx, mut gif_idx, mut undo_cr, cfg_path, clip_dir, gif_dir, "VIEW\tsnippets\tAll\txyz\t0"))
+        assert sk_cr == "VIEW"
+        let s_lines: Vec<str> = []
+        for ln in sp_cr.lines() {
+            if ln.starts_with("I\tsnippet\t") { s_lines.push(ln.clone()) }
+        }
+        assert s_lines.len() == 2 && s_lines[0].contains("\tSearchPin\t") && s_lines[1].contains("\tSearchUnpin\t")
+
+        // Title-reuse: move A (Work->Code), delete A, rename B->A, undo delete (-> A (2)), undo recat -> restores Work on A (2) ONLY!
+        let cfg_tr = sanitize_config(Config { seeded_default_snippets: true })
+        add_text_snippet(mut cfg_tr, "B", "body b", "General", [])
+        add_text_snippet(mut cfg_tr, "A", "body a", "Work", [])
+        let undo_tr = UndoState {}
+        let _ = handle_host_cmd(cat, mut cfg_tr, mut clip_idx, mut gif_idx, mut undo_tr, cfg_path, clip_dir, gif_dir, "RECAT_SNIP\tA\tCode")
+        let _ = handle_host_cmd(cat, mut cfg_tr, mut clip_idx, mut gif_idx, mut undo_tr, cfg_path, clip_dir, gif_dir, "DELSNIP\tA")
+        let _ = handle_host_cmd(cat, mut cfg_tr, mut clip_idx, mut gif_idx, mut undo_tr, cfg_path, clip_dir, gif_dir, "RENAMESNIP\tB\tA\tGeneral\t")
+        let _ = handle_host_cmd(cat, mut cfg_tr, mut clip_idx, mut gif_idx, mut undo_tr, cfg_path, clip_dir, gif_dir, "UNDO") // restores A as "A (2)"
+        let (uk_tr, up_tr) = reply_to_str(handle_host_cmd(cat, mut cfg_tr, mut clip_idx, mut gif_idx, mut undo_tr, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert uk_tr == "STATUS" && up_tr.contains("Undid category move")
+        let cat_b_as_a = for sn in cfg_tr.text_snippets { if sn.title == "A" { break sn.category.clone() } } else { "" }
+        let cat_orig_a2 = for sn in cfg_tr.text_snippets { if sn.title == "A (2)" { break sn.category.clone() } } else { "" }
+        assert cat_b_as_a == "General" && cat_orig_a2 == "Work"
+
+        // Sheet category edit shares undo stack & IMPORT clears stale undo/redo
+        let _ = handle_host_cmd(cat, mut cfg_tr, mut clip_idx, mut gif_idx, mut undo_tr, cfg_path, clip_dir, gif_dir, "RENAMESNIP\tA (2)\tA (2)\tAI Prompts\t")
+        let _ = handle_host_cmd(cat, mut cfg_tr, mut clip_idx, mut gif_idx, mut undo_tr, cfg_path, clip_dir, gif_dir, "UNDO")
+        let cat_after_sheet_undo = for sn in cfg_tr.text_snippets { if sn.title == "A (2)" { break sn.category.clone() } } else { "" }
+        assert cat_after_sheet_undo == "Work"
+        let imp_file = std.path.join(tmp, "import_bak.json")
+        let _ = try { export_backup(cfg_cr, imp_file)? } catch { std.sys.IoError { .. } => () }
+        let icmd = "IMPORT\t"; icmd.push(imp_file)
+        let _ = handle_host_cmd(cat, mut cfg_tr, mut clip_idx, mut gif_idx, mut undo_tr, cfg_path, clip_dir, gif_dir, icmd)
+        assert undo_tr.undo.is_empty() && undo_tr.redo.is_empty()
+
+        // Atomic save rollback: unwritable config path (directory used as file) reverts memory and reports failure
+        let bad_cfg_path = std.path.join(tmp, "dir_as_cfg")
+        let _ = try { std.sys.Fs.make_dir_all(bad_cfg_path)? } catch { std.sys.IoError { .. } => () }
+        let (fk, fp) = reply_to_str(handle_host_cmd(cat, mut cfg_cr, mut clip_idx, mut gif_idx, mut undo_cr, bad_cfg_path, clip_dir, gif_dir, "RECAT_SNIP\tSearchUnpin\tCode"))
+        assert fk == "STATUS" && fp.contains("Failed to save")
+        let cat_reverted = for sn in cfg_cr.text_snippets { if sn.title == "SearchUnpin" { break sn.category.clone() } } else { "" }
+        assert cat_reverted == "Work"
+
+        // 10. Regression: reorder undo tracks renamed B->A even when trashed A is in the saved order
+        let cfg_rt = sanitize_config(Config { seeded_default_snippets: true })
+        add_text_snippet(mut cfg_rt, "A", "body a", "Work", [])
+        add_text_snippet(mut cfg_rt, "C", "body c", "Work", [])
+        add_text_snippet(mut cfg_rt, "B", "body b", "Work", [])
+        // Order: [B, C, A]
+        let undo_rt = UndoState {}
+        let _ = handle_host_cmd(cat, mut cfg_rt, mut clip_idx, mut gif_idx, mut undo_rt, cfg_path, clip_dir, gif_dir, "REORDER_SNIP\tC\tB\t0")
+        // Order: [C, B, A]
+        let _ = handle_host_cmd(cat, mut cfg_rt, mut clip_idx, mut gif_idx, mut undo_rt, cfg_path, clip_dir, gif_dir, "DELSNIP\tA")
+        let _ = handle_host_cmd(cat, mut cfg_rt, mut clip_idx, mut gif_idx, mut undo_rt, cfg_path, clip_dir, gif_dir, "RENAMESNIP\tB\tA\tWork\t")
+        let _ = handle_host_cmd(cat, mut cfg_rt, mut clip_idx, mut gif_idx, mut undo_rt, cfg_path, clip_dir, gif_dir, "UNDO") // restores A as "A (2)"
+        let (rtk, rtp) = reply_to_str(handle_host_cmd(cat, mut cfg_rt, mut clip_idx, mut gif_idx, mut undo_rt, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert rtk == "STATUS" && rtp.contains("Undid reorder")
+        assert cfg_rt.text_snippets.len() == 3
+        assert cfg_rt.text_snippets[0].title == "A"
+        assert cfg_rt.text_snippets[1].title == "C"
+        assert cfg_rt.text_snippets[2].title == "A (2)"
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

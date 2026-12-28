@@ -219,6 +219,22 @@ void emocon_draw_icon_redo(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpoi
     cairo_stroke(cr);
 }
 
+void emocon_draw_icon_grip(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    const double xs[2] = { -2.0, 2.0 };
+    const double ys[3] = { -3.6, 0.0, 3.6 };
+    for (int ix = 0; ix < 2; ix++) {
+        for (int iy = 0; iy < 3; iy++) {
+            cairo_arc(cr, cx + xs[ix], cy + ys[iy], 1.15, 0, 2.0 * M_PI);
+            cairo_fill(cr);
+        }
+    }
+}
+
 void emocon_draw_chevron(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     int dir = GPOINTER_TO_INT(data);
     GdkRGBA c;

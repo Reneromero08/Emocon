@@ -31,8 +31,9 @@ static void on_sheet_close_clicked(GtkButton *btn, gpointer data) {
 static void on_sheet_pin_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
+    const char *pk = (strcmp(ctx->sheet_kind, "snippet_img") == 0) ? "snippet" : ctx->sheet_kind;
     char *ev = emocon_escape_tsv(ctx->sheet_val_id);
-    emocon_queue_cmdf(ctx, "PIN\t%s\t%s", ctx->sheet_kind, ev);
+    emocon_queue_cmdf(ctx, "PIN\t%s\t%s", pk, ev);
     g_free(ev);
 }
 
@@ -50,12 +51,41 @@ void emocon_on_sheet_pin_result(AppCtx *ctx, bool pinned) {
     }
     emocon_utf8_truncate(msg, sizeof(msg) - 1);
     gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
-    if (strcmp(ctx->page, "gifs") == 0) {
+    if (strcmp(ctx->page, "gifs") == 0 || strcmp(ctx->page, "snippets") == 0) {
         emocon_request_view(ctx, true);
     } else if (strcmp(ctx->page, "emoji") == 0 && ctx->query[0] == '\0'
         && strcmp(ctx->active_cat, EMOJI_CATS[0]) == 0) {
         emocon_request_recents(ctx);
     }
+}
+
+static void on_sheet_snip_move_top(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || !ctx->sheet_val_id) return;
+    char *et = emocon_escape_tsv(ctx->sheet_val_id);
+    g_free(ctx->pending_select_val_id);
+    ctx->pending_select_val_id = g_strdup(ctx->sheet_val_id);
+    emocon_queue_cmdf(ctx, "TOP_SNIP\t%s", et);
+    g_free(et);
+    emocon_dismiss_action_sheet(ctx);
+    emocon_request_view(ctx, true);
+}
+
+static void on_sheet_snip_step(GtkButton *btn, gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || !ctx->sheet_val_id) return;
+    int dir = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "step_dir"));
+    const char *filter_cat = (strcmp(ctx->page, "snippets") == 0 && ctx->query[0] == '\0')
+        ? ctx->active_cat : "All";
+    char *et = emocon_escape_tsv(ctx->sheet_val_id);
+    char *ec = emocon_escape_tsv(filter_cat);
+    g_free(ctx->pending_select_val_id);
+    ctx->pending_select_val_id = g_strdup(ctx->sheet_val_id);
+    emocon_queue_cmdf(ctx, "STEP_SNIP\t%s\t%s\t%d", et, ec, dir);
+    g_free(et);
+    g_free(ec);
+    emocon_request_view(ctx, true);
 }
 
 static void on_sheet_delete_snippet(GtkButton *btn, gpointer data) {
@@ -501,6 +531,33 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
         g_signal_connect(sbtn, "clicked", G_CALLBACK(on_sheet_save_meta), ctx);
         gtk_box_append(GTK_BOX(row2), sbtn);
         gtk_box_append(GTK_BOX(ctx->sheet_card), row2);
+
+        if (!is_clip) {
+            GtkWidget *row_ord = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+            gtk_box_set_homogeneous(GTK_BOX(row_ord), TRUE);
+
+            GtkWidget *top_btn = gtk_button_new_with_label("⤒ Top");
+            gtk_widget_add_css_class(top_btn, "emocon-settings-btn");
+            gtk_widget_set_can_focus(top_btn, FALSE);
+            g_signal_connect(top_btn, "clicked", G_CALLBACK(on_sheet_snip_move_top), ctx);
+            gtk_box_append(GTK_BOX(row_ord), top_btn);
+
+            GtkWidget *up_btn = gtk_button_new_with_label("↑ Up");
+            gtk_widget_add_css_class(up_btn, "emocon-settings-btn");
+            gtk_widget_set_can_focus(up_btn, FALSE);
+            g_object_set_data(G_OBJECT(up_btn), "step_dir", GINT_TO_POINTER(-1));
+            g_signal_connect(up_btn, "clicked", G_CALLBACK(on_sheet_snip_step), ctx);
+            gtk_box_append(GTK_BOX(row_ord), up_btn);
+
+            GtkWidget *dn_btn = gtk_button_new_with_label("↓ Down");
+            gtk_widget_add_css_class(dn_btn, "emocon-settings-btn");
+            gtk_widget_set_can_focus(dn_btn, FALSE);
+            g_object_set_data(G_OBJECT(dn_btn), "step_dir", GINT_TO_POINTER(1));
+            g_signal_connect(dn_btn, "clicked", G_CALLBACK(on_sheet_snip_step), ctx);
+            gtk_box_append(GTK_BOX(row_ord), dn_btn);
+
+            gtk_box_append(GTK_BOX(ctx->sheet_card), row_ord);
+        }
 
         g_free(tags_csv);
         g_free(cat_val);

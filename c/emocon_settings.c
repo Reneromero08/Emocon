@@ -1030,6 +1030,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
         { "Insert (stay / invert)", "Shift + Enter" },
         { "Switch main tab",        "Ctrl + 1–5 / Tab" },
         { "Switch sub-menu / tab",  "Ctrl + Shift + ←/→" },
+        { "Reorder snip",           "Ctrl + Shift + ↑/↓" },
         { "Pin, tones & tags",      "Right-click" },
         { "Clear search / hide",    "Esc" },
         { "Undo / Redo",            "Ctrl + Z / Y" },

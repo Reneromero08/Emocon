@@ -19,7 +19,7 @@ A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker
   - Captures copied text (untruncated on disk, bounded to a 50 MB unpinned cache budget with <= 122-byte RAM previews) and copied **images** (PNG thumbnails + dimensions).
   - Password-manager hints (`x-kde-passwordManagerHint`, `application/x-nspasteboard-concealed`) are skipped automatically.
   - Short text clips (<= 2 KB) insert zero-clipboard; images and large blobs (>2 KB) paste natively via `PasteClipboard()` (Mutter virtual keyboard on GNOME Wayland, `SendInput` on Windows, `CGEvent` `Cmd+V` on macOS — zero `xdotool`).
-  - Card footer icons to **Pin**, **Edit in your default text editor** (live-synced via `GFileMonitor` + content-addressed re-ID) / **Open image** (via Flatpak-safe XDG `OpenURI.OpenFile` portal), **Save as named snippet**, and **Move to Trash** (25-item Trash with Restore, Empty, and `Ctrl+Z`/`Ctrl+Y` Undo/Redo).
+  - Card footer icons to **Pin** (pinned snips always float to the top), **drag grip (`⋮⋮`)** to reorder cards or drop onto an assignable category chip (excluding `All`, `Clipboard`, and `Trash`), **Edit in your default text editor** (live-synced via `GFileMonitor` + content-addressed re-ID) / **Open image** (via Flatpak-safe XDG `OpenURI.OpenFile` portal), **Save as named snippet**, and **Move to Trash** (25-item Trash with Restore, Empty, and `Ctrl+Z`/`Ctrl+Y` Undo/Redo for adds, deletes, reorders, and category moves).
   - Optional **Clear clipboard on startup** toggle in Settings.
 - **Full skin-tone support** — All **330/330** tone-capable emojis (including `FE0F` variants like ✍️, ✌️, ☝️) support all 6 skin tones globally or per-emoji (remembered automatically from the right-click Action Sheet).
 - **Unified Emoji, Kaomoji, Symbols, GIFs & Snips** — Mixed **Pinned** and **Recently used** grid right on the front page, 470 kaomojis across 7 categories, 1,273 symbols, permanent local GIF Vault, and unlimited custom snippets.
@@ -69,7 +69,8 @@ make install-bridge                       # Install companion GNOME Shell Waylan
 | `Ctrl+Arrows` / `Up` `Down` | Move grid selection immediately on open (while keeping search bar focused) |
 | `Ctrl+1..5` / `Ctrl+Tab` | Switch between **Emoji / Kaomoji / Symbols / GIFs / Snips** tabs |
 | `Ctrl+Shift+←` / `→` | Switch emoji category, sub-menu chip, or Settings tab |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo snippet, clipboard, and GIF deletions (and adds) on Snips / GIFs tabs |
+| `Ctrl+Shift+↑` / `↓` | Reorder the selected snip up or down within its group *(or drag its `⋮⋮` grip / drop onto a category chip / right-click `⤒ Top`)* |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo snippet, clipboard, and GIF changes (adds, deletes, reorders, and category moves) on Snips / GIFs tabs |
 | `Ctrl+/` | Jump directly to the **Shortcuts** tab in Settings (or close it) |
 | `Right-click` | Open docked Action Sheet (Pin, per-emoji skin tone, tags, Online/Vault GIF save/copy/URL/open & metadata) |
 | `Drag GIF tile / drop .gif` | Drag any GIF directly into target apps (zero clipboard); drop `.gif` files onto Emocon to import |
