@@ -191,6 +191,7 @@ typedef struct {
     bool close_on_enter;
     bool pending_enter_pick;
     bool pending_enter_shift;
+    bool suppress_search_changed;
     bool always_on_top;
     bool keep_in_background;
     bool clipboard_enabled;

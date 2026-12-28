@@ -243,6 +243,62 @@ fn parse_ppm_header(raw: Vec<u8>) -> (i64, i64, u64) {
     (parse_i64_simple(tokens[1]), parse_i64_simple(tokens[2]), pos)
 }
 
+fn verify_emoji_tab_active_ppm(ppm_path: str, label: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let raw = try { std.sys.Fs.read(ppm_path)? } catch {
+        std.sys.IoError { .. } => {
+            print_err("FAIL: could not read tab-reset PPM screenshot")
+            return false
+        },
+    }
+    let (w, h, pos) = parse_ppm_header(raw)
+    if w < 320 || h < 100 {
+        print_err("FAIL: tab-reset PPM dimensions too small")
+        return false
+    }
+    // Top 5-tab bar spans y=[38..74], x=[14..346]. Tab 0 (Emoji) is leftmost (~[14..82]);
+    // other tabs (Kaomoji..Snips) occupy [88..346]. Active tab text uses crimson (#C81E32).
+    let emoji_red: u64 = 0
+    let other_red: u64 = 0
+    let y: i64 = 38
+    while y < 74 {
+        let x: i64 = 14
+        while x < w - 14 {
+            let off = pos + ((y * w + x) * 3).to_u64()
+            if off + 2 < raw.len() {
+                let r = raw[off].to_u64()
+                let g = raw[off + 1].to_u64()
+                let b = raw[off + 2].to_u64()
+                if r > 130 && r > g + 45 && r > b + 35 {
+                    if x < 84 { emoji_red += 1 }
+                    else if x >= 88 { other_red += 1 }
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+    if emoji_red < 8 || other_red > 4 {
+        let msg = "FAIL: expected default Emoji tab active on "
+        msg.push(label)
+        msg.push(" (emoji_red=")
+        msg.push(u64_str(emoji_red))
+        msg.push(", other_red=")
+        msg.push(u64_str(other_red))
+        msg.push(")")
+        print_err(msg)
+        return false
+    }
+    let ok_msg = "ok: Default Emoji tab active after close/reopen on "
+    ok_msg.push(label)
+    ok_msg.push(" (emoji_red=")
+    ok_msg.push(u64_str(emoji_red))
+    ok_msg.push(", other_red=")
+    ok_msg.push(u64_str(other_red))
+    ok_msg.push(")")
+    print_out(ok_msg)
+    true
+}
+
 fn verify_gif_animation_ppm(ppm1_path: str, ppm2_path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     let r1 = try { std.sys.Fs.read(ppm1_path)? } catch {
         std.sys.IoError { .. } => { print_err("FAIL: could not read gif frame 1 PPM"); return false },
@@ -941,7 +997,8 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                                     print_out("ok: Click stays open, Shift+Enter stays open, Enter selects & closes verified")
                                 }
                             }
-                            // 4) SIGUSR1 re-shows cleanly after Enter auto-close, then hides cleanly
+                            // 4) SIGUSR1 re-shows cleanly after Enter auto-close; then verify switching to Symbols + typing
+                            //    a query and closing resets BOTH the menu tab to default Emoji and the search bar to empty!
                             if ok {
                                 let _ = run_sh(hcmd)
                                 let wid_after_enter = find_wid_for_pid(pid2, 40)
@@ -951,13 +1008,45 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                                 } else if !check_geom_ok("ReshowAfterEnterClose", get_win_geom(wid_after_enter)) {
                                     ok = false
                                 } else {
-                                    let _ = run_sh(hcmd)
-                                    sleep_ms(350)
+                                    sleep_ms(200)
+                                    let _ = run_sh("xdotool key ctrl+3")
+                                    sleep_ms(180)
+                                    let _ = run_sh("xdotool type --delay 15 arrow")
+                                    sleep_ms(220)
+                                    // Close via Enter on Symbols search hit -> resets tab to Emoji & clears search!
+                                    let _ = run_sh("xdotool key Return")
+                                    sleep_ms(400)
                                     if !find_wid_for_pid(pid2, 4).is_empty() {
-                                        print_err("FAIL: SIGUSR1 did not hide window")
+                                        print_err("FAIL: Enter on Symbols search did not close window")
                                         ok = false
-                                    } else {
-                                        print_out("ok: SIGUSR1 background hide/re-show + cache rebuild verified")
+                                    }
+                                    if ok {
+                                        let _ = run_sh(hcmd)
+                                        let wid_reset = find_wid_for_pid(pid2, 40)
+                                        if wid_reset.is_empty() {
+                                            print_err("FAIL: SIGUSR1 did not re-show window after Symbols+search close")
+                                            ok = false
+                                        } else if !check_geom_ok("ReshowResetToEmoji", get_win_geom(wid_reset)) {
+                                            ok = false
+                                        } else {
+                                            sleep_ms(250)
+                                            let reset_ppm = std.path.join(tmp, "reset_emoji_tab.ppm")
+                                            capture_ppm(wid_reset, reset_ppm)
+                                            if !verify_emoji_tab_active_ppm(reset_ppm, "ReshowResetToEmoji") {
+                                                ok = false
+                                            }
+                                            // If search bar was cleared on close, a SINGLE Esc hides immediately (no 3-stage needed)
+                                            if ok {
+                                                let _ = run_sh("xdotool key Escape")
+                                                sleep_ms(350)
+                                                if !find_wid_for_pid(pid2, 4).is_empty() {
+                                                    print_err("FAIL: Search bar was not cleared on close (single Esc did not hide)")
+                                                    ok = false
+                                                } else {
+                                                    print_out("ok: Close resets tab to default Emoji & clears search bar (1-Esc hide + SIGUSR1 verified)")
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

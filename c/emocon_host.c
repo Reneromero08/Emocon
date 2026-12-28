@@ -2555,6 +2555,7 @@ static gboolean search_debounce_cb(gpointer data) {
 
 static void on_search_changed(GtkEditable *ed, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
+    if (ctx->suppress_search_changed) return;
     ctx->pending_enter_pick = false;
     const char *t = gtk_editable_get_text(ed);
     bool has = (t && t[0] != '\0');
@@ -2609,6 +2610,58 @@ static gboolean bg_idle_trim_cb(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static void reset_to_default_on_hide(AppCtx *ctx) {
+    if (!ctx) return;
+    if (ctx->search_debounce_id) {
+        g_source_remove(ctx->search_debounce_id);
+        ctx->search_debounce_id = 0;
+    }
+    ctx->gif_online_search_deferred = false;
+    bool was_overlay = (ctx->in_settings || ctx->in_shortcuts);
+    bool need_reset = was_overlay
+        || strcmp(ctx->page, "emoji") != 0
+        || strcmp(ctx->active_cat, EMOJI_CATS[0]) != 0
+        || ctx->query[0] != '\0';
+    if (!need_reset) {
+        if (ctx->scroll) {
+            GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ctx->scroll));
+            if (adj) gtk_adjustment_set_value(adj, 0.0);
+        }
+        return;
+    }
+
+    if (was_overlay) {
+        emocon_commit_pending_gif_api_draft(ctx);
+        ctx->gif_api_editing = false;
+        if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
+        ctx->in_settings = false;
+        ctx->in_shortcuts = false;
+        if (ctx->settings_btn) gtk_widget_remove_css_class(ctx->settings_btn, "active");
+        if (ctx->stack) gtk_stack_set_visible_child_name(GTK_STACK(ctx->stack), "main");
+    }
+
+    emocon_gif_reset_online_view(ctx);
+    snprintf(ctx->page, sizeof(ctx->page), "emoji");
+    snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", EMOJI_CATS[0]);
+    ctx->query[0] = '\0';
+
+    if (ctx->search_entry) {
+        ctx->suppress_search_changed = true;
+        gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), "");
+        ctx->suppress_search_changed = false;
+        gtk_entry_set_icon_from_icon_name(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, NULL);
+        gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, FALSE);
+        gtk_widget_set_visible(ctx->search_entry, TRUE);
+    }
+    if (ctx->cat_bar) gtk_widget_set_visible(ctx->cat_bar, TRUE);
+    if (ctx->chip_bar) gtk_widget_set_visible(ctx->chip_bar, FALSE);
+    if (ctx->tone_bar) gtk_widget_set_visible(ctx->tone_bar, FALSE);
+    emocon_update_tab_indicators(ctx);
+    emocon_update_cat_indicators(ctx);
+    ctx->view_needs_reload = false;
+    emocon_request_view(ctx, false);
+}
+
 void emocon_hide_or_quit(AppCtx *ctx) {
     if (!ctx->running) return;
     ctx->pending_enter_pick = false;
@@ -2628,7 +2681,6 @@ void emocon_hide_or_quit(AppCtx *ctx) {
     if (ctx->gif_online_debounce_id) {
         g_source_remove(ctx->gif_online_debounce_id);
         ctx->gif_online_debounce_id = 0;
-        ctx->gif_online_search_deferred = true;
     }
     emocon_flush_pending_edit(ctx);
     if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
@@ -2654,6 +2706,8 @@ void emocon_hide_or_quit(AppCtx *ctx) {
         ctx->esc_cleared_search = false;
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
         gtk_widget_set_visible(ctx->win, FALSE);
+        /* Reset search bar & active menu tab back to default Emoji while hidden so next open is fresh */
+        reset_to_default_on_hide(ctx);
         /* GTK4 destroys and recreates the GdkX11Surface across hide/show; clear stale XID */
         ctx->xid = 0;
         ctx->pos_applied = false;
