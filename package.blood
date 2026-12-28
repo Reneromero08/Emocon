@@ -1,6 +1,7 @@
 Package {
     name: "emocon",
     entry: "emocon.main",
+    src: "src",
     ffi: Ffi {
         symbols: ["emocon_host_*", "emocon_blood_*"],
         linux: Link {

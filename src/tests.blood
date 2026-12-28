@@ -2018,6 +2018,9 @@ test "blood_placement_formatting_system_and_repo_checks" {
         assert !check_c_source_rules("c/emocon_host.c", bad_app).is_empty()
         assert !check_c_source_rules("c/emocon_host.c", "gdk_clipboard_set_text(cb, \"hi\");\n").is_empty()
         assert check_c_source_rules("c/emocon_host.c", "emocon_gif_discard_pending_restore(ctx);\ngdk_clipboard_set_text(cb, \"hi\");\n").is_empty()
+        assert !check_c_source_rules("c/emocon_host.c", "emocon_bridge_focus_last();\nemocon_ibus_restore_sync();\n").is_empty()
+        assert check_c_source_rules("c/emocon_host.c", "if (!emocon_ibus_has_pending()) {\n    emocon_ibus_restore_sync();\n}\n").is_empty()
+        assert check_c_source_rules("c/emocon_host.c", "ctx->running = false;\nemocon_ibus_restore_sync();\n").is_empty()
         assert !check_c_source_rules("c/emocon_settings.c", "gtk_editable_set_text(e, ctx->gif_api_key);\n").is_empty()
         let bad_css = ".x { color: #0078"
         bad_css.push("d4; }\n")

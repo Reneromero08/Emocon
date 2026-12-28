@@ -5,6 +5,7 @@
 
 bool emocon_ibus_init(void);
 bool emocon_ibus_commit(const char *utf8_text);
+bool emocon_ibus_has_pending(void);
 void emocon_ibus_restore_sync(void);
 bool emocon_bridge_focus_last(void);
 bool emocon_bridge_paste_clipboard(void);

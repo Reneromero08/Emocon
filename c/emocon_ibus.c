@@ -20,7 +20,9 @@ static GDBusConnection *g_session_bus = NULL;
 static GQueue g_queue = G_QUEUE_INIT;
 static char g_prev_engine[128] = "xkb:us::eng";
 static bool g_prev_engine_loaded = false;
+static bool g_engine_active_or_pending = false;
 static guint g_restore_id = 0;
+static guint g_queue_expire_id = 0;
 
 static GDBusConnection *get_session_bus(void) {
     if (g_session_bus && !g_dbus_connection_is_closed(g_session_bus)) {
@@ -103,14 +105,35 @@ static gboolean restore_prev_cb(gpointer user_data) {
     (void)user_data;
     g_restore_id = 0;
     if (!g_queue_is_empty(&g_queue)) return G_SOURCE_REMOVE;
+    g_active_engine = NULL;
+    g_engine_active_or_pending = false;
     if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine[0]) {
         ibus_bus_set_global_engine_async(g_bus, g_prev_engine, -1, NULL, NULL, NULL);
     }
     return G_SOURCE_REMOVE;
 }
 
+static gboolean expire_queue_cb(gpointer user_data) {
+    (void)user_data;
+    g_queue_expire_id = 0;
+    /* Drop undelivered queued text after 1.5s so stale picks never burst out later */
+    g_queue_clear_full(&g_queue, g_free);
+    if (g_engine_active_or_pending && !g_restore_id) {
+        g_active_engine = NULL;
+        g_engine_active_or_pending = false;
+        if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine[0]) {
+            ibus_bus_set_global_engine_async(g_bus, g_prev_engine, -1, NULL, NULL, NULL);
+        }
+    }
+    return G_SOURCE_REMOVE;
+}
+
 static void flush_queue(void) {
     if (!g_active_engine || g_queue_is_empty(&g_queue)) return;
+    if (g_queue_expire_id) {
+        g_source_remove(g_queue_expire_id);
+        g_queue_expire_id = 0;
+    }
     while (!g_queue_is_empty(&g_queue)) {
         char *txt = (char *)g_queue_pop_head(&g_queue);
         if (txt) {
@@ -123,7 +146,7 @@ static void flush_queue(void) {
         g_source_remove(g_restore_id);
         g_restore_id = 0;
     }
-    g_restore_id = g_timeout_add(400, restore_prev_cb, NULL);
+    g_restore_id = g_timeout_add(200, restore_prev_cb, NULL);
 }
 
 static void on_engine_enable(IBusEngine *engine) {
@@ -151,6 +174,7 @@ static IBusEngine *on_create_engine(IBusFactory *factory, const gchar *name, gpo
     g_signal_connect(eng, "enable", G_CALLBACK(on_engine_enable), NULL);
     g_signal_connect(eng, "focus-in", G_CALLBACK(on_engine_focus_in), NULL);
     g_signal_connect(eng, "disable", G_CALLBACK(on_engine_disable), NULL);
+    g_signal_connect(eng, "destroy", G_CALLBACK(on_engine_disable), NULL);
     return eng;
 }
 
@@ -236,6 +260,7 @@ bool emocon_ibus_commit(const char *utf8_text) {
         g_source_remove(g_restore_id);
         g_restore_id = 0;
     }
+    g_engine_active_or_pending = true;
     if (g_active_engine) {
         g_queue_push_tail(&g_queue, g_strdup(utf8_text));
         flush_queue();
@@ -246,11 +271,32 @@ bool emocon_ibus_commit(const char *utf8_text) {
         g_prev_engine_loaded = true;
     }
     g_queue_push_tail(&g_queue, g_strdup(utf8_text));
+    if (g_queue_expire_id) {
+        g_source_remove(g_queue_expire_id);
+        g_queue_expire_id = 0;
+    }
+    g_queue_expire_id = g_timeout_add(1500, expire_queue_cb, NULL);
     ibus_bus_set_global_engine_async(g_bus, EMOCON_ENGINE_NAME, -1, NULL, NULL, NULL);
     return true;
 }
 
+bool emocon_ibus_has_pending(void) {
+    return !g_queue_is_empty(&g_queue) || g_restore_id != 0;
+}
+
 void emocon_ibus_restore_sync(void) {
+    if (g_restore_id) {
+        g_source_remove(g_restore_id);
+        g_restore_id = 0;
+    }
+    if (g_queue_expire_id) {
+        g_source_remove(g_queue_expire_id);
+        g_queue_expire_id = 0;
+    }
+    g_queue_clear_full(&g_queue, g_free);
+    if (!g_engine_active_or_pending) return;
+    g_active_engine = NULL;
+    g_engine_active_or_pending = false;
     if (!g_bus || !ibus_bus_is_connected(g_bus)) return;
     if (g_prev_engine[0]) {
         ibus_bus_set_global_engine(g_bus, g_prev_engine);

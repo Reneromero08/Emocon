@@ -365,16 +365,50 @@ static gboolean remap_after_search_cb(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+typedef struct {
+    AppCtx *ctx;
+    int ticks;
+} QuitAfterIbus;
+
+static gboolean quit_after_ibus_cb(gpointer data) {
+    QuitAfterIbus *q = (QuitAfterIbus *)data;
+    if (!q || !q->ctx || !q->ctx->running) {
+        g_free(q);
+        return G_SOURCE_REMOVE;
+    }
+    q->ticks++;
+    if (!emocon_ibus_has_pending() || q->ticks >= 24) {
+        AppCtx *ctx = q->ctx;
+        g_free(q);
+        emocon_quit(ctx);
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static bool hide_window_to_bg(AppCtx *ctx);
+
 static gboolean commit_after_unmap_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
-    emocon_ibus_commit(job->text);
     AppCtx *ctx = job->ctx;
     bool should_close = job->should_close;
+    if (ctx && ctx->running) {
+        emocon_ibus_commit(job->text);
+    }
     g_free(job->text);
     g_free(job);
+    if (!ctx || !ctx->running) return G_SOURCE_REMOVE;
     if (should_close) {
         ctx->restoring_focus = false;
-        emocon_hide_or_quit(ctx);
+        if (ctx->keep_in_background) {
+            hide_window_to_bg(ctx);
+        } else if (emocon_ibus_has_pending()) {
+            QuitAfterIbus *q = g_new0(QuitAfterIbus, 1);
+            q->ctx = ctx;
+            g_timeout_add(25, quit_after_ibus_cb, q);
+        } else {
+            emocon_quit(ctx);
+        }
         return G_SOURCE_REMOVE;
     }
     if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
@@ -385,18 +419,51 @@ static gboolean commit_after_unmap_cb(gpointer data) {
 static gboolean commit_after_bridge_focus_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
     AppCtx *ctx = job->ctx;
-    bool should_close = job->should_close;
-    emocon_ibus_commit(job->text);
+    bool should_quit = job->should_close;
+    if (ctx && ctx->running) {
+        emocon_ibus_commit(job->text);
+    }
     g_free(job->text);
     g_free(job);
-    if (ctx && ctx->running && should_close) {
-        emocon_hide_or_quit(ctx);
+    if (ctx && ctx->running && should_quit) {
+        if (emocon_ibus_has_pending()) {
+            QuitAfterIbus *q = g_new0(QuitAfterIbus, 1);
+            q->ctx = ctx;
+            g_timeout_add(25, quit_after_ibus_cb, q);
+        } else {
+            emocon_quit(ctx);
+        }
     }
     return G_SOURCE_REMOVE;
 }
 
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
     if (!chars || !*chars || getenv("EMOCON_SELFTEST")) return;
+    if (should_close) {
+        /* Hide Emocon BEFORE committing so surface teardown and IBus engine restore
+         * never race with XWayland focus transfer or abort an async IBus commit. */
+        if (ctx->keep_in_background) {
+            bool focused = hide_window_to_bg(ctx);
+            DeliverJob *job = g_new0(DeliverJob, 1);
+            job->ctx = ctx;
+            job->text = g_strdup(chars);
+            job->should_close = false; /* already hidden in background */
+            g_timeout_add(focused ? 45 : 75, commit_after_bridge_focus_cb, job);
+            return;
+        }
+        ctx->search_active = false;
+        ctx->esc_cleared_search = false;
+        gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+        if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
+        gtk_widget_set_visible(ctx->win, FALSE);
+        bool focused = emocon_bridge_focus_last();
+        DeliverJob *job = g_new0(DeliverJob, 1);
+        job->ctx = ctx;
+        job->text = g_strdup(chars);
+        job->should_close = true; /* quit after commit settles */
+        g_timeout_add(focused ? 45 : 75, commit_after_bridge_focus_cb, job);
+        return;
+    }
     if (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win))) {
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
@@ -406,7 +473,7 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
             DeliverJob *job = g_new0(DeliverJob, 1);
             job->ctx = ctx;
             job->text = g_strdup(chars);
-            job->should_close = should_close;
+            job->should_close = false;
             /* Give Wayland/Mutter ~45ms to deliver keyboard + text-input-v3 focus
              * back to the target app so the very first click never drops. */
             g_timeout_add(45, commit_after_bridge_focus_cb, job);
@@ -420,13 +487,12 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
             DeliverJob *job = g_new0(DeliverJob, 1);
             job->ctx = ctx;
             job->text = g_strdup(chars);
-            job->should_close = should_close;
+            job->should_close = false;
             g_timeout_add(75, commit_after_unmap_cb, job);
             return;
         }
     }
     emocon_ibus_commit(chars);
-    if (should_close) emocon_hide_or_quit(ctx);
 }
 
 /* ---- Grid cells & section builder ---- */
@@ -1180,13 +1246,15 @@ static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool via_enter, bool 
         deliver_clip_image(d->ctx, d->chars, should_close);
         return;
     }
+    AppCtx *ctx = d->ctx;
+    bool was_default_emoji = (strcmp(ctx->page, "emoji") == 0 && ctx->query[0] == '\0'
+        && strcmp(ctx->active_cat, EMOJI_CATS[0]) == 0);
     char *ev = emocon_escape_tsv(d->val_id);
-    emocon_queue_cmdf(d->ctx, "RECENT\t%s\t%s", d->kind, ev);
+    emocon_queue_cmdf(ctx, "RECENT\t%s\t%s", d->kind, ev);
     g_free(ev);
-    emocon_deliver_text(d->ctx, d->chars, should_close);
-    if (strcmp(d->ctx->page, "emoji") == 0 && d->ctx->query[0] == '\0'
-        && strcmp(d->ctx->active_cat, EMOJI_CATS[0]) == 0) {
-        emocon_request_recents(d->ctx);
+    emocon_deliver_text(ctx, d->chars, should_close);
+    if (was_default_emoji && (!should_close || ctx->keep_in_background)) {
+        emocon_request_recents(ctx);
     }
 }
 
@@ -2680,8 +2748,8 @@ static void reset_to_default_on_hide(AppCtx *ctx) {
     emocon_request_view(ctx, false);
 }
 
-void emocon_hide_or_quit(AppCtx *ctx) {
-    if (!ctx->running) return;
+static bool hide_window_to_bg(AppCtx *ctx) {
+    if (!ctx || !ctx->running) return false;
     ctx->pending_enter_pick = false;
     ctx->show_generation++;
     if (ctx->post_paste_close_id) {
@@ -2701,40 +2769,68 @@ void emocon_hide_or_quit(AppCtx *ctx) {
         ctx->gif_online_debounce_id = 0;
     }
     emocon_flush_pending_edit(ctx);
-    if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
-        emocon_gif_pause_all(ctx, true);
-        if (ctx->tick_id) {
-            /* Zero timer wakeups while sleeping in background */
-            g_source_remove(ctx->tick_id);
-            ctx->tick_id = 0;
-        }
-        if (ctx->view_pump) {
-            ctx->view_needs_reload = true;
-            cancel_view_pump(ctx);
-        }
-        /* Defer thumbnail eviction & glibc heap trim by 2s so rapid toggles stay ~4-6ms
-         * while long-running background idle drops RAM by ~11 MB at 0.00 wakeups/sec. */
-        ctx->hotkey_checked = false;
-        if (ctx->bg_trim_id) g_source_remove(ctx->bg_trim_id);
-        ctx->bg_trim_id = g_timeout_add_seconds(2, bg_idle_trim_cb, ctx);
-        emocon_save_window_geometry(ctx);
-        emocon_dismiss_action_sheet(ctx);
-        gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
-        ctx->search_active = false;
-        ctx->esc_cleared_search = false;
-        if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
-        gtk_widget_set_visible(ctx->win, FALSE);
-        /* Reset search bar & active menu tab back to default Emoji while hidden so next open is fresh */
-        reset_to_default_on_hide(ctx);
-        /* GTK4 destroys and recreates the GdkX11Surface across hide/show; clear stale XID */
-        ctx->xid = 0;
-        ctx->pos_applied = false;
-        ctx->pos_settled = false;
-        ctx->has_init_target = false;
-        emocon_bridge_focus_last();
+    emocon_gif_pause_all(ctx, true);
+    if (ctx->tick_id) {
+        /* Zero timer wakeups while sleeping in background */
+        g_source_remove(ctx->tick_id);
+        ctx->tick_id = 0;
+    }
+    if (ctx->view_pump) {
+        ctx->view_needs_reload = true;
+        cancel_view_pump(ctx);
+    }
+    /* Defer thumbnail eviction & glibc heap trim by 2s so rapid toggles stay ~4-6ms
+     * while long-running background idle drops RAM by ~11 MB at 0.00 wakeups/sec. */
+    ctx->hotkey_checked = false;
+    if (ctx->bg_trim_id) g_source_remove(ctx->bg_trim_id);
+    ctx->bg_trim_id = g_timeout_add_seconds(2, bg_idle_trim_cb, ctx);
+    emocon_save_window_geometry(ctx);
+    emocon_dismiss_action_sheet(ctx);
+    gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+    ctx->search_active = false;
+    ctx->esc_cleared_search = false;
+    if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
+    gtk_widget_set_visible(ctx->win, FALSE);
+    /* Reset search bar & active menu tab back to default Emoji while hidden so next open is fresh */
+    reset_to_default_on_hide(ctx);
+    /* GTK4 destroys and recreates the GdkX11Surface across hide/show; clear stale XID */
+    ctx->xid = 0;
+    ctx->pos_applied = false;
+    ctx->pos_settled = false;
+    ctx->has_init_target = false;
+    bool focused = emocon_bridge_focus_last();
+    /* Never abort an in-flight async IBus commit (e.g. XWayland web browser); let restore_prev_cb finish cleanly */
+    if (!emocon_ibus_has_pending()) {
         emocon_ibus_restore_sync();
+    }
+    return focused;
+}
+
+void emocon_hide_or_quit(AppCtx *ctx) {
+    if (!ctx->running) return;
+    if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
+        hide_window_to_bg(ctx);
         return;
     }
+    ctx->pending_enter_pick = false;
+    ctx->show_generation++;
+    if (ctx->post_paste_close_id) {
+        g_source_remove(ctx->post_paste_close_id);
+        ctx->post_paste_close_id = 0;
+    }
+    if (ctx->activate_map_id) {
+        g_source_remove(ctx->activate_map_id);
+        ctx->activate_map_id = 0;
+    }
+    if (ctx->reinforce_pos_id) {
+        g_source_remove(ctx->reinforce_pos_id);
+        ctx->reinforce_pos_id = 0;
+    }
+    if (ctx->gif_online_debounce_id) {
+        g_source_remove(ctx->gif_online_debounce_id);
+        ctx->gif_online_debounce_id = 0;
+    }
+    emocon_flush_pending_edit(ctx);
     emocon_quit(ctx);
 }
 

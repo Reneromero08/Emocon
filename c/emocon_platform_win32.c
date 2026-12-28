@@ -180,6 +180,8 @@ bool emocon_ibus_commit(const char *utf8_text) {
     return sent > 0;
 }
 
+bool emocon_ibus_has_pending(void) { return false; }
+
 void emocon_ibus_restore_sync(void) {}
 
 bool emocon_bridge_focus_last(void) {

@@ -156,6 +156,24 @@ pub fn check_c_source_rules(rel_path: str, content: str) -> Vec<str> {
             errs.push(move m)
         }
 
+        if rel_path == "c/emocon_host.c" && ln.contains("emocon_ibus_restore_sync(") {
+            let start = if i >= 4 { i - 4 } else { 0 }
+            let guarded = false
+            let k = start
+            while k <= i {
+                let ctx_ln = lines[k]
+                if ctx_ln.contains("emocon_ibus_has_pending") || ctx_ln.contains("ctx->running = false") {
+                    guarded = true
+                    break
+                }
+                k += 1
+            }
+            if !guarded {
+                let m = "FAIL: Unguarded emocon_ibus_restore_sync() in "; m.push(rel_path); m.push(":"); m.push(lno); m.push(" (can abort async XWayland IBus commits)")
+                errs.push(move m)
+            }
+        }
+
         if ln.contains("gdk_clipboard_set_") {
             let start = if i >= 12 { i - 12 } else { 0 }
             let guarded = false
