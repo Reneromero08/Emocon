@@ -38,6 +38,8 @@ pub struct Config {
     pub close_on_enter: bool = true
     pub always_on_top: bool = true
     pub keep_in_background: bool = true
+    pub snips_hotkey_enabled: bool = true
+    pub snips_hotkey_synced: bool = false
     pub clipboard_enabled: bool = true
     pub clipboard_clear_on_startup: bool = false
     pub clipboard_limit: u64 = 25

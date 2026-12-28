@@ -52,6 +52,7 @@ typedef struct {
     goffset edit_last_size;
     guint tick_id;
     guint sigusr1_id;
+    guint sigusr2_id;
     guint edit_debounce_id;
     guint clip_suppress_id;
     guint post_paste_close_id;
@@ -159,6 +160,7 @@ typedef struct {
     GtkWidget *sw_close_on_enter;
     GtkWidget *sw_always_on_top;
     GtkWidget *sw_hotkey;
+    GtkWidget *sw_snips_hotkey;
     GtkWidget *sw_bg;
     GtkWidget *sw_clipboard;
     GtkWidget *sw_clip_clear_startup;
@@ -194,6 +196,7 @@ typedef struct {
     bool suppress_search_changed;
     bool always_on_top;
     bool keep_in_background;
+    bool snips_hotkey_enabled;
     bool clipboard_enabled;
     bool clipboard_clear_on_startup;
     char gif_paste_mode[16];
@@ -345,7 +348,7 @@ void emocon_gif_cleanup(AppCtx *ctx);
 
 /* Settings view (4 top tabs, lazy-built) (emocon_settings.c) */
 void emocon_sync_settings_ui(AppCtx *ctx);
-void emocon_apply_hotkey_state(AppCtx *ctx, bool bound, const char *status_msg);
+void emocon_apply_hotkey_state(AppCtx *ctx, bool main_bound, bool snips_bound, const char *status_msg);
 void emocon_show_settings(AppCtx *ctx);
 void emocon_show_settings_tab(AppCtx *ctx, const char *tab);
 void emocon_step_settings_tab(AppCtx *ctx, int dir);

@@ -182,6 +182,7 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("close_on_enter="); b.push_str(if cfg.close_on_enter { "1\n" } else { "0\n" })
     b.push_str("always_on_top="); b.push_str(if cfg.always_on_top { "1\n" } else { "0\n" })
     b.push_str("keep_in_background="); b.push_str(if cfg.keep_in_background { "1\n" } else { "0\n" })
+    b.push_str("snips_hotkey_enabled="); b.push_str(if cfg.snips_hotkey_enabled { "1\n" } else { "0\n" })
     b.push_str("clipboard_enabled="); b.push_str(if cfg.clipboard_enabled { "1\n" } else { "0\n" })
     b.push_str("clipboard_clear_on_startup="); b.push_str(if cfg.clipboard_clear_on_startup { "1\n" } else { "0\n" })
     b.push_str("gif_paste_mode="); b.push_str(cfg.gif_paste_mode); b.push_str("\n")
@@ -783,6 +784,8 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         cfg.always_on_top = (val == "1" || val == "true")
     } else if key == "keep_in_background" {
         cfg.keep_in_background = (val == "1" || val == "true")
+    } else if key == "snips_hotkey_enabled" {
+        cfg.snips_hotkey_enabled = (val == "1" || val == "true")
     } else if key == "clipboard_enabled" {
         cfg.clipboard_enabled = (val == "1" || val == "true")
     } else if key == "clipboard_clear_on_startup" {
@@ -1568,18 +1571,84 @@ pub fn handle_host_cmd(
 }
 
 pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_idx: ClipIndex, mut gif_idx: GifIndex, mut undo_st: UndoState, raw: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, EmoconHost } {
+    let no_gsettings = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
     if raw == "SYS_CHECK_HOTKEY" {
-        let bound = if check_gnome_hotkey_bound() { "1" } else { "0" }
-        EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATE"), std.bytes.of_str(bound))
+        let main_b = if no_gsettings { "0" } else if check_gnome_hotkey_bound() { "1" } else { "0" }
+        let snips_b = if no_gsettings {
+            if cfg.snips_hotkey_enabled { "1" } else { "0" }
+        } else if check_gnome_snips_hotkey_bound() {
+            "1"
+        } else {
+            "0"
+        }
+        let resp = main_b.clone()
+        resp.push("\t")
+        resp.push(snips_b)
+        EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATE"), std.bytes.of_str(resp))
         return
     }
     if raw.starts_with("SYS_SET_HOTKEY\t") {
         let parts = raw.split("\t")
         let enable = (parts.len() >= 2 && parts[1] == "1")
         let logo = if parts.len() >= 3 { unescape_tsv(parts[2]) } else { "assets/emocon.svg" }
-        let msg = install_launcher_and_shortcut(enable, logo)
-        let bound = if enable { check_gnome_hotkey_bound() } else { false }
-        let resp = if bound { "1\t" } else { "0\t" }
+        let msg = if no_gsettings {
+            if enable { "Super+. / Super+; shortcut enabled ✓" } else { "Global shortcut disabled" }
+        } else {
+            let m = install_launcher_and_shortcut(enable, logo)
+            if enable && cfg.snips_hotkey_enabled && !check_gnome_snips_hotkey_bound() {
+                let _ = install_snips_shortcut(true)
+                cfg.snips_hotkey_synced = true
+                let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+            }
+            m
+        }
+        let main_bound = if no_gsettings { enable } else if enable { check_gnome_hotkey_bound() } else { false }
+        let snips_bound = if no_gsettings { cfg.snips_hotkey_enabled } else { check_gnome_snips_hotkey_bound() }
+        let resp = if main_bound { "1\t" } else { "0\t" }
+        resp.push(if snips_bound { "1\t" } else { "0\t" })
+        resp.push(msg)
+        EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATUS"), std.bytes.of_str(resp))
+        return
+    }
+    if raw.starts_with("SYS_SET_SNIPS_HOTKEY\t") {
+        let parts = raw.split("\t")
+        let enable = (parts.len() >= 2 && parts[1] == "1")
+        cfg.snips_hotkey_enabled = enable
+        cfg.snips_hotkey_synced = true
+        let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+        let msg = if no_gsettings {
+            if enable { "Super+V Snips shortcut enabled ✓" } else { "Super+V Snips shortcut disabled" }
+        } else {
+            install_snips_shortcut(enable)
+        }
+        let main_bound = if no_gsettings { false } else { check_gnome_hotkey_bound() }
+        let snips_bound = if no_gsettings { enable } else if enable { check_gnome_snips_hotkey_bound() } else { false }
+        let resp = if main_bound { "1\t" } else { "0\t" }
+        resp.push(if snips_bound { "1\t" } else { "0\t" })
+        resp.push(msg)
+        EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATUS"), std.bytes.of_str(resp))
+        return
+    }
+    if raw.starts_with("SYS_REINSTALL_LAUNCHER\t") {
+        let parts = raw.split("\t")
+        let logo = if parts.len() >= 2 { unescape_tsv(parts[1]) } else { "assets/emocon.svg" }
+        let msg = if no_gsettings {
+            if cfg.snips_hotkey_enabled { "Super+. / Super+; & Super+V shortcuts enabled ✓" } else { "Super+. / Super+; shortcut enabled ✓" }
+        } else {
+            let m = install_launcher_and_shortcut(true, logo)
+            if cfg.snips_hotkey_enabled {
+                let _ = install_snips_shortcut(true)
+                cfg.snips_hotkey_synced = true
+                let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+                "Super+. / Super+; & Super+V shortcuts enabled ✓"
+            } else {
+                m
+            }
+        }
+        let main_bound = if no_gsettings { true } else { check_gnome_hotkey_bound() }
+        let snips_bound = if no_gsettings { cfg.snips_hotkey_enabled } else { check_gnome_snips_hotkey_bound() }
+        let resp = if main_bound { "1\t" } else { "0\t" }
+        resp.push(if snips_bound { "1\t" } else { "0\t" })
         resp.push(msg)
         EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATUS"), std.bytes.of_str(resp))
         return

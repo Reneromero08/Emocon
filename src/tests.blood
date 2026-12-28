@@ -2120,6 +2120,92 @@ test "close_on_enter_default_policy_and_persistence" {
     }
 }
 
+test "snips_super_v_shortcut_default_and_gsettings_merge" {
+    provide { std.sys.Host } {
+        // 1. Default config enables Super+V Snips shortcut and upgrades legacy config.json cleanly
+        let def = sanitize_config(Config {})
+        assert def.snips_hotkey_enabled
+        assert !def.snips_hotkey_synced
+        let legacy_json = "{\"theme\":\"dark\",\"keep_in_background\":true}"
+        let legacy_cfg = try { std.json.decode<Config>(legacy_json)? } catch {
+            std.json.Bad { .. } => { assert false; return },
+        }
+        assert legacy_cfg.snips_hotkey_enabled
+        assert !legacy_cfg.snips_hotkey_synced
+
+        // 2. Toggle script supports both --snips (SIGUSR2) and default (SIGUSR1) + cold-start passthrough
+        let script = build_toggle_script("/dir with spaces/Emocon")
+        assert script.contains("\"$1\" = \"--snips\"")
+        assert script.contains("pkill -USR2 -x emocon-blood")
+        assert script.contains("pkill -USR1 -x emocon-blood")
+        assert script.contains("cd '/dir with spaces/Emocon'")
+        assert script.contains("exec ./emocon-blood \"$@\"")
+        assert build_snips_gnome_command("/home/u/.local/bin/emocon-toggle") == "/home/u/.local/bin/emocon-toggle --snips"
+        assert build_snips_gnome_command("/home/my user/.local/bin/emocon-toggle") == "\"/home/my user/.local/bin/emocon-toggle\" --snips"
+
+        // 3. GNOME gsettings list parser/merger preserves third-party custom keybindings & toggles <Super>v safely
+        assert parse_gsettings_str_list("@as []").is_empty()
+        assert parse_gsettings_str_list("[]").is_empty()
+        let existing_kb = "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-period/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/nautilus-sidebar-toggle/']"
+        let with_snips = gsettings_list_add(existing_kb, GNOME_KB_SNIPS, false)
+        assert with_snips.contains("nautilus-sidebar-toggle")
+        assert with_snips.contains("emoji-picker-period")
+        assert with_snips.contains(GNOME_KB_SNIPS)
+        // Idempotent: adding again never duplicates
+        assert gsettings_list_add(with_snips, GNOME_KB_SNIPS, false) == with_snips
+        // Removing emocon-snips keeps all other custom bindings intact
+        let without_snips = gsettings_list_remove(with_snips, GNOME_KB_SNIPS, false)
+        assert without_snips.contains("nautilus-sidebar-toggle")
+        assert without_snips.contains("emoji-picker-period")
+        assert !without_snips.contains(GNOME_KB_SNIPS)
+        // Removing <Super>v from GNOME Shell toggle-message-tray preserves <Super>m (case-insensitive)
+        let tray_stripped = gsettings_list_remove("['<Super>v', '<Super>m']", "<Super>v", true)
+        assert tray_stripped == "['<Super>m']"
+        assert gsettings_list_remove("['<Super>V', '<Super>m']", "<Super>v", true) == "['<Super>m']"
+        assert gsettings_list_remove("['<Super>v']", "<Super>v", true) == "[]"
+        // Restoring <Super>v prepends it cleanly without duplicating
+        let tray_restored = gsettings_list_prepend(tray_stripped, "<Super>v", true)
+        assert tray_restored == "['<Super>v', '<Super>m']"
+        assert gsettings_list_prepend(tray_restored, "<Super>v", true) == tray_restored
+
+        // 4. Isolated temp-home installer & config KV persistence round-trip
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-snips-kb-"
+        tmp.push(pid)
+        let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
+        let fake_home = std.path.join(tmp, "home")
+        let on_msg = install_snips_shortcut_in(fake_home, "/path with spaces/Emocon", true, false)
+        assert on_msg.contains("Super+V") && on_msg.contains("enabled")
+        let tog_p = std.path.join(std.path.join(std.path.join(fake_home, ".local"), "bin"), "emocon-toggle")
+        let tog_txt = try { std.sys.Fs.read_text(tog_p)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        assert tog_txt.contains("pkill -USR2 -x emocon-blood")
+        let off_msg = install_snips_shortcut_in(fake_home, "/tmp", false, false)
+        assert off_msg.contains("Super+V") && off_msg.contains("disabled")
+
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let cfg = sanitize_config(Config {})
+        let clip_idx = ClipIndex {}
+        let gif_idx = GifIndex {}
+        let undo_st = UndoState {}
+        let kv1 = try { std.text.from_utf8_slice(encode_config_kv(cfg).view_of())? } catch { std.Malformed { .. } => "" }
+        assert kv1.contains("snips_hotkey_enabled=1\n")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET\tsnips_hotkey_enabled\t0")
+        assert !cfg.snips_hotkey_enabled
+        assert !load_config_from(cfg_path).snips_hotkey_enabled
+        let kv0 = try { std.text.from_utf8_slice(encode_config_kv(load_config_from(cfg_path)).view_of())? } catch { std.Malformed { .. } => "" }
+        assert kv0.contains("snips_hotkey_enabled=0\n")
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

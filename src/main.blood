@@ -28,8 +28,10 @@ pub fn main() -> u8 {
         let verify_ui = false
         let build_data = false
         let check_repo = false
+        let install_shortcuts = false
         let snap_dir = ""
         let query = ""
+        let start_page = ""
 
         let i: u64 = 0
         while i < args.len() {
@@ -40,6 +42,8 @@ pub fn main() -> u8 {
                 selftest = true
             } else if a == "--check-repo" {
                 check_repo = true
+            } else if a == "--install-shortcuts" {
+                install_shortcuts = true
             } else if a == "--verify-ui" {
                 verify_ui = true
                 if i + 1 < args.len() && !args[i + 1].starts_with("-") {
@@ -48,6 +52,14 @@ pub fn main() -> u8 {
                 }
             } else if a == "--build-data" {
                 build_data = true
+            } else if a == "--snips" {
+                start_page = "snippets"
+            } else if a == "--page" && i + 1 < args.len() {
+                i += 1
+                let p = args[i]
+                if p == "emoji" || p == "kaomoji" || p == "symbols" || p == "gifs" || p == "snippets" {
+                    start_page = p.clone()
+                }
             } else if a == "--query" && i + 1 < args.len() {
                 i += 1
                 query = args[i].clone()
@@ -65,6 +77,22 @@ pub fn main() -> u8 {
             provide { EmoconHost } {
                 return run_build_data()
             }
+        }
+        if install_shortcuts {
+            let cfg_sc = load_config()
+            let logo_p = find_asset_dir("assets/emocon.svg")
+            let m1 = install_launcher_and_shortcut(true, logo_p)
+            let out_line = m1.clone()
+            if cfg_sc.snips_hotkey_enabled {
+                let m2 = install_snips_shortcut(true)
+                out_line.push("\n")
+                out_line.push(m2)
+                cfg_sc.snips_hotkey_synced = true
+                let _ = try { save_config(cfg_sc)? } catch { std.sys.IoError { .. } => () }
+            }
+            out_line.push("\n")
+            let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(out_line))? } catch { std.sys.IoError { .. } => () }
+            return 0
         }
 
         if show_version {
@@ -99,7 +127,7 @@ pub fn main() -> u8 {
                 false
             }
             let out = SelftestOut {
-                page: "emoji",
+                page: if start_page.is_empty() { "emoji" } else { start_page.clone() },
                 query: query.clone(),
                 result_count: hits.len(),
                 tone_bar_visible: tone_vis,
@@ -110,6 +138,22 @@ pub fn main() -> u8 {
             js.push("\n")
             let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(js))? } catch { std.sys.IoError { .. } => () }
             return 0
+        }
+
+        // One-time default Super+V sync for existing GNOME shortcut users (0ms on subsequent launches)
+        let allow_sync = (std.sys.Env.var("EMOCON_SELFTEST") is .None) && (std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None)
+        if allow_sync && cfg.snips_hotkey_enabled && !cfg.snips_hotkey_synced {
+            let home_env = std.sys.Env.var("HOME") ?? ""
+            if !home_env.is_empty() {
+                let tog_p = std.path.join(std.path.join(std.path.join(home_env, ".local"), "bin"), "emocon-toggle")
+                let has_tog = try { std.sys.Fs.exists(tog_p)? } catch { std.sys.IoError { .. } => false }
+                let has_logo = try { std.sys.Fs.exists(logo_path)? } catch { std.sys.IoError { .. } => false }
+                if has_tog && has_logo && check_gnome_hotkey_bound() {
+                    let _ = install_snips_shortcut(true)
+                    cfg.snips_hotkey_synced = true
+                    let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+                }
+            }
         }
 
         let clip_dir = clip_cache_dir()
@@ -123,6 +167,11 @@ pub fn main() -> u8 {
 
         provide { EmoconHost } {
             let kv = encode_config_kv(cfg)
+            if !start_page.is_empty() {
+                kv.push_str("start_page=")
+                kv.push_str(start_page)
+                kv.push_str("\n")
+            }
             let handle = EmoconHost.open(
                 std.bytes.of_str(css_path),
                 std.bytes.of_str(logo_path),

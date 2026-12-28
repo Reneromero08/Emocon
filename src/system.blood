@@ -43,14 +43,130 @@ pub fn format_desktop_exec(path: str) -> str {
 }
 
 pub fn build_toggle_script(cwd: str) -> str {
-    let b = std.bytes.Bytes.with_capacity(cwd.len() + 192)
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 256)
     b.push_str("#!/usr/bin/env bash\nset -e\n")
     b.push_str("if pgrep -x emocon-blood >/dev/null 2>&1; then\n")
-    b.push_str("    pkill -USR1 -x emocon-blood\n    exit 0\nfi\n")
+    b.push_str("    if [ \"$1\" = \"--snips\" ]; then\n")
+    b.push_str("        pkill -USR2 -x emocon-blood\n")
+    b.push_str("    else\n")
+    b.push_str("        pkill -USR1 -x emocon-blood\n")
+    b.push_str("    fi\n")
+    b.push_str("    exit 0\nfi\n")
     b.push_str("cd ")
     b.push_str(shell_single_quote(cwd))
     b.push_str("\nexec ./emocon-blood \"$@\"\n")
     try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn build_snips_gnome_command(toggle_path: str) -> str {
+    let cmd = format_desktop_exec(toggle_path)
+    cmd.push(" --snips")
+    cmd
+}
+
+/// Parse a GVariant `as` list printed by `gsettings get` (e.g. `@as []` or `['a', 'b']`).
+pub fn parse_gsettings_str_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let ch = raw.byte(i)
+        if ch == 39 || ch == 34 { // '\'' or '"'
+            let quote = ch
+            i += 1
+            let b = std.bytes.Bytes.with_capacity(32)
+            while i < raw.len() {
+                let c = raw.byte(i)
+                if c == 92 && i + 1 < raw.len() { // backslash escape
+                    i += 1
+                    b.push_byte(raw.byte(i))
+                    i += 1
+                } else if c == quote {
+                    i += 1
+                    break
+                } else {
+                    b.push_byte(c)
+                    i += 1
+                }
+            }
+            let item = try { b.to_str()? } catch { std.Malformed { .. } => "" }
+            if !item.is_empty() {
+                out.push(move item)
+            }
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+/// Format a list of strings as a GVariant `as` literal for `gsettings set`.
+pub fn format_gsettings_str_list(items: Vec<str>) -> str {
+    if items.is_empty() {
+        return "[]"
+    }
+    let b = std.bytes.Bytes.with_capacity(items.len() * 32 + 8)
+    b.push_str("[")
+    for idx in 0..items.len() {
+        if idx > 0 {
+            b.push_str(", ")
+        }
+        b.push_str("'")
+        let it = items[idx]
+        for k in 0..it.len() {
+            let c = it.byte(k)
+            if c == 39 || c == 92 {
+                b.push_byte(92)
+            }
+            b.push_byte(c)
+        }
+        b.push_str("'")
+    }
+    b.push_str("]")
+    try { b.to_str()? } catch { std.Malformed { .. } => "[]" }
+}
+
+fn str_eq_opt_ci(a: str, b: str, ci: bool) -> bool {
+    if ci { ascii_lower(a) == ascii_lower(b) } else { a == b }
+}
+
+pub fn gsettings_list_add(raw: str, item: str, case_insensitive: bool) -> str {
+    let items = parse_gsettings_str_list(raw)
+    let found = false
+    for it in items {
+        if str_eq_opt_ci(it, item, case_insensitive) {
+            found = true
+            break
+        }
+    }
+    if !found {
+        items.push(item.clone())
+    }
+    format_gsettings_str_list(items)
+}
+
+pub fn gsettings_list_prepend(raw: str, item: str, case_insensitive: bool) -> str {
+    let existing = parse_gsettings_str_list(raw)
+    for it in existing {
+        if str_eq_opt_ci(it, item, case_insensitive) {
+            return format_gsettings_str_list(existing)
+        }
+    }
+    let items: Vec<str> = [item.clone()]
+    for it in existing {
+        items.push(it.clone())
+    }
+    format_gsettings_str_list(items)
+}
+
+pub fn gsettings_list_remove(raw: str, item: str, case_insensitive: bool) -> str {
+    let existing = parse_gsettings_str_list(raw)
+    let kept: Vec<str> = []
+    for it in existing {
+        if !str_eq_opt_ci(it, item, case_insensitive) {
+            kept.push(it.clone())
+        }
+    }
+    format_gsettings_str_list(kept)
 }
 
 pub fn build_desktop_entry(toggle_path: str) -> str {
@@ -100,13 +216,32 @@ pub const GNOME_KB_BASE: str = "org.gnome.settings-daemon.plugins.media-keys"
 pub const GNOME_KB_SCHEMA: str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding"
 pub const GNOME_KB_PERIOD: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-period/"
 pub const GNOME_KB_SEMICOLON: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-semicolon/"
+pub const GNOME_KB_SNIPS: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emocon-snips/"
+pub const GNOME_SHELL_KB: str = "org.gnome.shell.keybindings"
 
 pub fn check_gnome_hotkey_bound() -> bool needs { std.sys.Process } {
+    let list_raw = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+    if !list_raw.contains(GNOME_KB_PERIOD) {
+        return false
+    }
     let schema = GNOME_KB_SCHEMA.clone()
     schema.push(":")
     schema.push(GNOME_KB_PERIOD)
     let out = run_prog3("gsettings", "get", schema, "command")
     out.contains("emocon-toggle")
+}
+
+pub fn check_gnome_snips_hotkey_bound() -> bool needs { std.sys.Process } {
+    let list_raw = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+    if !list_raw.contains(GNOME_KB_SNIPS) {
+        return false
+    }
+    let schema = GNOME_KB_SCHEMA.clone()
+    schema.push(":")
+    schema.push(GNOME_KB_SNIPS)
+    let cmd_out = run_prog3("gsettings", "get", schema, "command")
+    let bind_out = ascii_lower(run_prog3("gsettings", "get", schema, "binding"))
+    cmd_out.contains("emocon-toggle") && cmd_out.contains("--snips") && bind_out.contains("<super>v")
 }
 
 pub fn install_launcher_and_shortcut_in(
@@ -150,18 +285,18 @@ pub fn install_launcher_and_shortcut_in(
         let _ = try { std.sys.write_text(desk_path, build_desktop_entry(toggle_path))? } catch { std.sys.IoError { .. } => () }
 
         if run_gsettings {
-            let list_val = "['"
-            list_val.push(GNOME_KB_PERIOD)
-            list_val.push("', '")
-            list_val.push(GNOME_KB_SEMICOLON)
-            list_val.push("']")
-            let _ = run_prog4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val)
-            let _ = run_prog4("gsettings", "set", s1, "name", "Emocon")
-            let _ = run_prog4("gsettings", "set", s1, "binding", "<Super>period")
-            let _ = run_prog4("gsettings", "set", s1, "command", toggle_path)
-            let _ = run_prog4("gsettings", "set", s2, "name", "Emocon (alternate)")
-            let _ = run_prog4("gsettings", "set", s2, "binding", "<Super>semicolon")
-            let _ = run_prog4("gsettings", "set", s2, "command", toggle_path)
+            let cur = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+            if !cur.is_empty() {
+                let list_val = gsettings_list_add(cur, GNOME_KB_PERIOD, false)
+                list_val = gsettings_list_add(list_val, GNOME_KB_SEMICOLON, false)
+                let _ = run_prog4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val)
+                let _ = run_prog4("gsettings", "set", s1, "name", "Emocon")
+                let _ = run_prog4("gsettings", "set", s1, "binding", "<Super>period")
+                let _ = run_prog4("gsettings", "set", s1, "command", toggle_path)
+                let _ = run_prog4("gsettings", "set", s2, "name", "Emocon (alternate)")
+                let _ = run_prog4("gsettings", "set", s2, "binding", "<Super>semicolon")
+                let _ = run_prog4("gsettings", "set", s2, "command", toggle_path)
+            }
         }
         return "Super+. / Super+; shortcut enabled ✓"
     }
@@ -171,14 +306,87 @@ pub fn install_launcher_and_shortcut_in(
         let _ = run_prog3("gsettings", "reset", s1, "command")
         let _ = run_prog3("gsettings", "reset", s2, "binding")
         let _ = run_prog3("gsettings", "reset", s2, "command")
+        let cur = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+        if !cur.is_empty() {
+            let next_list = gsettings_list_remove(cur, GNOME_KB_PERIOD, false)
+            next_list = gsettings_list_remove(next_list, GNOME_KB_SEMICOLON, false)
+            let _ = run_prog4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", next_list)
+        }
     }
     "Global shortcut disabled"
+}
+
+pub fn install_snips_shortcut_in(
+    home: str,
+    cwd: str,
+    enable: bool,
+    run_gsettings: bool,
+) -> str needs { std.sys.Fs, std.sys.Process } {
+    let local_dir = std.path.join(home, ".local")
+    let bin_dir = std.path.join(local_dir, "bin")
+    let toggle_path = std.path.join(bin_dir, "emocon-toggle")
+
+    let s_snips = GNOME_KB_SCHEMA.clone()
+    s_snips.push(":")
+    s_snips.push(GNOME_KB_SNIPS)
+
+    if enable {
+        let _ = try { std.sys.Fs.make_dir_all(bin_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(toggle_path, build_toggle_script(cwd))? } catch { std.sys.IoError { .. } => () }
+        let _ = run_prog2("chmod", "0755", toggle_path)
+
+        if run_gsettings {
+            // Free <Super>v from GNOME Shell's notification tray (preserving <Super>m)
+            let tray_raw = run_prog3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
+            if !tray_raw.is_empty() {
+                let tray_next = gsettings_list_remove(tray_raw, "<Super>v", true)
+                if tray_next != tray_raw {
+                    let _ = run_prog4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_next)
+                }
+            }
+            let cur = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+            if !cur.is_empty() {
+                let list_val = gsettings_list_add(cur, GNOME_KB_SNIPS, false)
+                let _ = run_prog4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val)
+                let _ = run_prog4("gsettings", "set", s_snips, "name", "Emocon Snips")
+                let _ = run_prog4("gsettings", "set", s_snips, "binding", "<Super>v")
+                let _ = run_prog4("gsettings", "set", s_snips, "command", build_snips_gnome_command(toggle_path))
+            }
+        }
+        return "Super+V Snips shortcut enabled ✓"
+    }
+
+    if run_gsettings {
+        let _ = run_prog3("gsettings", "reset", s_snips, "name")
+        let _ = run_prog3("gsettings", "reset", s_snips, "binding")
+        let _ = run_prog3("gsettings", "reset", s_snips, "command")
+        let cur = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+        if !cur.is_empty() {
+            let next_list = gsettings_list_remove(cur, GNOME_KB_SNIPS, false)
+            let _ = run_prog4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", next_list)
+        }
+        // Restore GNOME Shell's default <Super>v notification tray binding cleanly
+        let tray_raw = run_prog3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
+        if !tray_raw.is_empty() {
+            let tray_restored = gsettings_list_prepend(tray_raw, "<Super>v", true)
+            if tray_restored != tray_raw {
+                let _ = run_prog4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_restored)
+            }
+        }
+    }
+    "Super+V Snips shortcut disabled"
 }
 
 pub fn install_launcher_and_shortcut(enable: bool, logo_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     let cwd = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
     install_launcher_and_shortcut_in(home, cwd, logo_path, enable, true)
+}
+
+pub fn install_snips_shortcut(enable: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let cwd = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+    install_snips_shortcut_in(home, cwd, enable, true)
 }
 
 pub fn install_gnome_bridge_in(home: str, src_dir: str, enable_ext: bool) -> str needs { std.sys.Fs, std.sys.Process } {

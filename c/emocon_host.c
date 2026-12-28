@@ -192,6 +192,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->close_on_enter = true;
     ctx->always_on_top = true;
     ctx->keep_in_background = true;
+    ctx->snips_hotkey_enabled = true;
     ctx->clipboard_enabled = true;
     ctx->clipboard_clear_on_startup = false;
     snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "file");
@@ -226,6 +227,15 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "close_on_enter") == 0) ctx->close_on_enter = (strcmp(v, "1") == 0);
         else if (strcmp(k, "always_on_top") == 0) ctx->always_on_top = (strcmp(v, "1") == 0);
         else if (strcmp(k, "keep_in_background") == 0) ctx->keep_in_background = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "snips_hotkey_enabled") == 0) ctx->snips_hotkey_enabled = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "start_page") == 0) {
+            if (strcmp(v, "emoji") == 0 || strcmp(v, "kaomoji") == 0 || strcmp(v, "symbols") == 0
+                || strcmp(v, "gifs") == 0 || strcmp(v, "snippets") == 0) {
+                snprintf(ctx->page, sizeof(ctx->page), "%s", v);
+                if (strcmp(v, "emoji") == 0) snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", EMOJI_CATS[0]);
+                else snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
+            }
+        }
         else if (strcmp(k, "clipboard_enabled") == 0) ctx->clipboard_enabled = (strcmp(v, "1") == 0);
         else if (strcmp(k, "clipboard_clear_on_startup") == 0) ctx->clipboard_clear_on_startup = (strcmp(v, "1") == 0);
         else if (strcmp(k, "gif_paste_mode") == 0) snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "%s", v);
@@ -2498,10 +2508,9 @@ void emocon_update_cat_indicators(AppCtx *ctx) {
     }
 }
 
-static void on_tab_clicked(GtkButton *btn, gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
+static void switch_to_page(AppCtx *ctx, const char *name) {
+    if (!ctx || !name) return;
     ctx->pending_enter_pick = false;
-    const char *name = (const char *)g_object_get_data(G_OBJECT(btn), "page");
     if (strcmp(name, "gifs") != 0) {
         emocon_gif_pause_all(ctx, false);
     }
@@ -2516,15 +2525,24 @@ static void on_tab_clicked(GtkButton *btn, gpointer data) {
     ctx->in_shortcuts = false;
     if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
     emocon_dismiss_action_sheet(ctx);
-    gtk_widget_remove_css_class(ctx->settings_btn, "active");
-    gtk_stack_set_visible_child_name(GTK_STACK(ctx->stack), "main");
+    if (ctx->settings_btn) gtk_widget_remove_css_class(ctx->settings_btn, "active");
+    if (ctx->stack) gtk_stack_set_visible_child_name(GTK_STACK(ctx->stack), "main");
     bool is_emoji = (strcmp(name, "emoji") == 0);
-    gtk_widget_set_visible(ctx->cat_bar, is_emoji);
-    gtk_widget_set_visible(ctx->chip_bar, !is_emoji);
-    gtk_widget_set_visible(ctx->search_entry, TRUE);
+    if (ctx->cat_bar) gtk_widget_set_visible(ctx->cat_bar, is_emoji);
+    if (ctx->chip_bar) gtk_widget_set_visible(ctx->chip_bar, !is_emoji);
+    if (!is_emoji && ctx->tone_bar) gtk_widget_set_visible(ctx->tone_bar, FALSE);
+    if (ctx->search_entry) gtk_widget_set_visible(ctx->search_entry, TRUE);
     emocon_update_tab_indicators(ctx);
-    if (!is_emoji) emocon_request_chips(ctx, name);
+    if (is_emoji) emocon_update_cat_indicators(ctx);
+    else emocon_request_chips(ctx, name);
+    ctx->view_needs_reload = false;
     emocon_request_view(ctx, false);
+}
+
+static void on_tab_clicked(GtkButton *btn, gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    const char *name = (const char *)g_object_get_data(G_OBJECT(btn), "page");
+    switch_to_page(ctx, name);
 }
 
 static void on_cat_clicked(GtkButton *btn, gpointer data) {
@@ -2721,56 +2739,89 @@ void emocon_hide_or_quit(AppCtx *ctx) {
 }
 
 #ifdef __linux__
+static void show_window_from_bg(AppCtx *ctx, const char *target_page) {
+    /* Cancel any delayed post-paste auto-close or idle heap trim on re-show */
+    if (ctx->post_paste_close_id) {
+        g_source_remove(ctx->post_paste_close_id);
+        ctx->post_paste_close_id = 0;
+    }
+    if (ctx->bg_trim_id) {
+        g_source_remove(ctx->bg_trim_id);
+        ctx->bg_trim_id = 0;
+    }
+    if (target_page && target_page[0]) {
+        switch_to_page(ctx, target_page);
+    }
+    /* Re-enable WM_HINTS.input BEFORE mapping so Mutter focuses the window on re-show */
+    unsigned long pre_xid = emocon_get_window_xid(ctx);
+    if (pre_xid) emocon_x11_set_accept_input(pre_xid, true);
+    ctx->search_active = true;
+    ctx->esc_cleared_search = false;
+    emocon_prepare_show_pos(ctx);
+    gtk_widget_set_visible(ctx->win, TRUE);
+    gtk_window_present(GTK_WINDOW(ctx->win));
+    gtk_widget_grab_focus(ctx->search_entry);
+    gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+    if (ctx->nav_cells && ctx->nav_cells->len > 0) {
+        emocon_select_nav_cell(ctx, 0, false);
+    }
+    schedule_gif_playback_sync(ctx);
+    if (!ctx->tick_id) {
+        ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
+    }
+    if (ctx->view_needs_reload && !ctx->in_settings && !ctx->in_shortcuts) {
+        ctx->view_needs_reload = false;
+        emocon_request_view(ctx, false);
+    }
+    if (ctx->gif_online_search_deferred && ctx->gif_online_box && strcmp(ctx->page, "gifs") == 0) {
+        ctx->gif_online_search_deferred = false;
+        emocon_gif_schedule_online_query(ctx, ctx->query);
+    }
+    unsigned long xid = emocon_get_window_xid(ctx);
+    if (xid) {
+        ctx->xid = xid;
+        emocon_x11_set_accept_input(xid, true);
+        emocon_x11_set_window_states(xid, ctx->always_on_top, true);
+        if (ctx->has_init_target) {
+            emocon_x11_move_window(xid, ctx->init_tx, ctx->init_ty);
+        }
+        emocon_x11_activate_window(xid, 0);
+    }
+}
+
 static gboolean on_sigusr1_toggle(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx || !ctx->running || !ctx->win) return G_SOURCE_CONTINUE;
     if (gtk_widget_get_visible(ctx->win)) {
         emocon_hide_or_quit(ctx);
     } else {
-        /* Cancel any delayed post-paste auto-close or idle heap trim on re-show */
-        if (ctx->post_paste_close_id) {
-            g_source_remove(ctx->post_paste_close_id);
-            ctx->post_paste_close_id = 0;
-        }
-        if (ctx->bg_trim_id) {
-            g_source_remove(ctx->bg_trim_id);
-            ctx->bg_trim_id = 0;
-        }
-        /* Re-enable WM_HINTS.input BEFORE mapping so Mutter focuses the window on re-show */
-        unsigned long pre_xid = emocon_get_window_xid(ctx);
-        if (pre_xid) emocon_x11_set_accept_input(pre_xid, true);
-        ctx->search_active = true;
-        ctx->esc_cleared_search = false;
-        emocon_prepare_show_pos(ctx);
-        gtk_widget_set_visible(ctx->win, TRUE);
-        gtk_window_present(GTK_WINDOW(ctx->win));
-        gtk_widget_grab_focus(ctx->search_entry);
-        gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
-        if (ctx->nav_cells && ctx->nav_cells->len > 0) {
-            emocon_select_nav_cell(ctx, 0, false);
-        }
-        schedule_gif_playback_sync(ctx);
-        if (!ctx->tick_id) {
-            ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
-        }
-        if (ctx->view_needs_reload && !ctx->in_settings && !ctx->in_shortcuts) {
-            ctx->view_needs_reload = false;
-            emocon_request_view(ctx, false);
-        }
-        if (ctx->gif_online_search_deferred && ctx->gif_online_box && strcmp(ctx->page, "gifs") == 0) {
-            ctx->gif_online_search_deferred = false;
-            emocon_gif_schedule_online_query(ctx, ctx->query);
-        }
-        unsigned long xid = emocon_get_window_xid(ctx);
-        if (xid) {
-            ctx->xid = xid;
-            emocon_x11_set_accept_input(xid, true);
-            emocon_x11_set_window_states(xid, ctx->always_on_top, true);
-            if (ctx->has_init_target) {
-                emocon_x11_move_window(xid, ctx->init_tx, ctx->init_ty);
+        show_window_from_bg(ctx, NULL);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean on_sigusr2_snips(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || !ctx->running || !ctx->win) return G_SOURCE_CONTINUE;
+    if (gtk_widget_get_visible(ctx->win)) {
+        if (!ctx->in_settings && !ctx->in_shortcuts && strcmp(ctx->page, "snippets") == 0) {
+            emocon_hide_or_quit(ctx);
+        } else {
+            switch_to_page(ctx, "snippets");
+            ctx->search_active = true;
+            ctx->esc_cleared_search = false;
+            gtk_window_present(GTK_WINDOW(ctx->win));
+            if (ctx->search_entry) {
+                gtk_widget_grab_focus(ctx->search_entry);
+                gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
             }
-            emocon_x11_activate_window(xid, 0);
+            if (ctx->xid) {
+                emocon_x11_set_accept_input(ctx->xid, true);
+                emocon_x11_activate_window(ctx->xid, 0);
+            }
         }
+    } else {
+        show_window_from_bg(ctx, "snippets");
     }
     return G_SOURCE_CONTINUE;
 }
@@ -3274,6 +3325,7 @@ uint64_t emocon_host_open(
     ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
 #ifdef __linux__
     ctx->sigusr1_id = g_unix_signal_add(SIGUSR1, on_sigusr1_toggle, ctx);
+    ctx->sigusr2_id = g_unix_signal_add(SIGUSR2, on_sigusr2_snips, ctx);
 #endif
     {
         GdkDisplay *disp = gdk_display_get_default();
@@ -3289,6 +3341,13 @@ uint64_t emocon_host_open(
             g_source_remove(ctx->search_debounce_id);
             ctx->search_debounce_id = 0;
         }
+    }
+    if (strcmp(ctx->page, "emoji") != 0) {
+        gtk_widget_set_visible(ctx->cat_bar, FALSE);
+        gtk_widget_set_visible(ctx->chip_bar, TRUE);
+        gtk_widget_set_visible(ctx->tone_bar, FALSE);
+        emocon_update_tab_indicators(ctx);
+        emocon_request_chips(ctx, ctx->page);
     }
     emocon_request_view(ctx, false);
     ctx->search_active = true;
@@ -3488,15 +3547,23 @@ void emocon_host_apply_response(
         }
     }
     else if (strcmp(kind, "HOTKEY_STATE") == 0) {
-        emocon_apply_hotkey_state(ctx, buf[0] == '1', NULL);
+        char *t1 = strchr(buf, '\t');
+        bool main_b = (buf[0] == '1');
+        bool snips_b = t1 ? (t1[1] == '1') : ctx->snips_hotkey_enabled;
+        emocon_apply_hotkey_state(ctx, main_b, snips_b, NULL);
     }
     else if (strcmp(kind, "HOTKEY_STATUS") == 0) {
         char *t1 = strchr(buf, '\t');
-        if (t1) {
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        if (t1 && t2) {
             *t1 = '\0';
-            emocon_apply_hotkey_state(ctx, buf[0] == '1', t1 + 1);
+            *t2 = '\0';
+            emocon_apply_hotkey_state(ctx, buf[0] == '1', t1[1] == '1', t2 + 1);
+        } else if (t1) {
+            *t1 = '\0';
+            emocon_apply_hotkey_state(ctx, buf[0] == '1', ctx->snips_hotkey_enabled, t1 + 1);
         } else {
-            emocon_apply_hotkey_state(ctx, buf[0] == '1', NULL);
+            emocon_apply_hotkey_state(ctx, buf[0] == '1', ctx->snips_hotkey_enabled, NULL);
         }
     }
     else if (strcmp(kind, "CONFIG") == 0) {
@@ -3524,6 +3591,7 @@ void emocon_host_close(uint64_t handle) {
     if (ctx->search_debounce_id) g_source_remove(ctx->search_debounce_id);
     if (ctx->tick_id) g_source_remove(ctx->tick_id);
     if (ctx->sigusr1_id) g_source_remove(ctx->sigusr1_id);
+    if (ctx->sigusr2_id) g_source_remove(ctx->sigusr2_id);
     if (ctx->edit_debounce_id) g_source_remove(ctx->edit_debounce_id);
     if (ctx->clip_suppress_id) g_source_remove(ctx->clip_suppress_id);
     if (ctx->post_paste_close_id) g_source_remove(ctx->post_paste_close_id);

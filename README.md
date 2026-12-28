@@ -25,7 +25,7 @@ A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker
 - **Unified Emoji, Kaomoji, Symbols, GIFs & Snips** — Mixed **Pinned** and **Recently used** grid right on the front page, 470 kaomojis across 7 categories, 1,273 symbols, permanent local GIF Vault, and unlimited custom snippets.
 - **Clean, tabbed Settings & Dark/Light UI** — Pure-black Dark Mode, pure-white Light Mode, or System theme, **Compact / Normal / Large** density-aware grid columns, **5 accent colors** (default Emocon logo crimson `#C81E32`), compact 4-tab Settings (**General · GIFs & Clips · System · Shortcuts**, lazy-built on first open), drag corner grip to resize with live reflow, and hover-expanding overlay scrollbar.
 - **Multi-monitor smart placement** — Choose **Near cursor**, **Last position**, or **Always center** (remembers whichever monitor you closed it on).
-- **Instant background toggle (`Super+.` / `Super+;`)** — Optional **Keep running in background** mode sleeps at **0.00 wakeups/sec** and **0% idle CPU** (auto-trimming cached thumbnails and heap pages after 2s idle), resets the search bar and active tab back to default **Emoji** on close, and toggles open/closed via `SIGUSR1` in **~5.6–7.3ms** (with `Ctrl+Q` to fully quit).
+- **Instant background toggle (`Super+.` / `Super+;` & `Super+V`)** — Optional **Keep running in background** mode sleeps at **0.00 wakeups/sec** and **0% idle CPU** (auto-trimming cached thumbnails and heap pages after 2s idle), resets the search bar and active tab back to default **Emoji** on close, toggles open/closed via `SIGUSR1` in **~5.6–7.3ms**, and opens **Snips & Clipboard** directly via `Super+V` (`SIGUSR2`, enabled by default in **Settings → System**; GNOME's notification tray stays reachable on `Super+M`, and `Ctrl+Q` fully quits).
 - **Majority-Blood core + thin C11 host** — Built in **Blood** (`9,979 LOC`) and **C11 (GTK4/libadwaita)** (`9,646 LOC`) with a checksummed pure-Blood binary catalog cache (`catalog-v2.bin`), 32-bit ASCII bitmask Bloom-filtered search, progressive chunked grid rendering, and lazy 4-tab Settings (~279ms cold start, **~5.6–7.3ms** warm `SIGUSR1` wake, < 0.2ms search, 1.5 MB single binary including catalog builder, repo governance checker & UI verifier).
 
 ## Benchmarks
@@ -53,6 +53,7 @@ Measured locally on Linux (Xvfb `1920×2160`, `/proc/<pid>/smaps_rollup`, `/proc
 make build                                # Compile native ./emocon-blood (-O2)
 make run                                  # Build and launch Emocon
 make install-bridge                       # Install companion GNOME Shell Wayland bridge
+./emocon-blood --snips                    # Launch directly on the Snips & Clipboard tab
 ./emocon-blood --query laugh              # Launch with search prefilled
 ./emocon-blood --version                  # Print version
 ./emocon-blood --selftest --query laugh   # Machine-readable search JSON
@@ -78,6 +79,7 @@ make install-bridge                       # Install companion GNOME Shell Waylan
 | `Double-click grip` | Reset window size to `360×400` |
 | `Esc` (unwinds layers) | Action Sheet → Shortcuts → Settings → **1st:** clear search → **2nd:** exit search → **3rd:** hide / close Emocon |
 | `Super+.` / `Super+;` | Toggle Emocon open or hidden via `emocon-toggle` (`SIGUSR1` instant show/hide when background mode is on) |
+| `Super+V` | Open **Snips & Clipboard** directly (or toggle closed if already on Snips) via `emocon-toggle --snips` (`SIGUSR2`, enabled by default in **Settings → System**) |
 | `Ctrl+Q` | Save window geometry and fully quit Emocon (even in background mode) |
 
 ## Requirements

@@ -15,14 +15,17 @@ static void refresh_hotkey_switch(AppCtx *ctx) {
     emocon_queue_cmd(ctx, "SYS_CHECK_HOTKEY");
 }
 
-void emocon_apply_hotkey_state(AppCtx *ctx, bool bound, const char *status_msg) {
+void emocon_apply_hotkey_state(AppCtx *ctx, bool main_bound, bool snips_bound, const char *status_msg) {
     if (!ctx) return;
+    bool prev = ctx->syncing_settings;
+    ctx->syncing_settings = true;
     if (ctx->sw_hotkey) {
-        bool prev = ctx->syncing_settings;
-        ctx->syncing_settings = true;
-        gtk_switch_set_active(GTK_SWITCH(ctx->sw_hotkey), bound);
-        ctx->syncing_settings = prev;
+        gtk_switch_set_active(GTK_SWITCH(ctx->sw_hotkey), main_bound);
     }
+    if (ctx->sw_snips_hotkey) {
+        gtk_switch_set_active(GTK_SWITCH(ctx->sw_snips_hotkey), snips_bound);
+    }
+    ctx->syncing_settings = prev;
     if (status_msg && status_msg[0] && ctx->footer_label) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label), status_msg);
     }
@@ -73,6 +76,7 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     if (ctx->sw_close_on_pick) gtk_switch_set_active(GTK_SWITCH(ctx->sw_close_on_pick), ctx->close_on_pick);
     if (ctx->sw_close_on_enter) gtk_switch_set_active(GTK_SWITCH(ctx->sw_close_on_enter), ctx->close_on_enter);
     if (ctx->sw_always_on_top) gtk_switch_set_active(GTK_SWITCH(ctx->sw_always_on_top), ctx->always_on_top);
+    if (ctx->sw_snips_hotkey) gtk_switch_set_active(GTK_SWITCH(ctx->sw_snips_hotkey), ctx->snips_hotkey_enabled);
     if (ctx->sw_bg) gtk_switch_set_active(GTK_SWITCH(ctx->sw_bg), ctx->keep_in_background);
     if (ctx->sw_clipboard) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clipboard), ctx->clipboard_enabled);
     if (ctx->sw_clip_clear_startup) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clip_clear_startup), ctx->clipboard_clear_on_startup);
@@ -356,10 +360,21 @@ static void on_sw_hotkey(GObject *obj, GParamSpec *pspec, gpointer data) {
     request_hotkey_install(ctx, active);
 }
 
+static void on_sw_snips_hotkey(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->syncing_settings) return;
+    bool active = gtk_switch_get_active(GTK_SWITCH(obj));
+    ctx->snips_hotkey_enabled = active;
+    emocon_queue_cmdf(ctx, "SYS_SET_SNIPS_HOTKEY\t%d", active ? 1 : 0);
+}
+
 static void on_reinstall_shortcut(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
-    request_hotkey_install(ctx, true);
+    char *el = emocon_escape_tsv(ctx->logo_path ? ctx->logo_path : "assets/emocon.svg");
+    emocon_queue_cmdf(ctx, "SYS_REINSTALL_LAUNCHER\t%s", el);
+    g_free(el);
 }
 
 static void on_install_bridge(GtkButton *btn, gpointer data) {
@@ -939,6 +954,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     ctx->sw_close_on_enter = add_toggle_row(sc_card, "Close on Enter", "Auto-hide panel when inserting with Enter", G_CALLBACK(on_sw_close_on_enter), ctx);
     ctx->sw_always_on_top = add_toggle_row(sc_card, "Keep on top", "Float Emocon above other windows", G_CALLBACK(on_sw_ontop), ctx);
     ctx->sw_hotkey = add_toggle_row(sc_card, "Global toggle shortcut", "Super+. and Super+; toggle Emocon", G_CALLBACK(on_sw_hotkey), ctx);
+    ctx->sw_snips_hotkey = add_toggle_row(sc_card, "Snips shortcut (Super+V)", "Open Snips & Clipboard directly with Super+V", G_CALLBACK(on_sw_snips_hotkey), ctx);
     ctx->sw_bg = add_toggle_row(sc_card, "Keep running in background", "Stay resident in RAM for instant toggle", G_CALLBACK(on_sw_bg), ctx);
 
     GtkWidget *srow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -1008,6 +1024,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
 
     static const struct { const char *desc; const char *keys; } ROWS[] = {
         { "Toggle Emocon",          "Super + . / ;" },
+        { "Open Snips & Clipboard", "Super + V" },
         { "Move selection",         "Ctrl + Arrows" },
         { "Insert & close",         "Enter" },
         { "Insert (stay / invert)", "Shift + Enter" },
