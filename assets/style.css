@@ -1022,6 +1022,34 @@ window.emocon-root.light .emocon-gif-actions .emocon-card-icon.pinned {
   border-color: rgba(255, 255, 255, 0.18);
 }
 
+.emocon-snippet-card.emocon-dragging {
+  opacity: 0.42;
+}
+
+.emocon-snippet-card.emocon-drop-before {
+  border-top: 2px solid #C81E32;
+}
+
+.emocon-snippet-card.emocon-drop-after {
+  border-bottom: 2px solid #C81E32;
+}
+
+.emocon-drag-grip {
+  color: rgba(255, 255, 255, 0.34);
+  margin-right: 4px;
+  transition: color 80ms ease;
+}
+
+.emocon-drag-grip:hover {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.emocon-chipbtn.emocon-chip-drop {
+  background-color: rgba(200, 30, 50, 0.22);
+  border: 1px solid #C81E32;
+  color: #ffffff;
+}
+
 .emocon-card-body {
   padding: 0;
   margin: 0;
@@ -1165,6 +1193,20 @@ window.emocon-root.light .emocon-card-bar {
   border-top-color: rgba(0, 0, 0, 0.07);
 }
 
+window.emocon-root.light .emocon-drag-grip {
+  color: rgba(0, 0, 0, 0.34);
+}
+
+window.emocon-root.light .emocon-drag-grip:hover {
+  color: rgba(0, 0, 0, 0.82);
+}
+
+window.emocon-root.light .emocon-chipbtn.emocon-chip-drop {
+  background-color: rgba(200, 30, 50, 0.14);
+  border: 1px solid #C81E32;
+  color: #111111;
+}
+
 window.emocon-root.light .emocon-card-meta {
   color: #C81E32;
 }
@@ -1231,6 +1273,9 @@ window.emocon-root.accent-blue .emocon-closebtn.active { background-color: rgba(
 window.emocon-root.accent-blue .emocon-cell-flash { background-color: rgba(56, 189, 248, 0.24); }
 window.emocon-root.accent-blue .emocon-choice-row.active .emocon-choice-dot,
 window.emocon-root.accent-blue switch.emocon-switch:checked { background-color: #38bdf8; border-color: #38bdf8; }
+window.emocon-root.accent-blue .emocon-snippet-card.emocon-drop-before { border-top-color: #38bdf8; }
+window.emocon-root.accent-blue .emocon-snippet-card.emocon-drop-after { border-bottom-color: #38bdf8; }
+window.emocon-root.accent-blue .emocon-chipbtn.emocon-chip-drop { border-color: #38bdf8; background-color: rgba(56, 189, 248, 0.18); }
 
 window.emocon-root.accent-purple .emocon-toptab.active,
 window.emocon-root.accent-purple .emocon-tab.active,
@@ -1256,6 +1301,9 @@ window.emocon-root.accent-purple .emocon-closebtn.active { background-color: rgb
 window.emocon-root.accent-purple .emocon-cell-flash { background-color: rgba(168, 85, 247, 0.24); }
 window.emocon-root.accent-purple .emocon-choice-row.active .emocon-choice-dot,
 window.emocon-root.accent-purple switch.emocon-switch:checked { background-color: #a855f7; border-color: #a855f7; }
+window.emocon-root.accent-purple .emocon-snippet-card.emocon-drop-before { border-top-color: #a855f7; }
+window.emocon-root.accent-purple .emocon-snippet-card.emocon-drop-after { border-bottom-color: #a855f7; }
+window.emocon-root.accent-purple .emocon-chipbtn.emocon-chip-drop { border-color: #a855f7; background-color: rgba(168, 85, 247, 0.18); }
 
 window.emocon-root.accent-green .emocon-toptab.active,
 window.emocon-root.accent-green .emocon-tab.active,
@@ -1281,6 +1329,9 @@ window.emocon-root.accent-green .emocon-closebtn.active { background-color: rgba
 window.emocon-root.accent-green .emocon-cell-flash { background-color: rgba(34, 197, 94, 0.24); }
 window.emocon-root.accent-green .emocon-choice-row.active .emocon-choice-dot,
 window.emocon-root.accent-green switch.emocon-switch:checked { background-color: #22c55e; border-color: #22c55e; }
+window.emocon-root.accent-green .emocon-snippet-card.emocon-drop-before { border-top-color: #22c55e; }
+window.emocon-root.accent-green .emocon-snippet-card.emocon-drop-after { border-bottom-color: #22c55e; }
+window.emocon-root.accent-green .emocon-chipbtn.emocon-chip-drop { border-color: #22c55e; background-color: rgba(34, 197, 94, 0.18); }
 
 window.emocon-root.accent-amber .emocon-toptab.active,
 window.emocon-root.accent-amber .emocon-tab.active,
@@ -1306,3 +1357,6 @@ window.emocon-root.accent-amber .emocon-closebtn.active { background-color: rgba
 window.emocon-root.accent-amber .emocon-cell-flash { background-color: rgba(245, 158, 11, 0.24); }
 window.emocon-root.accent-amber .emocon-choice-row.active .emocon-choice-dot,
 window.emocon-root.accent-amber switch.emocon-switch:checked { background-color: #f59e0b; border-color: #f59e0b; }
+window.emocon-root.accent-amber .emocon-snippet-card.emocon-drop-before { border-top-color: #f59e0b; }
+window.emocon-root.accent-amber .emocon-snippet-card.emocon-drop-after { border-bottom-color: #f59e0b; }
+window.emocon-root.accent-amber .emocon-chipbtn.emocon-chip-drop { border-color: #f59e0b; background-color: rgba(245, 158, 11, 0.18); }

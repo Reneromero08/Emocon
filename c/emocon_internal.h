@@ -86,6 +86,7 @@ typedef struct {
     bool view_needs_reload;
     GPtrArray *nav_cells;
     int sel_idx;
+    char *pending_select_val_id;
 
     /* Action Sheet */
     GtkWidget *sheet_revealer;
@@ -300,6 +301,7 @@ void emocon_draw_icon_save(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpoi
 void emocon_draw_icon_trash(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_icon_undo(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_icon_redo(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_icon_grip(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 GtkWidget *emocon_make_vector_btn(const char *css_class, int btn_sz, int icon_sz, GtkDrawingAreaDrawFunc fn, gpointer fn_data);
 GtkWidget *emocon_make_tone_strip(AppCtx *ctx, GtkWidget **out_areas);
 void emocon_redraw_tone_swatches(AppCtx *ctx);

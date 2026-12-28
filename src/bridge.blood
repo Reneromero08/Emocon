@@ -140,6 +140,10 @@ pub struct UndoOp {
     pub action: str
     pub kind: str
     pub id: str
+    pub prev_order: Vec<str> = []
+    pub next_order: Vec<str> = []
+    pub old_cat: str = ""
+    pub new_cat: str = ""
 }
 
 pub struct UndoState {
@@ -725,12 +729,7 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, clip_d
             for it in clip_idx.items {
                 push_clip_item_line(mut b, clip_dir, it, false)
             }
-            let saved_in_clip: Vec<u64> = []
-            for i in 0..cfg.text_snippets.len() {
-                if cfg.text_snippets[i].category == "Clipboard" {
-                    saved_in_clip.push(i)
-                }
-            }
+            let saved_in_clip = ordered_snippet_indices(cfg, "Clipboard")
             if !saved_in_clip.is_empty() {
                 b.push_str("S\tSaved from Clipboard\tsnippet\n")
                 for si in saved_in_clip {
@@ -749,10 +748,9 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, clip_d
             let filter_cat = if cat_name.is_empty() || cat_name == "All" { "" } else { cat_name }
             let hdr = if filter_cat.is_empty() { "All Snips" } else { filter_cat }
             b.push_str("S\t"); b.push_str(hdr); b.push_str("\tsnippet\n")
-            for sn in cfg.text_snippets {
-                if filter_cat.is_empty() || sn.category == filter_cat {
-                    push_snippet_item_line(mut b, cfg, sn, false)
-                }
+            let ordered = ordered_snippet_indices(cfg, filter_cat)
+            for si in ordered {
+                push_snippet_item_line(mut b, cfg, cfg.text_snippets[si], false)
             }
             if filter_cat.is_empty() && !clip_idx.items.is_empty() {
                 b.push_str("S\tClipboard\tclip\n")
@@ -849,15 +847,34 @@ fn reply_str(kind: str, s: str) -> Option<HostReply> {
     .Some(HostReply { kind: kind.clone(), payload: std.bytes.of_str(s) })
 }
 
+fn rename_title_vec(titles: Vec<str>, old_id: str, new_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in titles {
+        if t == old_id { out.push(new_id.clone()) } else { out.push(t.clone()) }
+    }
+    out
+}
+
 fn rename_undo_ops(mut undo_st: UndoState, kind: str, old_id: str, new_id: str) {
     if old_id == new_id {
         return
     }
-    // Only ops pointing to an active item (undo of "add", redo of "del") should track the rename;
+    // Only ops pointing to an active item (undo of "add", redo of "del", plus "reorder"/"recat") track renames;
     // ops pointing to a trashed item (undo of "del", redo of "add") keep the trashed item's id.
     let nu: Vec<UndoOp> = []
     for op in undo_st.undo {
-        if op.action == "add" && op.kind == kind && op.id == old_id {
+        if op.kind == kind && (op.action == "reorder" || op.action == "recat") {
+            let nid = if op.id == old_id { new_id.clone() } else { op.id.clone() }
+            nu.push(UndoOp {
+                action: op.action.clone(),
+                kind: op.kind.clone(),
+                id: nid,
+                prev_order: rename_title_vec(op.prev_order, old_id, new_id),
+                next_order: rename_title_vec(op.next_order, old_id, new_id),
+                old_cat: op.old_cat.clone(),
+                new_cat: op.new_cat.clone(),
+            })
+        } else if op.action == "add" && op.kind == kind && op.id == old_id {
             nu.push(UndoOp { action: op.action.clone(), kind: op.kind.clone(), id: new_id.clone() })
         } else {
             nu.push(op.clone())
@@ -866,7 +883,18 @@ fn rename_undo_ops(mut undo_st: UndoState, kind: str, old_id: str, new_id: str) 
     undo_st.undo = move nu
     let nr: Vec<UndoOp> = []
     for op in undo_st.redo {
-        if op.action == "del" && op.kind == kind && op.id == old_id {
+        if op.kind == kind && (op.action == "reorder" || op.action == "recat") {
+            let nid = if op.id == old_id { new_id.clone() } else { op.id.clone() }
+            nr.push(UndoOp {
+                action: op.action.clone(),
+                kind: op.kind.clone(),
+                id: nid,
+                prev_order: rename_title_vec(op.prev_order, old_id, new_id),
+                next_order: rename_title_vec(op.next_order, old_id, new_id),
+                old_cat: op.old_cat.clone(),
+                new_cat: op.new_cat.clone(),
+            })
+        } else if op.action == "del" && op.kind == kind && op.id == old_id {
             nr.push(UndoOp { action: op.action.clone(), kind: op.kind.clone(), id: new_id.clone() })
         } else {
             nr.push(op.clone())
@@ -1112,6 +1140,80 @@ pub fn handle_host_cmd(
             rename_undo_ops(mut undo_st, "snippet", old_title, final_title)
             try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
         }
+    } else if op == "REORDER_SNIP" && parts.len() >= 4 {
+        let src_t = unescape_tsv(parts[1])
+        let dst_t = unescape_tsv(parts[2])
+        let after = (parts[3] == "1")
+        let prev_ord = snippet_title_order(cfg)
+        let rc = reorder_text_snippet(mut cfg, src_t, dst_t, after)
+        if rc != 0 {
+            let next_ord = snippet_title_order(cfg)
+            undo_st.undo.push(UndoOp {
+                action: "reorder",
+                kind: "snippet",
+                id: src_t,
+                prev_order: move prev_ord,
+                next_order: move next_ord,
+            })
+            undo_st.redo = []
+            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            if rc == 2 {
+                return reply_str("STATUS", "Moved within pin group · Star to pin/unpin")
+            }
+            return reply_str("STATUS", "Snip reordered ✓")
+        }
+    } else if op == "STEP_SNIP" && parts.len() >= 4 {
+        let title = unescape_tsv(parts[1])
+        let fcat = unescape_tsv(parts[2])
+        let dir: i64 = if parts[3] == "-1" { -1 } else { 1 }
+        let prev_ord = snippet_title_order(cfg)
+        if step_text_snippet(mut cfg, title, fcat, dir) {
+            let next_ord = snippet_title_order(cfg)
+            undo_st.undo.push(UndoOp {
+                action: "reorder",
+                kind: "snippet",
+                id: title,
+                prev_order: move prev_ord,
+                next_order: move next_ord,
+            })
+            undo_st.redo = []
+            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            return reply_str("STATUS", if dir < 0 { "Moved snip up ✓" } else { "Moved snip down ✓" })
+        }
+    } else if op == "TOP_SNIP" && parts.len() >= 2 {
+        let title = unescape_tsv(parts[1])
+        let prev_ord = snippet_title_order(cfg)
+        if move_text_snippet_to_top(mut cfg, title) {
+            let next_ord = snippet_title_order(cfg)
+            undo_st.undo.push(UndoOp {
+                action: "reorder",
+                kind: "snippet",
+                id: title,
+                prev_order: move prev_ord,
+                next_order: move next_ord,
+            })
+            undo_st.redo = []
+            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            return reply_str("STATUS", "Moved snip to top ✓")
+        }
+    } else if op == "RECAT_SNIP" && parts.len() >= 3 {
+        let title = unescape_tsv(parts[1])
+        let new_cat = unescape_tsv(parts[2]).trim()
+        if set_text_snippet_category(mut cfg, title, new_cat) is .Some(old_cat) {
+            undo_st.undo.push(UndoOp {
+                action: "recat",
+                kind: "snippet",
+                id: title,
+                old_cat: old_cat,
+                new_cat: new_cat.clone(),
+            })
+            undo_st.redo = []
+            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            let msg = "Moved to "
+            msg.push(new_cat)
+            msg.push(" ✓")
+            return reply_str("STATUS", msg)
+        }
     } else if op == "VIEW_CLIP" && parts.len() >= 2 {
         let cid = resolve_clip_id(clip_idx, undo_st, parts[1])
         let body = load_clip_text(clip_dir, cid)
@@ -1160,6 +1262,22 @@ pub fn handle_host_cmd(
         let last_idx = undo_st.undo.len() - 1
         let op_it = undo_st.undo[last_idx].clone()
         undo_st.undo = undo_st.undo.slice(0, last_idx)
+        if op_it.action == "reorder" {
+            if apply_snippet_title_order(mut cfg, op_it.prev_order) {
+                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                undo_st.redo.push(move op_it)
+                return reply_str("STATUS", "Undid reorder (Ctrl+Z)")
+            }
+            return reply_str("STATUS", "Nothing to undo")
+        }
+        if op_it.action == "recat" {
+            if set_text_snippet_category(mut cfg, op_it.id, op_it.old_cat) is .Some(_) {
+                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                undo_st.redo.push(move op_it)
+                return reply_str("STATUS", "Undid category move (Ctrl+Z)")
+            }
+            return reply_str("STATUS", "Nothing to undo")
+        }
         let was_add = (op_it.action == "add")
         let ok = if was_add {
             if op_it.kind == "gif" {
@@ -1199,6 +1317,22 @@ pub fn handle_host_cmd(
         let last_idx = undo_st.redo.len() - 1
         let op_it = undo_st.redo[last_idx].clone()
         undo_st.redo = undo_st.redo.slice(0, last_idx)
+        if op_it.action == "reorder" {
+            if apply_snippet_title_order(mut cfg, op_it.next_order) {
+                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                undo_st.undo.push(move op_it)
+                return reply_str("STATUS", "Redid reorder (Ctrl+Y)")
+            }
+            return reply_str("STATUS", "Nothing to redo")
+        }
+        if op_it.action == "recat" {
+            if set_text_snippet_category(mut cfg, op_it.id, op_it.new_cat) is .Some(_) {
+                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                undo_st.undo.push(move op_it)
+                return reply_str("STATUS", "Redid category move (Ctrl+Y)")
+            }
+            return reply_str("STATUS", "Nothing to redo")
+        }
         let was_add = (op_it.action == "add")
         let ok = if was_add {
             if op_it.kind == "gif" {

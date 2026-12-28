@@ -712,6 +712,33 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
             print_err("FAIL: SnippetSheet did not open (Escape closed window instead of dismissing sheet)")
             ok = false
         }
+        // Live Ctrl+Shift+Down keyboard reorder + Ctrl+Z undo persisted to config.json!
+        if ok {
+            let cfg_p = std.path.join(std.path.join(std.path.join(tmp, ".config"), "emocon"), "config.json")
+            let before_cfg = load_config_from(cfg_p)
+            let before_t0 = if before_cfg.text_snippets.len() >= 2 { before_cfg.text_snippets[0].title.clone() } else { "" }
+            let before_t1 = if before_cfg.text_snippets.len() >= 2 { before_cfg.text_snippets[1].title.clone() } else { "" }
+            let _ = run_sh("xdotool key ctrl+shift+Down")
+            sleep_ms(260)
+            let after_cfg = load_config_from(cfg_p)
+            let after_t0 = if after_cfg.text_snippets.len() >= 2 { after_cfg.text_snippets[0].title.clone() } else { "" }
+            let after_t1 = if after_cfg.text_snippets.len() >= 2 { after_cfg.text_snippets[1].title.clone() } else { "" }
+            if before_t0.is_empty() || after_t0 != before_t1 || after_t1 != before_t0 {
+                print_err("FAIL: Ctrl+Shift+Down did not reorder top snippet and persist to config.json")
+                ok = false
+            } else {
+                let _ = run_sh("xdotool key ctrl+z")
+                sleep_ms(260)
+                let undo_cfg = load_config_from(cfg_p)
+                let undo_t0 = if undo_cfg.text_snippets.len() >= 2 { undo_cfg.text_snippets[0].title.clone() } else { "" }
+                if undo_t0 != before_t0 {
+                    print_err("FAIL: Ctrl+Z did not undo snippet keyboard reorder")
+                    ok = false
+                } else {
+                    print_out("ok: Snips Ctrl+Shift+Down reorder & Ctrl+Z undo persisted cleanly")
+                }
+            }
+        }
     }
 
     if ok {
@@ -939,8 +966,17 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
             }
             if ok {
                 let _ = run_sh("xdotool key ctrl+5")
-                sleep_ms(220)
-                if !check_geom_ok("LightLargeSnippets", get_win_geom(wid)) { ok = false }
+                sleep_ms(240)
+                let glls = get_win_geom(wid)
+                if !check_geom_ok("LightLargeSnippets", glls) { ok = false }
+                // Verify SnippetSheet with Top / Up / Down row fits <= 360x400 in Light + Large mode
+                if ok {
+                    click_at(glls.x + 120, glls.y + 235, "3")
+                    sleep_ms(300)
+                    if !check_geom_ok("LightLargeSnippetSheet", get_win_geom(wid)) { ok = false }
+                    let _ = run_sh("xdotool key Escape")
+                    sleep_ms(200)
+                }
             }
         }
     }

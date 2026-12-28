@@ -657,6 +657,231 @@ pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str,
     .None
 }
 
+/// Return indices into `cfg.text_snippets` in display order: pinned first, then unpinned,
+/// preserving manual relative order within each group and optionally filtering by category.
+pub fn ordered_snippet_indices(cfg: Config, filter_cat: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..cfg.text_snippets.len() {
+        let sn = cfg.text_snippets[i]
+        if (filter_cat.is_empty() || sn.category == filter_cat) && is_pinned(cfg, "snippet", sn.title) {
+            out.push(i)
+        }
+    }
+    for i in 0..cfg.text_snippets.len() {
+        let sn = cfg.text_snippets[i]
+        if (filter_cat.is_empty() || sn.category == filter_cat) && !is_pinned(cfg, "snippet", sn.title) {
+            out.push(i)
+        }
+    }
+    out
+}
+
+pub fn snippet_title_order(cfg: Config) -> Vec<str> {
+    let out: Vec<str> = []
+    for sn in cfg.text_snippets {
+        out.push(sn.title.clone())
+    }
+    out
+}
+
+pub fn apply_snippet_title_order(mut cfg: Config, order: Vec<str>) -> bool {
+    if cfg.text_snippets.len() <= 1 || order.is_empty() {
+        return false
+    }
+    let next: Vec<TextSnippet> = []
+    let used: Set<str> = Set.new()
+    for t in order {
+        for sn in cfg.text_snippets {
+            if sn.title == t && used.insert(sn.title.clone()) {
+                next.push(sn.clone())
+                break
+            }
+        }
+    }
+    for sn in cfg.text_snippets {
+        if used.insert(sn.title.clone()) {
+            next.push(sn.clone())
+        }
+    }
+    let changed = (next.len() == cfg.text_snippets.len()) && (for i in 0..next.len() {
+        if next[i].title != cfg.text_snippets[i].title {
+            break true
+        }
+    } else {
+        false
+    })
+    if changed {
+        cfg.text_snippets = move next
+    }
+    changed
+}
+
+/// Result codes for `reorder_text_snippet`: 0 = unchanged, 1 = reordered, 2 = clamped to pin-group boundary.
+pub fn reorder_text_snippet(mut cfg: Config, src_title: str, dst_title: str, place_after: bool) -> u64 {
+    if src_title.is_empty() || dst_title.is_empty() || src_title == dst_title {
+        return 0
+    }
+    let src_opt: Option<TextSnippet> = .None
+    let dst_exists = false
+    for sn in cfg.text_snippets {
+        if sn.title == src_title && src_opt is .None {
+            src_opt = .Some(sn.clone())
+        }
+        if sn.title == dst_title {
+            dst_exists = true
+        }
+    }
+    if !dst_exists {
+        return 0
+    }
+    if src_opt is .Some(src_sn) {
+        let src_pin = is_pinned(cfg, "snippet", src_title)
+        let dst_pin = is_pinned(cfg, "snippet", dst_title)
+        let before_vis = ordered_snippet_indices(cfg, "")
+        let before_titles: Vec<str> = []
+        for idx in before_vis {
+            before_titles.push(cfg.text_snippets[idx].title.clone())
+        }
+        let next: Vec<TextSnippet> = []
+        if src_pin != dst_pin {
+            if !src_pin && dst_pin {
+                // Unpinned dragged onto a pinned card: float to top of unpinned group (index 0)
+                next.push(src_sn.clone())
+                for sn in cfg.text_snippets {
+                    if sn.title != src_title {
+                        next.push(sn.clone())
+                    }
+                }
+            } else {
+                // Pinned dragged onto an unpinned card: move to bottom of pinned group (end)
+                for sn in cfg.text_snippets {
+                    if sn.title != src_title {
+                        next.push(sn.clone())
+                    }
+                }
+                next.push(src_sn.clone())
+            }
+        } else {
+            for sn in cfg.text_snippets {
+                if sn.title == src_title {
+                    continue
+                }
+                if sn.title == dst_title && !place_after {
+                    next.push(src_sn.clone())
+                }
+                next.push(sn.clone())
+                if sn.title == dst_title && place_after {
+                    next.push(src_sn.clone())
+                }
+            }
+        }
+        cfg.text_snippets = move next
+        let after_vis = ordered_snippet_indices(cfg, "")
+        let changed = (after_vis.len() == before_titles.len()) && (for i in 0..after_vis.len() {
+            if cfg.text_snippets[after_vis[i]].title != before_titles[i] {
+                break true
+            }
+        } else {
+            false
+        })
+        if !changed {
+            return 0
+        }
+        return if src_pin != dst_pin { 2 } else { 1 }
+    }
+    0
+}
+
+/// Move a snippet one visible slot up (`dir < 0`) or down (`dir > 0`) within its pin group and category filter.
+pub fn step_text_snippet(mut cfg: Config, title: str, filter_cat: str, dir: i64) -> bool {
+    if title.is_empty() || dir == 0 {
+        return false
+    }
+    let clean_filter = if filter_cat == "All" || filter_cat == "Trash" { "" } else { filter_cat }
+    let vis = ordered_snippet_indices(cfg, clean_filter)
+    let pos_opt: Option<u64> = .None
+    for i in 0..vis.len() {
+        if cfg.text_snippets[vis[i]].title == title {
+            pos_opt = .Some(i)
+            break
+        }
+    }
+    if pos_opt is .Some(pos) {
+        if dir < 0 && pos == 0 {
+            return false
+        }
+        if dir > 0 && pos + 1 >= vis.len() {
+            return false
+        }
+        let target_pos = if dir < 0 { pos - 1 } else { pos + 1 }
+        let dst_title = cfg.text_snippets[vis[target_pos]].title.clone()
+        // Never silently cross the pinned/unpinned boundary on keyboard step
+        if is_pinned(cfg, "snippet", title) != is_pinned(cfg, "snippet", dst_title) {
+            return false
+        }
+        return reorder_text_snippet(mut cfg, title, dst_title, dir > 0) != 0
+    }
+    false
+}
+
+/// Float a snippet to slot #1 of its pin group (top of pinned if pinned, top of unpinned otherwise).
+pub fn move_text_snippet_to_top(mut cfg: Config, title: str) -> bool {
+    if title.is_empty() || cfg.text_snippets.len() <= 1 {
+        return false
+    }
+    let want_pin = is_pinned(cfg, "snippet", title)
+    let first_in_group = ""
+    for sn in cfg.text_snippets {
+        if is_pinned(cfg, "snippet", sn.title) == want_pin {
+            first_in_group = sn.title.clone()
+            break
+        }
+    }
+    if first_in_group.is_empty() || first_in_group == title {
+        return false
+    }
+    reorder_text_snippet(mut cfg, title, first_in_group, false) != 0
+}
+
+/// Re-assign a snippet's category (used when dragging a card onto a category chip).
+/// Rejects reserved chips (`All`, `Clipboard`, `Trash`). Returns the previous category if changed.
+pub fn set_text_snippet_category(mut cfg: Config, title: str, new_cat: str) -> Option<str> {
+    let raw = new_cat.trim()
+    if title.is_empty() || raw.is_empty() {
+        return .None
+    }
+    let low = ascii_lower(raw)
+    if low == "all" || low == "clipboard" || low == "trash" {
+        return .None
+    }
+    let old_cat: Option<str> = .None
+    let next: Vec<TextSnippet> = []
+    for sn in cfg.text_snippets {
+        if sn.title == title && old_cat is .None {
+            if sn.category == raw {
+                return .None
+            }
+            old_cat = .Some(sn.category.clone())
+            next.push(TextSnippet {
+                title: sn.title.clone(),
+                text: sn.text.clone(),
+                category: raw.clone(),
+                tags: sn.tags.clone(),
+                is_image: sn.is_image,
+                width: sn.width,
+                height: sn.height,
+            })
+        } else {
+            next.push(sn.clone())
+        }
+    }
+    if old_cat is .Some(prev) {
+        cfg.text_snippets = move next
+        return .Some(prev)
+    }
+    .None
+}
+
 pub fn set_emoji_tone(mut cfg: Config, base_hex: str, tone_idx: u64) {
     if base_hex.is_empty() {
         return
