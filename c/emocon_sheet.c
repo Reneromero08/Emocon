@@ -31,8 +31,9 @@ static void on_sheet_close_clicked(GtkButton *btn, gpointer data) {
 static void on_sheet_pin_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
+    const char *pk = (strcmp(ctx->sheet_kind, "snippet_img") == 0) ? "snippet" : ctx->sheet_kind;
     char *ev = emocon_escape_tsv(ctx->sheet_val_id);
-    emocon_queue_cmdf(ctx, "PIN\t%s\t%s", ctx->sheet_kind, ev);
+    emocon_queue_cmdf(ctx, "PIN\t%s\t%s", pk, ev);
     g_free(ev);
 }
 
@@ -50,7 +51,7 @@ void emocon_on_sheet_pin_result(AppCtx *ctx, bool pinned) {
     }
     emocon_utf8_truncate(msg, sizeof(msg) - 1);
     gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
-    if (strcmp(ctx->page, "gifs") == 0) {
+    if (strcmp(ctx->page, "gifs") == 0 || strcmp(ctx->page, "snippets") == 0) {
         emocon_request_view(ctx, true);
     } else if (strcmp(ctx->page, "emoji") == 0 && ctx->query[0] == '\0'
         && strcmp(ctx->active_cat, EMOJI_CATS[0]) == 0) {

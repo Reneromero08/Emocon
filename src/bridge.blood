@@ -1263,15 +1263,17 @@ pub fn handle_host_cmd(
         let op_it = undo_st.undo[last_idx].clone()
         undo_st.undo = undo_st.undo.slice(0, last_idx)
         if op_it.action == "reorder" {
-            if apply_snippet_title_order(mut cfg, op_it.prev_order) {
-                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            if cfg.text_snippets.len() > 1 && !op_it.prev_order.is_empty() {
+                if apply_snippet_title_order(mut cfg, op_it.prev_order) {
+                    try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                }
                 undo_st.redo.push(move op_it)
                 return reply_str("STATUS", "Undid reorder (Ctrl+Z)")
             }
             return reply_str("STATUS", "Nothing to undo")
         }
         if op_it.action == "recat" {
-            if set_text_snippet_category(mut cfg, op_it.id, op_it.old_cat) is .Some(_) {
+            if restore_text_snippet_category(mut cfg, op_it.id, op_it.old_cat) {
                 try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
                 undo_st.redo.push(move op_it)
                 return reply_str("STATUS", "Undid category move (Ctrl+Z)")
@@ -1318,15 +1320,17 @@ pub fn handle_host_cmd(
         let op_it = undo_st.redo[last_idx].clone()
         undo_st.redo = undo_st.redo.slice(0, last_idx)
         if op_it.action == "reorder" {
-            if apply_snippet_title_order(mut cfg, op_it.next_order) {
-                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            if cfg.text_snippets.len() > 1 && !op_it.next_order.is_empty() {
+                if apply_snippet_title_order(mut cfg, op_it.next_order) {
+                    try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                }
                 undo_st.undo.push(move op_it)
                 return reply_str("STATUS", "Redid reorder (Ctrl+Y)")
             }
             return reply_str("STATUS", "Nothing to redo")
         }
         if op_it.action == "recat" {
-            if set_text_snippet_category(mut cfg, op_it.id, op_it.new_cat) is .Some(_) {
+            if restore_text_snippet_category(mut cfg, op_it.id, op_it.new_cat) {
                 try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
                 undo_st.undo.push(move op_it)
                 return reply_str("STATUS", "Redid category move (Ctrl+Y)")

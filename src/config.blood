@@ -775,10 +775,19 @@ pub fn reorder_text_snippet(mut cfg: Config, src_title: str, dst_title: str, pla
                 }
             }
         }
-        cfg.text_snippets = move next
-        let after_vis = ordered_snippet_indices(cfg, "")
-        let changed = (after_vis.len() == before_titles.len()) && (for i in 0..after_vis.len() {
-            if cfg.text_snippets[after_vis[i]].title != before_titles[i] {
+        let after_titles: Vec<str> = []
+        for sn in next {
+            if is_pinned(cfg, "snippet", sn.title) {
+                after_titles.push(sn.title.clone())
+            }
+        }
+        for sn in next {
+            if !is_pinned(cfg, "snippet", sn.title) {
+                after_titles.push(sn.title.clone())
+            }
+        }
+        let changed = (after_titles.len() == before_titles.len()) && (for i in 0..after_titles.len() {
+            if after_titles[i] != before_titles[i] {
                 break true
             }
         } else {
@@ -787,6 +796,7 @@ pub fn reorder_text_snippet(mut cfg: Config, src_title: str, dst_title: str, pla
         if !changed {
             return 0
         }
+        cfg.text_snippets = move next
         return if src_pin != dst_pin { 2 } else { 1 }
     }
     0
@@ -880,6 +890,41 @@ pub fn set_text_snippet_category(mut cfg: Config, title: str, new_cat: str) -> O
         return .Some(prev)
     }
     .None
+}
+
+/// Restore a snippet's previous category during Undo (allows restoring `"Clipboard"` while
+/// still blocking empty / `"All"` / `"Trash"`).
+pub fn restore_text_snippet_category(mut cfg: Config, title: str, target_cat: str) -> bool {
+    let raw = target_cat.trim()
+    if title.is_empty() || raw.is_empty() {
+        return false
+    }
+    let low = ascii_lower(raw)
+    if low == "all" || low == "trash" {
+        return false
+    }
+    let found = false
+    let next: Vec<TextSnippet> = []
+    for sn in cfg.text_snippets {
+        if sn.title == title && !found {
+            found = true
+            next.push(TextSnippet {
+                title: sn.title.clone(),
+                text: sn.text.clone(),
+                category: raw.clone(),
+                tags: sn.tags.clone(),
+                is_image: sn.is_image,
+                width: sn.width,
+                height: sn.height,
+            })
+        } else {
+            next.push(sn.clone())
+        }
+    }
+    if found {
+        cfg.text_snippets = move next
+    }
+    found
 }
 
 pub fn set_emoji_tone(mut cfg: Config, base_hex: str, tone_idx: u64) {

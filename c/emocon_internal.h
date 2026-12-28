@@ -60,6 +60,8 @@ typedef struct {
     guint reinforce_pos_id;
     guint remap_focus_id;
     guint bg_trim_id;
+    guint scroll_restore_idle_id;
+    guint scroll_restore_timer_id;
     bool maint_done;
     guint gif_restore_clip_id;
     guint gif_close_after_id;

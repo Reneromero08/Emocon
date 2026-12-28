@@ -2438,17 +2438,44 @@ static void flush_view_pump(AppCtx *ctx) {
 
 /* ---- Scroll preservation helpers ---- */
 
-typedef struct { AppCtx *ctx; GtkAdjustment *adj; double val; } ScrollRestore;
+typedef struct { AppCtx *ctx; GtkAdjustment *adj; double val; bool follow_sel; bool is_timer; } ScrollRestore;
+
+static void scroll_restore_free(gpointer data) {
+    ScrollRestore *sr = (ScrollRestore *)data;
+    if (!sr) return;
+    if (sr->adj) g_object_unref(sr->adj);
+    g_free(sr);
+}
 
 static gboolean restore_scroll_idle(gpointer data) {
     ScrollRestore *sr = (ScrollRestore *)data;
-    if (sr->ctx && sr->ctx->running && sr->adj) {
-        double max_v = fmax(0.0, gtk_adjustment_get_upper(sr->adj) - gtk_adjustment_get_page_size(sr->adj));
-        gtk_adjustment_set_value(sr->adj, fmin(sr->val, max_v));
+    if (sr->ctx) {
+        if (sr->is_timer) sr->ctx->scroll_restore_timer_id = 0;
+        else sr->ctx->scroll_restore_idle_id = 0;
     }
-    if (sr->adj) g_object_unref(sr->adj);
-    g_free(sr);
+    if (sr->ctx && sr->ctx->running && sr->adj) {
+        if (sr->val > 0.0) {
+            double max_v = fmax(0.0, gtk_adjustment_get_upper(sr->adj) - gtk_adjustment_get_page_size(sr->adj));
+            gtk_adjustment_set_value(sr->adj, fmin(sr->val, max_v));
+        }
+        if (sr->follow_sel && sr->ctx->nav_cells && sr->ctx->sel_idx >= 0
+            && sr->ctx->sel_idx < (int)sr->ctx->nav_cells->len) {
+            emocon_select_nav_cell(sr->ctx, sr->ctx->sel_idx, true);
+        }
+    }
     return G_SOURCE_REMOVE;
+}
+
+static void cancel_scroll_restore(AppCtx *ctx) {
+    if (!ctx) return;
+    if (ctx->scroll_restore_idle_id) {
+        g_source_remove(ctx->scroll_restore_idle_id);
+        ctx->scroll_restore_idle_id = 0;
+    }
+    if (ctx->scroll_restore_timer_id) {
+        g_source_remove(ctx->scroll_restore_timer_id);
+        ctx->scroll_restore_timer_id = 0;
+    }
 }
 
 typedef struct { AppCtx *ctx; double old_val; int old_recents_h; } RecentsScrollFix;
@@ -2575,6 +2602,7 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
     GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ctx->scroll));
     double saved_v = (preserve_scroll && adj) ? gtk_adjustment_get_value(adj) : 0.0;
     int prev_sel = preserve_scroll ? ctx->sel_idx : 0;
+    cancel_scroll_restore(ctx);
     cancel_view_pump(ctx);
     ctx->view_needs_reload = false;
     emocon_clear_nav_cells(ctx);
@@ -2593,9 +2621,9 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
     /* Paint first 48 main-grid items immediately (< 5ms, ~1.7x viewport) with direct nav_cells population,
      * then stream remaining off-screen cells in idle slices. */
     bool done = pump_view_lines(ctx, &st, preserve_scroll ? 0 : 48, true);
+    bool followed_pending_sel = false;
     if (ctx->nav_cells && ctx->nav_cells->len > 0) {
         int idx = prev_sel >= 0 ? prev_sel : 0;
-        bool want_scroll = false;
         if (ctx->pending_select_val_id) {
             for (guint i = 0; i < ctx->nav_cells->len; i++) {
                 GtkWidget *cw = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, i));
@@ -2603,14 +2631,14 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
                 if (cd && (strcmp(cd->kind, "snippet") == 0 || strcmp(cd->kind, "snippet_img") == 0)
                     && strcmp(cd->val_id, ctx->pending_select_val_id) == 0) {
                     idx = (int)i;
-                    want_scroll = true;
+                    followed_pending_sel = true;
                     break;
                 }
             }
             g_clear_pointer(&ctx->pending_select_val_id, g_free);
         }
         if (idx >= (int)ctx->nav_cells->len) idx = (int)ctx->nav_cells->len - 1;
-        emocon_select_nav_cell(ctx, idx, want_scroll);
+        emocon_select_nav_cell(ctx, idx, false);
     } else {
         g_clear_pointer(&ctx->pending_select_val_id, g_free);
     }
@@ -2621,13 +2649,13 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
         ctx->view_pump = heap;
         ctx->view_pump_id = g_idle_add(on_view_pump_idle, ctx);
     }
-    if (preserve_scroll && adj && saved_v > 0.0) {
+    if (preserve_scroll && adj && (saved_v > 0.0 || followed_pending_sel)) {
         ScrollRestore *sr1 = g_new0(ScrollRestore, 1);
-        sr1->ctx = ctx; sr1->adj = g_object_ref(adj); sr1->val = saved_v;
-        g_idle_add(restore_scroll_idle, sr1);
+        sr1->ctx = ctx; sr1->adj = g_object_ref(adj); sr1->val = saved_v; sr1->follow_sel = followed_pending_sel; sr1->is_timer = false;
+        ctx->scroll_restore_idle_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, restore_scroll_idle, sr1, scroll_restore_free);
         ScrollRestore *sr2 = g_new0(ScrollRestore, 1);
-        sr2->ctx = ctx; sr2->adj = g_object_ref(adj); sr2->val = saved_v;
-        g_timeout_add(35, restore_scroll_idle, sr2);
+        sr2->ctx = ctx; sr2->adj = g_object_ref(adj); sr2->val = saved_v; sr2->follow_sel = followed_pending_sel; sr2->is_timer = true;
+        ctx->scroll_restore_timer_id = g_timeout_add_full(G_PRIORITY_DEFAULT, 35, restore_scroll_idle, sr2, scroll_restore_free);
     } else if (!preserve_scroll && adj) {
         gtk_adjustment_set_value(adj, 0.0);
     }
@@ -3935,6 +3963,7 @@ void emocon_host_close(uint64_t handle) {
     if (ctx->reinforce_pos_id) g_source_remove(ctx->reinforce_pos_id);
     if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
     if (ctx->bg_trim_id) g_source_remove(ctx->bg_trim_id);
+    cancel_scroll_restore(ctx);
     if (ctx->gif_sync_idle_id) g_source_remove(ctx->gif_sync_idle_id);
     emocon_gif_cleanup(ctx);
     tighten_config_dir_perms();

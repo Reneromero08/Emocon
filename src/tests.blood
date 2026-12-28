@@ -2341,6 +2341,51 @@ test "snips_organization_pinned_first_reorder_recat_and_undo" {
         } else { "" }
         assert d2_cat2 == "Code"
 
+        // 6. Regression: moving a snip originally in "Clipboard" category to "Work" MUST undo cleanly back to "Clipboard"
+        add_text_snippet(mut cfg, "ClipSaved", "saved from clip", "Clipboard", ["clip"])
+        let (cck, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "RECAT_SNIP\tClipSaved\tWork"))
+        assert cck == "STATUS"
+        let (cu_k, cu_p) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert cu_k == "STATUS" && cu_p.contains("Undid category move")
+        let cs_cat = for sn in load_config_from(cfg_path).text_snippets {
+            if sn.title == "ClipSaved" { break sn.category.clone() }
+        } else { "" }
+        assert cs_cat == "Clipboard"
+
+        // 7. Regression: no-op drop across a pinned item MUST NOT silently mutate underlying cfg.text_snippets
+        let cfg_noop = sanitize_config(Config { seeded_default_snippets: true })
+        add_text_snippet(mut cfg_noop, "B", "b", "Work", [])
+        add_text_snippet(mut cfg_noop, "P", "p", "Work", [])
+        add_text_snippet(mut cfg_noop, "A", "a", "Work", [])
+        // Underlying order: [A, P, B]; pin P -> visible [P, A, B]
+        let _ = toggle_pin(mut cfg_noop, "snippet", "P")
+        assert reorder_text_snippet(mut cfg_noop, "A", "B", false) == 0
+        // Underlying order MUST remain [A, P, B] so unpinning P later never reveals an unrecorded move!
+        assert cfg_noop.text_snippets[0].title == "A"
+        assert cfg_noop.text_snippets[1].title == "P"
+        assert cfg_noop.text_snippets[2].title == "B"
+
+        // 8. Regression: reorder undo/redo stays on stack even when prior delete+undo restored matching order
+        let cfg_h = sanitize_config(Config { seeded_default_snippets: true })
+        add_text_snippet(mut cfg_h, "C", "c", "Work", [])
+        add_text_snippet(mut cfg_h, "B", "b", "Work", [])
+        add_text_snippet(mut cfg_h, "A", "a", "Work", [])
+        // Order: [A, B, C]
+        let undo_h = UndoState {}
+        let _ = handle_host_cmd(cat, mut cfg_h, mut clip_idx, mut gif_idx, mut undo_h, cfg_path, clip_dir, gif_dir, "REORDER_SNIP\tB\tA\t0")
+        // Order: [B, A, C]
+        let _ = handle_host_cmd(cat, mut cfg_h, mut clip_idx, mut gif_idx, mut undo_h, cfg_path, clip_dir, gif_dir, "DELSNIP\tA")
+        // Undo delete -> restore prepends A -> [A, B, C]
+        let _ = handle_host_cmd(cat, mut cfg_h, mut clip_idx, mut gif_idx, mut undo_h, cfg_path, clip_dir, gif_dir, "UNDO")
+        // Next Undo MUST transfer the reorder entry to redo instead of dropping it
+        let (hk1, hp1) = reply_to_str(handle_host_cmd(cat, mut cfg_h, mut clip_idx, mut gif_idx, mut undo_h, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert hk1 == "STATUS" && hp1.contains("Undid reorder")
+        // Redo MUST replay the reorder ([B, A, C]), NOT delete A!
+        let (hk2, hp2) = reply_to_str(handle_host_cmd(cat, mut cfg_h, mut clip_idx, mut gif_idx, mut undo_h, cfg_path, clip_dir, gif_dir, "REDO"))
+        assert hk2 == "STATUS" && hp2.contains("Redid reorder")
+        assert cfg_h.text_snippets.len() == 3
+        assert cfg_h.text_snippets[0].title == "B" && cfg_h.text_snippets[1].title == "A"
+
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
 }
