@@ -1011,7 +1011,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     g_signal_connect(clr_clip, "clicked", G_CALLBACK(on_clear_clipboard), ctx);
     gtk_box_append(GTK_BOX(sys_root), clr_clip);
 
-    GtkWidget *powered = gtk_label_new("Emocon 2.1 · Powered by Blood 🩸");
+    GtkWidget *powered = gtk_label_new("Emocon 2.1.1 · Powered by Blood 🩸");
     gtk_widget_add_css_class(powered, "emocon-setting-desc");
     gtk_widget_set_halign(powered, GTK_ALIGN_CENTER);
     gtk_widget_set_margin_top(powered, 4);

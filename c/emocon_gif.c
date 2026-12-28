@@ -967,7 +967,7 @@ static SoupSession *get_soup_session(AppCtx *ctx) {
     if (!ctx->soup_session) {
         SoupSession *s = soup_session_new();
         soup_session_set_timeout(s, 15);
-        soup_session_set_user_agent(s, "Emocon/2.1 ");
+        soup_session_set_user_agent(s, "Emocon/2.1.1 ");
         ctx->soup_session = s;
     }
     return SOUP_SESSION(ctx->soup_session);
