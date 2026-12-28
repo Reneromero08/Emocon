@@ -864,11 +864,28 @@ fn persist_config_ok(cfg: Config, cfg_path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+fn trashed_title_key(title: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(title.len() + 1)
+    b.push_byte(31u8)
+    b.push_str(title)
+    try { b.to_str()? } catch { std.Malformed { .. } => title.clone() }
+}
+
+fn replace_title_vec(titles: Vec<str>, old_id: str, new_id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in titles {
+        if t == old_id { out.push(new_id.clone()) } else { out.push(t.clone()) }
+    }
+    out
+}
+
 fn mark_snippet_ops_trashed(mut undo_st: UndoState, title: str, trashed: bool, new_title: str) {
+    let tkey = trashed_title_key(title)
+    let restored_name = if !new_title.is_empty() { new_title.clone() } else { title.clone() }
     let nu: Vec<UndoOp> = []
     for op in undo_st.undo {
         if op.kind == "snippet" && op.action == "recat" && op.id == title && op.owner_trashed != trashed {
-            let nid = if !trashed && !new_title.is_empty() { new_title.clone() } else { op.id.clone() }
+            let nid = if !trashed { restored_name.clone() } else { op.id.clone() }
             nu.push(UndoOp {
                 action: op.action.clone(),
                 kind: op.kind.clone(),
@@ -879,6 +896,19 @@ fn mark_snippet_ops_trashed(mut undo_st: UndoState, title: str, trashed: bool, n
                 new_cat: op.new_cat.clone(),
                 owner_trashed: trashed,
             })
+        } else if op.kind == "snippet" && op.action == "reorder" {
+            let from = if trashed { title.clone() } else { tkey.clone() }
+            let to = if trashed { tkey.clone() } else { restored_name.clone() }
+            nu.push(UndoOp {
+                action: op.action.clone(),
+                kind: op.kind.clone(),
+                id: if op.id == from { to.clone() } else { op.id.clone() },
+                prev_order: replace_title_vec(op.prev_order, from, to),
+                next_order: replace_title_vec(op.next_order, from, to),
+                old_cat: op.old_cat.clone(),
+                new_cat: op.new_cat.clone(),
+                owner_trashed: op.owner_trashed,
+            })
         } else {
             nu.push(op.clone())
         }
@@ -887,7 +917,7 @@ fn mark_snippet_ops_trashed(mut undo_st: UndoState, title: str, trashed: bool, n
     let nr: Vec<UndoOp> = []
     for op in undo_st.redo {
         if op.kind == "snippet" && op.action == "recat" && op.id == title && op.owner_trashed != trashed {
-            let nid = if !trashed && !new_title.is_empty() { new_title.clone() } else { op.id.clone() }
+            let nid = if !trashed { restored_name.clone() } else { op.id.clone() }
             nr.push(UndoOp {
                 action: op.action.clone(),
                 kind: op.kind.clone(),
@@ -898,6 +928,19 @@ fn mark_snippet_ops_trashed(mut undo_st: UndoState, title: str, trashed: bool, n
                 new_cat: op.new_cat.clone(),
                 owner_trashed: trashed,
             })
+        } else if op.kind == "snippet" && op.action == "reorder" {
+            let from = if trashed { title.clone() } else { tkey.clone() }
+            let to = if trashed { tkey.clone() } else { restored_name.clone() }
+            nr.push(UndoOp {
+                action: op.action.clone(),
+                kind: op.kind.clone(),
+                id: if op.id == from { to.clone() } else { op.id.clone() },
+                prev_order: replace_title_vec(op.prev_order, from, to),
+                next_order: replace_title_vec(op.next_order, from, to),
+                old_cat: op.old_cat.clone(),
+                new_cat: op.new_cat.clone(),
+                owner_trashed: op.owner_trashed,
+            })
         } else {
             nr.push(op.clone())
         }
@@ -906,18 +949,7 @@ fn mark_snippet_ops_trashed(mut undo_st: UndoState, title: str, trashed: bool, n
 }
 
 fn rename_title_vec(titles: Vec<str>, old_id: str, new_id: str) -> Vec<str> {
-    let has_new = false
-    for t in titles {
-        if t == new_id {
-            has_new = true
-            break
-        }
-    }
-    let out: Vec<str> = []
-    for t in titles {
-        if t == old_id && !has_new { out.push(new_id.clone()) } else { out.push(t.clone()) }
-    }
-    out
+    replace_title_vec(titles, old_id, new_id)
 }
 
 fn rename_undo_ops(mut undo_st: UndoState, kind: str, old_id: str, new_id: str) {

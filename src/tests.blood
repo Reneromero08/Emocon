@@ -2435,6 +2435,25 @@ test "snips_organization_pinned_first_reorder_recat_and_undo" {
         let cat_reverted = for sn in cfg_cr.text_snippets { if sn.title == "SearchUnpin" { break sn.category.clone() } } else { "" }
         assert cat_reverted == "Work"
 
+        // 10. Regression: reorder undo tracks renamed B->A even when trashed A is in the saved order
+        let cfg_rt = sanitize_config(Config { seeded_default_snippets: true })
+        add_text_snippet(mut cfg_rt, "A", "body a", "Work", [])
+        add_text_snippet(mut cfg_rt, "C", "body c", "Work", [])
+        add_text_snippet(mut cfg_rt, "B", "body b", "Work", [])
+        // Order: [B, C, A]
+        let undo_rt = UndoState {}
+        let _ = handle_host_cmd(cat, mut cfg_rt, mut clip_idx, mut gif_idx, mut undo_rt, cfg_path, clip_dir, gif_dir, "REORDER_SNIP\tC\tB\t0")
+        // Order: [C, B, A]
+        let _ = handle_host_cmd(cat, mut cfg_rt, mut clip_idx, mut gif_idx, mut undo_rt, cfg_path, clip_dir, gif_dir, "DELSNIP\tA")
+        let _ = handle_host_cmd(cat, mut cfg_rt, mut clip_idx, mut gif_idx, mut undo_rt, cfg_path, clip_dir, gif_dir, "RENAMESNIP\tB\tA\tWork\t")
+        let _ = handle_host_cmd(cat, mut cfg_rt, mut clip_idx, mut gif_idx, mut undo_rt, cfg_path, clip_dir, gif_dir, "UNDO") // restores A as "A (2)"
+        let (rtk, rtp) = reply_to_str(handle_host_cmd(cat, mut cfg_rt, mut clip_idx, mut gif_idx, mut undo_rt, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert rtk == "STATUS" && rtp.contains("Undid reorder")
+        assert cfg_rt.text_snippets.len() == 3
+        assert cfg_rt.text_snippets[0].title == "A"
+        assert cfg_rt.text_snippets[1].title == "C"
+        assert cfg_rt.text_snippets[2].title == "A (2)"
+
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
 }
