@@ -13,9 +13,15 @@ make check-repo
 echo "[pre-commit] 3/5 Running Blood unit, protocol, and 3,943-emoji font tests (make test)..."
 make test
 
-echo "[pre-commit] 4/5 Checking Blood lint for unwired exports / shadowed params..."
-LINT_OUT=$(PATH="$HOME/.blood/bin:$PATH" blood lint 2>&1 || true)
-if printf '%s\n' "$LINT_OUT" | grep -E "unwired_export|shadowed_param|needless_clone|unmarked_copy"; then
+echo "[pre-commit] 4/5 Checking Blood lint for unwired exports / shadowed params / loop clones..."
+LINT_RC=0
+LINT_OUT=$(PATH="$HOME/.blood/bin:$PATH" blood lint 2>&1) || LINT_RC=$?
+if [ "$LINT_RC" -gt 1 ]; then
+    printf '%s\n' "$LINT_OUT" >&2
+    echo "FAIL: blood lint errored with exit code $LINT_RC." >&2
+    exit "$LINT_RC"
+fi
+if printf '%s\n' "$LINT_OUT" | grep -E "unwired_export|shadowed_param|needless_clone|unmarked_copy|clone_in_loop"; then
     echo "FAIL: Actionable blood lint warning found." >&2
     exit 1
 fi
