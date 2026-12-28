@@ -26,7 +26,7 @@ A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker
 - **Clean, tabbed Settings & Dark/Light UI** — Pure-black Dark Mode, pure-white Light Mode, or System theme, **Compact / Normal / Large** density-aware grid columns, **5 accent colors** (default Emocon logo crimson `#C81E32`), compact 4-tab Settings (**General · GIFs & Clips · System · Shortcuts**, lazy-built on first open), drag corner grip to resize with live reflow, and hover-expanding overlay scrollbar.
 - **Multi-monitor smart placement** — Choose **Near cursor**, **Last position**, or **Always center** (remembers whichever monitor you closed it on).
 - **Instant background toggle (`Super+.` / `Super+;` & `Super+V`)** — Optional **Keep running in background** mode sleeps at **0.00 wakeups/sec** and **0% idle CPU** (auto-trimming cached thumbnails and heap pages after 2s idle), resets the search bar and active tab back to default **Emoji** on close, toggles open/closed via `SIGUSR1` in **~5.6–7.3ms**, and opens **Snips & Clipboard** directly via `Super+V` (`SIGUSR2`, enabled by default in **Settings → System**; GNOME's notification tray stays reachable on `Super+M`, and `Ctrl+Q` fully quits).
-- **Majority-Blood core + thin C11 host** — Built in **Blood** (`9,979 LOC`) and **C11 (GTK4/libadwaita)** (`9,646 LOC`) with a checksummed pure-Blood binary catalog cache (`catalog-v2.bin`), 32-bit ASCII bitmask Bloom-filtered search, progressive chunked grid rendering, and lazy 4-tab Settings (~279ms cold start, **~5.6–7.3ms** warm `SIGUSR1` wake, < 0.2ms search, 1.5 MB single binary including catalog builder, repo governance checker & UI verifier).
+- **Majority-Blood core + thin C11 host** — Built in **Blood** (`11,687 LOC`) and **C11 (GTK4/libadwaita)** (`10,373 LOC`) with a checksummed pure-Blood binary catalog cache (`catalog-v2.bin`), 32-bit ASCII bitmask Bloom-filtered search, progressive chunked grid rendering, and lazy 4-tab Settings (~279ms cold start, **~5.6–7.3ms** warm `SIGUSR1` wake, < 0.2ms search, 1.6 MB single binary including catalog builder, repo governance checker & UI verifier).
 
 ## Benchmarks
 
@@ -39,7 +39,7 @@ Measured locally on Linux (Xvfb `1920×2160`, `/proc/<pid>/smaps_rollup`, `/proc
 | **Init RAM** *(Private Dirty)* | ~60–90 MB | **40.1 MB** |
 | **After-tabs RAM** *(Private Dirty)* | ~60–90 MB | **56.3 MB** |
 | **Background / hidden RAM & idle wakeups** *(after 2s trim)* | N/A *(exits on close)* | **50.6 MB** *(75.2 MB PSS)* · **0.00 wakeups/sec · 0.0% CPU** |
-| **Linux binary size** | Flatpak runtime (~200+ MB) | **1.5 MB** *(single binary incl. catalog builder, repo checker & UI verifier)* |
+| **Linux binary size** | Flatpak runtime (~200+ MB) | **1.6 MB** *(single binary incl. catalog builder, repo checker & UI verifier)* |
 
 > **Platform & Future UI Notes:**
 > - **Linux (GNOME Wayland / X11):** Primary, daily-driven target (`main`).
@@ -72,7 +72,7 @@ make install-bridge                       # Install companion GNOME Shell Waylan
 | `Ctrl+Shift+↑` / `↓` | Reorder the selected snip up or down within its group *(or drag its `⋮⋮` grip / drop onto a category chip / right-click `⤒ Top`)* |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo snippet, clipboard, and GIF changes (adds, deletes, reorders, and category moves) on Snips / GIFs tabs |
 | `Ctrl+/` | Jump directly to the **Shortcuts** tab in Settings (or close it) |
-| `Right-click` | Open docked Action Sheet (Pin, per-emoji skin tone, tags, Online/Vault GIF save/copy/URL/open & metadata) |
+| `Right-click` | Open docked Action Sheet (Pin, per-emoji skin tone, tags, Snips `⤒ Top / ↑ Up / ↓ Down` & category editor, Online/Vault GIF save/copy/URL/open & metadata) |
 | `Drag GIF tile / drop .gif` | Drag any GIF directly into target apps (zero clipboard); drop `.gif` files onto Emocon to import |
 | `Scroll wheel on chip bar` | Horizontally scroll Kaomoji / Symbols / GIFs / Snips category chips |
 | `Drag scrollbar` | Hover right edge to expand scrollbar; click to jump or drag 1:1 |
@@ -96,7 +96,7 @@ User settings live in `~/.config/emocon/`, and disk-backed clipboard payloads li
 
 | Path | Contents |
 |---|---|
-| `~/.config/emocon/config.json` | `theme`, `density`, `accent`, `placement_mode`, `tone_index`, `recents_expanded`, `recent_limit`, `close_on_pick`, `close_on_enter`, `always_on_top`, `keep_in_background`, `clipboard_enabled`, `clipboard_clear_on_startup`, `clipboard_limit`, `window_x/y/w/h`, `pinned_items`, `custom_tags`, `emoji_tones`, `custom_kaomoji`, `text_snippets`, `snippet_trash`, `recent_items`, per-tab recents |
+| `~/.config/emocon/config.json` | `theme`, `density`, `accent`, `placement_mode`, `tone_index`, `recents_expanded`, `recent_limit`, `close_on_pick`, `close_on_enter`, `always_on_top`, `keep_in_background`, `snips_hotkey_enabled`, `snips_hotkey_synced`, `clipboard_enabled`, `clipboard_clear_on_startup`, `clipboard_limit`, `window_x/y/w/h`, `pinned_items`, `custom_tags`, `emoji_tones`, `custom_kaomoji`, `text_snippets`, `snippet_trash`, `recent_items`, per-tab recents |
 | `~/.config/emocon/next_pos.json` | Ephemeral `{x, y}` handoff for authoritative Mutter cross-monitor placement |
 | `~/.cache/emocon/catalog-v2.bin` | Auto-invalidated, FNV-1a checksummed pure-Blood binary catalog cache (rebuilt automatically whenever `data/*.json` changes) |
 | `~/.cache/emocon/clip/` | `index.json` + content-addressed `.txt`/`.png` clipboard entries (50 MB unpinned cap), saved image snippets (`snippets/`), and ephemeral editor working copies (`edit/`, auto-pruned) |
@@ -115,11 +115,11 @@ src/                           100% Blood core, catalog builder, tests, and UI v
   search.blood                 32-bit ASCII bitmask Bloom-filtered ranked search (custom tags -> exact name -> CLDR tags -> multi-word -> fuzzy)
   layout.blood                 Density-aware column math, GIF masonry heights, mixed recents spans, multi-monitor placement policy
   config.blood                 JSON config, recents, pins, text/image snippets, GIF prefs, Trash, next_pos.json handoff, backup export/import
-  system.blood                 Linux launcher (`emocon-toggle`), `.desktop`, GNOME `Super+.` keybindings & Shell bridge installer
+  system.blood                 Linux launcher (`emocon-toggle`), `.desktop`, GNOME `Super+.`/`Super+;` & `Super+V` keybindings & Shell bridge installer
   repo_check.blood             Pure-Blood static C safety, namespace/CSS hygiene, and Linux/Win32/macOS symbol parity checker (`--check-repo`)
   build_data.blood             Pure Blood catalog builder (`./emocon-blood --build-data`)
-  verify_ui.blood              Pure Blood 35-check Xvfb geometry, live animated GIF, 4-tab Settings, centering, Enter-to-close, Esc & SIGUSR1 verifier (`--verify-ui`)
-  tests.blood                  20 Blood unit, protocol, binary-cache, bitmask-search, clipboard, GIF vault/cache, close-on-enter, placement, system, repo-check & 3,943-emoji 0-tofu test suites
+  verify_ui.blood              Pure Blood 46-check Xvfb geometry, live animated GIF, Snips reorder/undo, 4-tab Settings, centering, Enter-to-close, reset-to-Emoji, Esc, `SIGUSR1` & `SIGUSR2` (`Super+V`) verifier (`--verify-ui`)
+  tests.blood                  22 Blood unit, protocol, binary-cache, bitmask-search, clipboard, GIF vault/cache, close-on-enter, Snips organization/undo, `Super+V` shortcut, XWayland IBus guard, placement, system, repo-check & 3,943-emoji 0-tofu test suites
 c/                             Modular C11 GTK4 / libadwaita host & cross-OS backends
   emocon_internal.h            Shared AppCtx & module prototypes
   emocon_host.c                Grid, GIF masonry, snippet/clip cards, clipboard capture, editor watcher, shortcuts, Blood loop
@@ -141,19 +141,19 @@ data/
   emoji-test.txt               Unicode Emoji 17.0 source table
   windows_panels.json          Category ordering, Kaomoji (470) & Symbols (1,273) + search tags
 .githooks/
-  pre-commit                   5-gate governance hook (clang, pure-Blood --check-repo, 19 Blood tests, blood lint, 33-check Xvfb UI)
+  pre-commit                   5-gate governance hook (clang, pure-Blood --check-repo, 22 Blood tests, blood lint, 46-check Xvfb UI)
 ```
 
 ## Development & Verification
 
 ```bash
-make test            # Run `blood check` and all 19 `blood test` suites (incl. binary cache, bitmask search, GIF vault/cache, placement, repo-check & 3,943-emoji 0-tofu check)
+make test            # Run `blood check` and all 22 `blood test` suites (incl. binary cache, bitmask search, GIF vault/cache, Snips organization, Super+V, placement, repo-check & 3,943-emoji 0-tofu check)
 make check-repo      # Build and run pure-Blood static C safety, hygiene & Linux/Win32/macOS C parity checks
-make test-ui         # Build and run the 33-check Xvfb UI & geometry governance suite
+make test-ui         # Build and run the 46-check Xvfb UI & geometry governance suite
 make build           # Compile native ./emocon-blood (-O2)
 make build-data      # Rebuild data/emoji.json from emoji-test.txt + system CLDR emoji-en.dict
 make install-bridge  # Install & enable GNOME Shell bridge extension
-make clean           # Prune local .blood build cache and binary
+make clean           # Prune legacy local .blood directory and binary
 ```
 
 See [DESIGN.md](DESIGN.md) for visual tokens and delivery architecture, and [UI_GOVERNANCE.md](UI_GOVERNANCE.md) for layout, palette, and pre-commit invariants.

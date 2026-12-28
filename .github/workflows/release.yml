@@ -175,6 +175,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [linux, macos, windows]
+    if: always() && needs.linux.result == 'success' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -185,6 +186,8 @@ jobs:
       - name: Generate SHA256SUMS
         run: |
           cd artifacts
+          test -f emocon-linux-x86_64.tar.gz
+          test -f emocon-windows-x86_64.zip
           sha256sum emocon-* > SHA256SUMS.txt
           ls -lh
 
@@ -193,7 +196,5 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            artifacts/emocon-linux-x86_64.tar.gz
-            artifacts/emocon-macos-arm64.tar.gz
-            artifacts/emocon-windows-x86_64.zip
+            artifacts/emocon-*
             artifacts/SHA256SUMS.txt

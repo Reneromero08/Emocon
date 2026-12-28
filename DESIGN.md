@@ -46,14 +46,14 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
   - `catalog.blood`, `search.blood`: FE0F-aware skin-tone maps, pure-Blood binary catalog cache (`catalog-v2.bin`, 8-byte word FNV-1a checksum), 32-bit ASCII bitmask Bloom filter + zero-allocation fuzzy / multi-word / frecency ranked search.
   - `gif.blood`, `clipboard.blood`: Local-first animated GIF Vault (`GIF87a`/`89a` header validation, categories, tags, 25-item Trash, 15-min bounded FIFO online search cache with generation guards, KLIPY/GIPHY parsers) and disk-backed text/image clipboard history (50 MB unpinned budget, <= 122-byte RAM previews, 25-item Trash, orphan recovery, live editor re-ID).
   - `config.blood`, `layout.blood`, `system.blood`: Config sanitization & backup export/import, `next_pos.json` handoff, density-aware column & masonry math, multi-monitor window placement policy (`cursor`/`remember`/`center`), and direct-argv Linux launcher / GNOME shortcut / Shell bridge installation.
-  - `build_data.blood`, `repo_check.blood`, `verify_ui.blood`, `tests.blood`: Pure Blood catalog generator (`--build-data`), static C safety / hygiene / cross-OS symbol parity checker (`--check-repo`), 33-check Xvfb UI/geometry/animation verifier (`--verify-ui`), and 19 unit/protocol/0-tofu font test suites.
+  - `build_data.blood`, `repo_check.blood`, `verify_ui.blood`, `tests.blood`: Pure Blood catalog generator (`--build-data`), static C safety / hygiene / cross-OS symbol parity checker (`--check-repo`), 46-check Xvfb UI/geometry/animation/reorder/shortcut verifier (`--verify-ui`), and 22 unit/protocol/0-tofu font test suites.
 - **Modular C11 GTK4 host & platform backends (`c/`):**
   - `emocon_host.c`: Progressive chunked grid, GIF masonry, snippet/clipboard/image/trash cards, scaled & cached PNG thumbnails, clipboard monitor (skipping password-manager concealed MIME types), debounced editor monitor, 2s deferred background idle trim (`malloc_trim`), 3-step `Esc`, keyboard navigation, and Blood FFI loop.
   - `emocon_gif.c`: `EmoconGifPaintable` (0% idle CPU, early-wakeup timer slack), clipboard-preserving animated GIF paste, drag-out / drop-in, and bounded streaming `libsoup-3.0` fetches.
   - `emocon_placement.c`: GDK/X11 monitor/pointer queries, window positioning, and geometry persistence (delegating placement policy & `next_pos.json` to Blood).
   - `emocon_draw.c`: All Cairo vector icons, hover-expanding overlay scrollbar, and Pango no-fallback unknown-glyph probe.
   - `emocon_sheet.c`: Docked slide-up right-click Action Sheet (Pin/Unpin, 6 one-off skin tones, custom search tags, snippet/GIF creators, metadata editors, online GIF actions).
-  - `emocon_settings.c`: Lazy-built 4-tab Settings view (**General · GIFs & Clips · System · Shortcuts** with all 11 shortcuts above the fold and 0 `gsettings` forks on normal interactions).
+  - `emocon_settings.c`: Lazy-built 4-tab Settings view (**General · GIFs & Clips · System · Shortcuts** with all 13 shortcuts above the fold and 0 `gsettings` forks on normal interactions).
   - `emocon_ibus.c` & `emocon_x11.c` (Linux), `emocon_platform_win32.c` (Windows), `emocon_platform_macos.c` (macOS): Cross-OS insertion, paste, focus handoff, and window hint backends.
 
 ## Focus, Positioning & Delivery Pipeline
@@ -61,7 +61,7 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 1. **Non-focus-stealing clicking:** Runs on X11/XWayland (`GDK_BACKEND=x11`) with `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY`, `WM_HINTS.input=0`, `WM_TAKE_FOCUS` stripped, and `_NET_WM_USER_TIME=0`.
 2. **Zero-clipboard atomic insertion (`c/emocon_ibus.c`):**
    - **Primary (GNOME Wayland, < 3ms):** Calls `Emocon.Bridge.InsertTextV2(text)` over a cached `GDBusConnection` → Mutter's `Clutter.InputMethod.commit(text)` inserts the full UTF-8 string atomically with zero engine switch.
-   - **Fallback (XWayland / non-bridge):** In-process `IBusEngine` (`emocon-commit`) with `IBUS_ADDRESS` auto-discovered from `~/.config/ibus/bus/*-unix-$WAYLAND_DISPLAY`, cached previous engine, and 400ms warm keep-alive.
+   - **Fallback (XWayland / non-bridge):** In-process `IBusEngine` (`emocon-commit`) with `IBUS_ADDRESS` auto-discovered from `~/.config/ibus/bus/*-unix-$WAYLAND_DISPLAY`, cached previous engine, 200ms engine restore / 1.5s stale-queue expiry, and `emocon_ibus_has_pending()` drain guard so `Enter`-close hides Emocon before committing and never aborts pending async commits.
 3. **Native clipboard paste for images & large (>2 KB) blobs:**
    - Copies the payload into `GdkClipboard` (suppressing self-reingest) and calls the dedicated D-Bus method `Emocon.Bridge.PasteClipboard()` on GNOME Wayland (Mutter virtual keyboard `Ctrl+V`), `SendInput` `Ctrl+V` on Windows, or `CGEvent` `Cmd+V` on macOS. On plain X11 without the Wayland bridge, briefly withdraws and remaps Emocon with `input=false` so keyboard focus returns directly to the target app for manual `Ctrl+V`.
 4. **Authoritative multi-monitor placement (`c/emocon_placement.c` + `bridge_impl.js`):**
