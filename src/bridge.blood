@@ -80,6 +80,11 @@ pub fn export_valid_gif_header(lo: u64, hi: u64) -> u64 {
     if is_valid_gif_header_words(lo, hi) { 1 } else { 0 }
 }
 
+@export("emocon_blood_should_close_pick")
+pub fn export_should_close_pick(close_on_pick: u64, close_on_enter: u64, via_enter: u64, shift_held: u64) -> u64 {
+    if should_close_after_pick(close_on_pick != 0, close_on_enter != 0, via_enter != 0, shift_held != 0) { 1 } else { 0 }
+}
+
 pub fn escape_tsv(s: str) -> str {
     let b = std.bytes.Bytes.with_capacity(s.len())
     for i in 0..s.len() {
@@ -174,6 +179,7 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("recents_expanded="); b.push_str(if cfg.recents_expanded { "1\n" } else { "0\n" })
     b.push_str("recent_limit="); b.push_u64(cfg.recent_limit); b.push_str("\n")
     b.push_str("close_on_pick="); b.push_str(if cfg.close_on_pick { "1\n" } else { "0\n" })
+    b.push_str("close_on_enter="); b.push_str(if cfg.close_on_enter { "1\n" } else { "0\n" })
     b.push_str("always_on_top="); b.push_str(if cfg.always_on_top { "1\n" } else { "0\n" })
     b.push_str("keep_in_background="); b.push_str(if cfg.keep_in_background { "1\n" } else { "0\n" })
     b.push_str("clipboard_enabled="); b.push_str(if cfg.clipboard_enabled { "1\n" } else { "0\n" })
@@ -771,6 +777,8 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         cfg.recents_expanded = (val == "1" || val == "true")
     } else if key == "close_on_pick" {
         cfg.close_on_pick = (val == "1" || val == "true")
+    } else if key == "close_on_enter" {
+        cfg.close_on_enter = (val == "1" || val == "true")
     } else if key == "always_on_top" {
         cfg.always_on_top = (val == "1" || val == "true")
     } else if key == "keep_in_background" {

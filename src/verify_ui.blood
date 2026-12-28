@@ -906,13 +906,60 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                         if !check_geom_ok("ReshowAfterCacheSwitch", get_win_geom(wid_re)) {
                             ok = false
                         } else {
-                            let _ = run_sh(hcmd)
-                            sleep_ms(350)
-                            if !find_wid_for_pid(pid2, 4).is_empty() {
-                                print_err("FAIL: SIGUSR1 did not hide window")
+                            // Verify default close_on_enter=true + close_on_pick=false:
+                            // 1) Left-clicking an emoji tile keeps Emocon open
+                            let gr = get_win_geom(wid_re)
+                            click_at(gr.x + 40, gr.y + 210, "1")
+                            sleep_ms(320)
+                            if find_wid_for_pid(pid2, 10).is_empty() {
+                                print_err("FAIL: regular click closed Emocon when close_on_pick=false")
                                 ok = false
-                            } else {
-                                print_out("ok: SIGUSR1 background hide/re-show + cache rebuild verified")
+                            }
+                            // 2) Focus search, type "fire", press Shift+Return -> stays open (inverts close_on_enter)
+                            if ok {
+                                click_at(gr.x + 140, gr.y + 115, "1")
+                                sleep_ms(160)
+                                let _ = run_sh("xdotool type --delay 15 fire")
+                                sleep_ms(220)
+                                let _ = run_sh("xdotool key shift+Return")
+                                sleep_ms(320)
+                                if find_wid_for_pid(pid2, 10).is_empty() {
+                                    print_err("FAIL: Shift+Enter closed Emocon instead of inverting close_on_enter")
+                                    ok = false
+                                }
+                            }
+                            // 3) Focus search, press Return -> inserts selected result and closes automatically!
+                            if ok {
+                                click_at(gr.x + 140, gr.y + 115, "1")
+                                sleep_ms(160)
+                                let _ = run_sh("xdotool key Return")
+                                sleep_ms(400)
+                                if !find_wid_for_pid(pid2, 4).is_empty() {
+                                    print_err("FAIL: Enter did not close Emocon with default close_on_enter=true")
+                                    ok = false
+                                } else {
+                                    print_out("ok: Click stays open, Shift+Enter stays open, Enter selects & closes verified")
+                                }
+                            }
+                            // 4) SIGUSR1 re-shows cleanly after Enter auto-close, then hides cleanly
+                            if ok {
+                                let _ = run_sh(hcmd)
+                                let wid_after_enter = find_wid_for_pid(pid2, 40)
+                                if wid_after_enter.is_empty() {
+                                    print_err("FAIL: SIGUSR1 did not re-show window after Enter auto-close")
+                                    ok = false
+                                } else if !check_geom_ok("ReshowAfterEnterClose", get_win_geom(wid_after_enter)) {
+                                    ok = false
+                                } else {
+                                    let _ = run_sh(hcmd)
+                                    sleep_ms(350)
+                                    if !find_wid_for_pid(pid2, 4).is_empty() {
+                                        print_err("FAIL: SIGUSR1 did not hide window")
+                                        ok = false
+                                    } else {
+                                        print_out("ok: SIGUSR1 background hide/re-show + cache rebuild verified")
+                                    }
+                                }
                             }
                         }
                     }

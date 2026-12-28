@@ -2046,6 +2046,80 @@ test "blood_placement_formatting_system_and_repo_checks" {
     }
 }
 
+test "close_on_enter_default_policy_and_persistence" {
+    provide { std.sys.Host } {
+        // 1. Default config has close_on_pick=false and close_on_enter=true
+        let def = sanitize_config(Config {})
+        assert !def.close_on_pick
+        assert def.close_on_enter
+
+        // 2. Legacy config.json without "close_on_enter" upgrades cleanly with close_on_enter=true
+        let legacy_json = "{\"theme\":\"dark\",\"close_on_pick\":false}"
+        let legacy_cfg = try { std.json.decode<Config>(legacy_json)? } catch {
+            std.json.Bad { .. } => { assert false; return },
+        }
+        assert !legacy_cfg.close_on_pick
+        assert legacy_cfg.close_on_enter
+
+        // 3. Full truth table for should_close_after_pick(close_on_pick, close_on_enter, via_enter, shift_held)
+        // Default (close_on_pick=false, close_on_enter=true):
+        //   Click stays open, Shift+Click closes, Enter closes, Shift+Enter stays open
+        assert !should_close_after_pick(false, true, false, false)
+        assert should_close_after_pick(false, true, false, true)
+        assert should_close_after_pick(false, true, true, false)
+        assert !should_close_after_pick(false, true, true, true)
+        // User disables close_on_enter (false, false): both stay open unless Shift held
+        assert !should_close_after_pick(false, false, false, false)
+        assert should_close_after_pick(false, false, false, true)
+        assert !should_close_after_pick(false, false, true, false)
+        assert should_close_after_pick(false, false, true, true)
+        // User enables close_on_pick (true, false or true, true): both close unless Shift held
+        assert should_close_after_pick(true, false, false, false)
+        assert !should_close_after_pick(true, false, false, true)
+        assert should_close_after_pick(true, false, true, false)
+        assert !should_close_after_pick(true, false, true, true)
+        assert should_close_after_pick(true, true, false, false)
+        assert !should_close_after_pick(true, true, false, true)
+        assert should_close_after_pick(true, true, true, false)
+        assert !should_close_after_pick(true, true, true, true)
+
+        // 4. Config KV encoding & SET close_on_enter persistence round-trip
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-close-enter-"
+        tmp.push(pid)
+        let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let cfg = sanitize_config(Config {})
+        let clip_idx = ClipIndex {}
+        let gif_idx = GifIndex {}
+        let undo_st = UndoState {}
+
+        let kv1 = try { std.text.from_utf8_slice(encode_config_kv(cfg).view_of())? } catch { std.Malformed { .. } => "" }
+        assert kv1.contains("close_on_enter=1\n")
+        assert kv1.contains("close_on_pick=0\n")
+
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET\tclose_on_enter\t0")
+        assert !cfg.close_on_enter
+        let loaded0 = load_config_from(cfg_path)
+        assert !loaded0.close_on_enter
+        let kv0 = try { std.text.from_utf8_slice(encode_config_kv(loaded0).view_of())? } catch { std.Malformed { .. } => "" }
+        assert kv0.contains("close_on_enter=0\n")
+
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET\tclose_on_enter\t1")
+        assert cfg.close_on_enter
+        assert load_config_from(cfg_path).close_on_enter
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

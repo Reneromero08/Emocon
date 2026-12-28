@@ -716,11 +716,11 @@ static gboolean restore_saved_clipboard_cb(gpointer data) {
 typedef struct {
     AppCtx *ctx;
     char *path;
-    bool invert_close;
+    bool should_close;
     bool restore_clipboard;
 } GifDeliverReq;
 
-static void gif_deliver_now(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard) {
+static void gif_deliver_now(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard) {
     if (!ctx || !ctx->running || !path || !*path) return;
     GdkContentProvider *prov = make_gif_content_provider(path);
     if (!prov) return;
@@ -741,7 +741,6 @@ static void gif_deliver_now(AppCtx *ctx, const char *path, bool invert_close, bo
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
     }
 
-    bool should_close = invert_close ? !ctx->close_on_pick : ctx->close_on_pick;
     bool has_saved = restore_clipboard && (ctx->saved_clip_text != NULL || ctx->saved_clip_tex != NULL);
     /* Defer auto-close when we plan to restore the prior clipboard so we finish restoring BEFORE quitting! */
     bool auto_pasted = emocon_finish_clipboard_paste_delivery(
@@ -774,12 +773,12 @@ static void finish_snapshot_and_deliver(GifDeliverReq *req, char *txt, GdkTextur
         ctx->saved_clip_tex = tex;
         /* If user clicked a second GIF while snapshot was in flight, deliver the latest one */
         char *deliver_path = req->path;
-        bool deliver_inv = req->invert_close;
+        bool deliver_close = req->should_close;
         if (ctx->gif_pending_path) {
             deliver_path = ctx->gif_pending_path;
-            deliver_inv = ctx->gif_pending_invert;
+            deliver_close = ctx->gif_pending_close;
         }
-        gif_deliver_now(ctx, deliver_path, deliver_inv, req->restore_clipboard);
+        gif_deliver_now(ctx, deliver_path, deliver_close, req->restore_clipboard);
         g_clear_pointer(&ctx->gif_pending_path, g_free);
     } else {
         g_free(txt);
@@ -827,7 +826,7 @@ static void on_saved_clip_tex_ready(GObject *src, GAsyncResult *res, gpointer da
     finish_snapshot_and_deliver(req, NULL, tex);
 }
 
-void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard) {
+void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard) {
     if (!ctx || !path || !*path || getenv("EMOCON_SELFTEST")) return;
     if (!ctx->win || !gtk_widget_get_visible(ctx->win)) return;
 
@@ -845,14 +844,14 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, b
                 g_source_remove(ctx->gif_close_after_id);
                 ctx->gif_close_after_id = 0;
             }
-            gif_deliver_now(ctx, path, invert_close, true);
+            gif_deliver_now(ctx, path, should_close, true);
             return;
         }
         /* Snapshot already in flight: update pending target instead of re-reading our own GIF */
         if (ctx->gif_snap_in_flight) {
             g_free(ctx->gif_pending_path);
             ctx->gif_pending_path = g_strdup(path);
-            ctx->gif_pending_invert = invert_close;
+            ctx->gif_pending_close = should_close;
             return;
         }
 
@@ -871,7 +870,7 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, b
                     GifDeliverReq *req = g_new0(GifDeliverReq, 1);
                     req->ctx = ctx;
                     req->path = g_strdup(path);
-                    req->invert_close = invert_close;
+                    req->should_close = should_close;
                     req->restore_clipboard = true;
                     gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_saved_clip_tex_ready, req);
                     return;
@@ -883,7 +882,7 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, b
                     GifDeliverReq *req = g_new0(GifDeliverReq, 1);
                     req->ctx = ctx;
                     req->path = g_strdup(path);
-                    req->invert_close = invert_close;
+                    req->should_close = should_close;
                     req->restore_clipboard = true;
                     gdk_clipboard_read_text_async(cb, ctx->gif_cancellable, on_saved_clip_text_ready, req);
                     return;
@@ -892,7 +891,7 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, b
         }
     }
     clear_saved_clipboard(ctx);
-    gif_deliver_now(ctx, path, invert_close, false);
+    gif_deliver_now(ctx, path, should_close, false);
 }
 
 /* ---- Native Local GIF Multi-File Chooser ---- */
@@ -997,7 +996,7 @@ typedef struct {
     char *cat;
     char *tags;
     bool auto_deliver;
-    bool invert_close;
+    bool should_close;
     bool pin_on_save;
     uint64_t deliver_gen;
 } GifDownloadJob;
@@ -1075,7 +1074,7 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
         && job->deliver_gen == job->ctx->show_generation;
     if (can_deliver) {
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT_AND_PICK\t%s\t%s\t%s\t%s\t%s\t1\t%d",
-            ep, et, ec, eg, eu, job->invert_close ? 1 : 0);
+            ep, et, ec, eg, eu, job->should_close ? 1 : 0);
     } else if (job->pin_on_save) {
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT_PIN\t%s\t%s\t%s\t%s\t%s\t1",
             ep, et, ec, eg, eu);
@@ -1138,7 +1137,7 @@ static void on_gif_url_sent(GObject *src, GAsyncResult *res, gpointer data) {
 
 static void gif_download_start(
     AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags,
-    GdkTexture *fallback_tex, bool auto_deliver, bool invert_close, bool pin_on_save)
+    GdkTexture *fallback_tex, bool auto_deliver, bool should_close, bool pin_on_save)
 {
     if (!ctx || !url || !*url) {
         if (fallback_tex && ctx && ctx->running && ctx->clipboard_enabled) {
@@ -1177,7 +1176,7 @@ static void gif_download_start(
     job->cat = g_strdup(cat ? cat : "Reactions");
     job->tags = g_strdup(tags ? tags : "");
     job->auto_deliver = auto_deliver;
-    job->invert_close = invert_close;
+    job->should_close = should_close;
     job->pin_on_save = pin_on_save;
     job->deliver_gen = ctx->show_generation;
     if (ctx->footer_label) {
@@ -1195,9 +1194,9 @@ void emocon_gif_download_url_with_fallback(
 }
 
 void emocon_gif_download_and_deliver_url(
-    AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, bool invert_close)
+    AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, bool should_close)
 {
-    gif_download_start(ctx, url, title, cat, tags, NULL, true, invert_close, false);
+    gif_download_start(ctx, url, title, cat, tags, NULL, true, should_close, false);
 }
 
 void emocon_gif_download_and_pin_url(
@@ -1496,7 +1495,12 @@ static void on_online_hit_clicked(GtkButton *btn, gpointer data) {
     } else {
         snprintf(tbuf, sizeof(tbuf), "online");
     }
-    emocon_gif_download_and_deliver_url(d->ctx, d->gif_url, d->title, "Reactions", tbuf, shift);
+    bool should_close = emocon_blood_should_close_pick(
+        d->ctx->close_on_pick ? 1 : 0,
+        d->ctx->close_on_enter ? 1 : 0,
+        0,
+        shift ? 1 : 0) != 0;
+    emocon_gif_download_and_deliver_url(d->ctx, d->gif_url, d->title, "Reactions", tbuf, should_close);
 }
 
 typedef struct {

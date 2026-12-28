@@ -71,6 +71,7 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     }
     if (ctx->sw_expand) gtk_switch_set_active(GTK_SWITCH(ctx->sw_expand), ctx->recents_expanded);
     if (ctx->sw_close_on_pick) gtk_switch_set_active(GTK_SWITCH(ctx->sw_close_on_pick), ctx->close_on_pick);
+    if (ctx->sw_close_on_enter) gtk_switch_set_active(GTK_SWITCH(ctx->sw_close_on_enter), ctx->close_on_enter);
     if (ctx->sw_always_on_top) gtk_switch_set_active(GTK_SWITCH(ctx->sw_always_on_top), ctx->always_on_top);
     if (ctx->sw_bg) gtk_switch_set_active(GTK_SWITCH(ctx->sw_bg), ctx->keep_in_background);
     if (ctx->sw_clipboard) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clipboard), ctx->clipboard_enabled);
@@ -180,6 +181,14 @@ static void on_sw_close(GObject *obj, GParamSpec *pspec, gpointer data) {
     if (ctx->syncing_settings) return;
     ctx->close_on_pick = gtk_switch_get_active(GTK_SWITCH(obj));
     emocon_set_setting(ctx, "close_on_pick", ctx->close_on_pick ? "1" : "0");
+}
+
+static void on_sw_close_on_enter(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->syncing_settings) return;
+    ctx->close_on_enter = gtk_switch_get_active(GTK_SWITCH(obj));
+    emocon_set_setting(ctx, "close_on_enter", ctx->close_on_enter ? "1" : "0");
 }
 
 static void on_sw_ontop(GObject *obj, GParamSpec *pspec, gpointer data) {
@@ -926,7 +935,8 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
 
     GtkWidget *sc_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_add_css_class(sc_card, "emocon-settings-card");
-    ctx->sw_close_on_pick = add_toggle_row(sc_card, "Close after picking", "Auto-hide panel after inserting", G_CALLBACK(on_sw_close), ctx);
+    ctx->sw_close_on_pick = add_toggle_row(sc_card, "Close after picking", "Auto-hide panel after clicking or pressing Enter", G_CALLBACK(on_sw_close), ctx);
+    ctx->sw_close_on_enter = add_toggle_row(sc_card, "Close on Enter", "Auto-hide panel when inserting with Enter", G_CALLBACK(on_sw_close_on_enter), ctx);
     ctx->sw_always_on_top = add_toggle_row(sc_card, "Keep on top", "Float Emocon above other windows", G_CALLBACK(on_sw_ontop), ctx);
     ctx->sw_hotkey = add_toggle_row(sc_card, "Global toggle shortcut", "Super+. and Super+; toggle Emocon", G_CALLBACK(on_sw_hotkey), ctx);
     ctx->sw_bg = add_toggle_row(sc_card, "Keep running in background", "Stay resident in RAM for instant toggle", G_CALLBACK(on_sw_bg), ctx);
@@ -999,8 +1009,8 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     static const struct { const char *desc; const char *keys; } ROWS[] = {
         { "Toggle Emocon",          "Super + . / ;" },
         { "Move selection",         "Ctrl + Arrows" },
-        { "Insert selected",        "Enter" },
-        { "Insert (invert close)",  "Shift + Enter" },
+        { "Insert & close",         "Enter" },
+        { "Insert (stay / invert)", "Shift + Enter" },
         { "Switch main tab",        "Ctrl + 1–5 / Tab" },
         { "Switch sub-menu / tab",  "Ctrl + Shift + ←/→" },
         { "Pin, tones & tags",      "Right-click" },

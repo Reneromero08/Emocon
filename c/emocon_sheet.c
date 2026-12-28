@@ -106,7 +106,7 @@ static void on_sheet_tone_pick(GtkButton *btn, gpointer data) {
     emocon_queue_cmdf(ctx, "RECENT\temoji\t%s", d->hex);
     char *txt = g_strdup(d->chars);
     emocon_dismiss_action_sheet(ctx);
-    emocon_deliver_text(ctx, txt, false);
+    emocon_deliver_text(ctx, txt, ctx->close_on_pick);
     g_free(txt);
     emocon_request_view(ctx, true);
 }
@@ -162,7 +162,7 @@ static void on_sheet_gif_paste_file(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx || !ctx->sheet_val_id) return;
-    emocon_queue_cmdf(ctx, "GIF_PICK\t%s\t0\tfile", ctx->sheet_val_id);
+    emocon_queue_cmdf(ctx, "GIF_PICK\t%s\t%d\tfile", ctx->sheet_val_id, ctx->close_on_pick ? 1 : 0);
     emocon_dismiss_action_sheet(ctx);
 }
 
@@ -181,7 +181,7 @@ static void on_sheet_gif_insert_url(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx || !ctx->sheet_val_id) return;
-    emocon_queue_cmdf(ctx, "GIF_PICK\t%s\t0\turl", ctx->sheet_val_id);
+    emocon_queue_cmdf(ctx, "GIF_PICK\t%s\t%d\turl", ctx->sheet_val_id, ctx->close_on_pick ? 1 : 0);
     emocon_dismiss_action_sheet(ctx);
 }
 
@@ -942,7 +942,7 @@ static void on_sheet_online_gif_insert_url(GtkButton *btn, gpointer data) {
     }
     char *u = g_strdup(ctx->sheet_gif_url);
     emocon_dismiss_action_sheet(ctx);
-    emocon_deliver_text(ctx, u, false);
+    emocon_deliver_text(ctx, u, ctx->close_on_pick);
     g_free(u);
 }
 

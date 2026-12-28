@@ -32,6 +32,7 @@ extern void emocon_blood_write_next_pos(int64_t x, int64_t y);
 extern uint64_t emocon_blood_gif_cols(uint64_t panel_w);
 extern uint64_t emocon_blood_gif_tile_h(uint64_t col_w, uint64_t img_w, uint64_t img_h);
 extern uint64_t emocon_blood_valid_gif_header(uint64_t lo, uint64_t hi);
+extern uint64_t emocon_blood_should_close_pick(uint64_t close_on_pick, uint64_t close_on_enter, uint64_t via_enter, uint64_t shift_held);
 
 extern const char *EMOJI_CATS[6];
 
@@ -127,7 +128,7 @@ typedef struct {
     bool gif_close_after_restore;
     bool gif_snap_in_flight;
     char *gif_pending_path;
-    bool gif_pending_invert;
+    bool gif_pending_close;
     char *last_auto_gif_url;
     gint64 last_auto_gif_us;
     guint gif_sync_retry_id;
@@ -155,6 +156,7 @@ typedef struct {
     GtkWidget *limit_btns[4];
     GtkWidget *sw_expand;
     GtkWidget *sw_close_on_pick;
+    GtkWidget *sw_close_on_enter;
     GtkWidget *sw_always_on_top;
     GtkWidget *sw_hotkey;
     GtkWidget *sw_bg;
@@ -186,6 +188,9 @@ typedef struct {
     bool is_dark;
     bool recents_expanded;
     bool close_on_pick;
+    bool close_on_enter;
+    bool pending_enter_pick;
+    bool pending_enter_shift;
     bool always_on_top;
     bool keep_in_background;
     bool clipboard_enabled;
@@ -249,7 +254,7 @@ void emocon_clear_box(GtkWidget *box);
 void emocon_apply_theme(AppCtx *ctx);
 void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in);
 void emocon_sync_cols_for_width(AppCtx *ctx, int w);
-void emocon_deliver_text(AppCtx *ctx, const char *chars, bool invert_close);
+void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close);
 void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex);
 uint64_t emocon_stash_clip_fallback(AppCtx *ctx, GdkTexture *tex);
 void emocon_arm_clip_suppress(AppCtx *ctx);
@@ -324,11 +329,11 @@ void emocon_gif_cancel_pending_restore(AppCtx *ctx);
 void emocon_gif_discard_pending_restore(AppCtx *ctx);
 void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
 void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
-void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool invert_close, bool restore_clipboard);
+void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard);
 void emocon_gif_copy_file_to_clipboard(AppCtx *ctx, const char *gif_path);
 void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
 void emocon_gif_download_and_pin_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
-void emocon_gif_download_and_deliver_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, bool invert_close);
+void emocon_gif_download_and_deliver_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, bool should_close);
 void emocon_gif_download_url_with_fallback(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags, GdkTexture *fallback_tex);
 void emocon_gif_schedule_online_query(AppCtx *ctx, const char *query);
 void emocon_gif_reset_online_view(AppCtx *ctx);
