@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BLOOD_VERSION: "0.0.21"
+  BLOOD_VERSION: "0.0.25"
 
 jobs:
   linux:
@@ -81,6 +81,20 @@ jobs:
 
       - name: Run Blood unit & font tests
         run: blood test
+
+      - name: Check Blood lint for actionable warnings
+        run: |
+          LINT_RC=0
+          LINT_OUT=$(blood lint 2>&1) || LINT_RC=$?
+          if [ "$LINT_RC" -gt 1 ]; then
+            printf '%s\n' "$LINT_OUT" >&2
+            echo "FAIL: blood lint errored with exit code $LINT_RC." >&2
+            exit "$LINT_RC"
+          fi
+          if printf '%s\n' "$LINT_OUT" | grep -E "unwired_export|shadowed_param|needless_clone|unmarked_copy|clone_in_loop"; then
+            echo "FAIL: Actionable blood lint warning found." >&2
+            exit 1
+          fi
 
       - name: Run Xvfb UI & geometry governance suite (Blood)
         run: |
