@@ -997,13 +997,17 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 sleep_ms(240)
                 let glls = get_win_geom(wid)
                 if !check_geom_ok("LightLargeSnippets", glls) { ok = false }
-                // Verify SnippetSheet with Top / Up / Down row fits <= 360x400 in Light + Large mode
+                // Verify SnippetSheet with Top / Up / Down row opens cleanly & fits <= 360x400 in Light + Large mode
                 if ok {
                     click_at(glls.x + 120, glls.y + 235, "3")
                     sleep_ms(300)
                     if !check_geom_ok("LightLargeSnippetSheet", get_win_geom(wid)) { ok = false }
                     let _ = run_sh("xdotool key Escape")
-                    sleep_ms(200)
+                    sleep_ms(220)
+                    if ok && find_wid_for_pid(child_pid, 5).is_empty() {
+                        print_err("FAIL: LightLargeSnippetSheet did not open (Escape closed window instead of dismissing sheet)")
+                        ok = false
+                    }
                 }
             }
         }

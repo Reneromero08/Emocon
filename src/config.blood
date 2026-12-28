@@ -892,9 +892,10 @@ pub fn set_text_snippet_category(mut cfg: Config, title: str, new_cat: str) -> O
     .None
 }
 
-/// Restore a snippet's previous category during Undo (allows restoring `"Clipboard"` while
-/// still blocking empty / `"All"` / `"Trash"`).
-pub fn restore_text_snippet_category(mut cfg: Config, title: str, target_cat: str) -> bool {
+/// Restore a snippet's previous category during Undo/Redo (allows restoring `"Clipboard"` while
+/// still blocking empty / `"All"` / `"Trash"`). When `expected_cur` is non-empty, refuses to
+/// overwrite if the snippet's current category was independently edited in the meantime.
+pub fn restore_text_snippet_category(mut cfg: Config, title: str, expected_cur: str, target_cat: str) -> bool {
     let raw = target_cat.trim()
     if title.is_empty() || raw.is_empty() {
         return false
@@ -907,6 +908,9 @@ pub fn restore_text_snippet_category(mut cfg: Config, title: str, target_cat: st
     let next: Vec<TextSnippet> = []
     for sn in cfg.text_snippets {
         if sn.title == title && !found {
+            if !expected_cur.is_empty() && sn.category != expected_cur {
+                return false
+            }
             found = true
             next.push(TextSnippet {
                 title: sn.title.clone(),

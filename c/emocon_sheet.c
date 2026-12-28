@@ -69,15 +69,17 @@ static void on_sheet_snip_move_top(GtkButton *btn, gpointer data) {
     emocon_queue_cmdf(ctx, "TOP_SNIP\t%s", et);
     g_free(et);
     emocon_dismiss_action_sheet(ctx);
-    emocon_request_view(ctx, false);
+    emocon_request_view(ctx, true);
 }
 
 static void on_sheet_snip_step(GtkButton *btn, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx || !ctx->sheet_val_id) return;
     int dir = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "step_dir"));
+    const char *filter_cat = (strcmp(ctx->page, "snippets") == 0 && ctx->query[0] == '\0')
+        ? ctx->active_cat : "All";
     char *et = emocon_escape_tsv(ctx->sheet_val_id);
-    char *ec = emocon_escape_tsv(ctx->active_cat);
+    char *ec = emocon_escape_tsv(filter_cat);
     g_free(ctx->pending_select_val_id);
     ctx->pending_select_val_id = g_strdup(ctx->sheet_val_id);
     emocon_queue_cmdf(ctx, "STEP_SNIP\t%s\t%s\t%d", et, ec, dir);
