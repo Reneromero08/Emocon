@@ -401,7 +401,10 @@ pub fn read_clip_index_checked(dir: str) -> ClipIndexLoad needs { std.sys.Fs } {
     let live_trash: Vec<ClipItem> = []
     for it in decoded.items {
         if !is_hex16(it.id) || !seen_items.insert(it.id.clone()) {
-            return ClipIndexLoad { state: .Malformed }
+            return ClipIndexLoad {
+                state: .Malformed,
+                index: ClipIndex { items: [], trash: [], pending_evictions: move valid_pending },
+            }
         }
         let nm = it.id.clone()
         nm.push(if it.is_image { ".png" } else { ".txt" })
@@ -419,7 +422,10 @@ pub fn read_clip_index_checked(dir: str) -> ClipIndexLoad needs { std.sys.Fs } {
     }
     for t in decoded.trash {
         if !is_hex16(t.id) || !seen_trash.insert(t.id.clone()) {
-            return ClipIndexLoad { state: .Malformed }
+            return ClipIndexLoad {
+                state: .Malformed,
+                index: ClipIndex { items: [], trash: [], pending_evictions: move valid_pending },
+            }
         }
         let nm = t.id.clone()
         nm.push(if t.is_image { ".png" } else { ".txt" })
@@ -1460,12 +1466,10 @@ pub struct ClipClearResult {
     pub msg: str = ""
 }
 
-/// Clear all unpinned clipboard items AND retire all deferred prior-generation evictions
+/// Clear unpinned clipboard items (excluding any session-protected IDs deliberately restored
+/// during a deferred startup clear — P1-2) AND retire all deferred prior-generation evictions
 /// while preserving pinned items and Trash.
-/// Verifies payload deletion honestly: any active item or pending eviction whose on-disk file
-/// cannot be removed stays tracked in `index.json` (never silently dropped or resurrected later),
-/// and an index-save failure after payload deletions keeps reconciled truth in memory.
-pub fn clear_clip_history_checked(dir: str, mut idx: ClipIndex) -> ClipClearResult needs { std.sys.Fs } {
+pub fn clear_clip_history_excluding_checked(dir: str, mut idx: ClipIndex, protected_ids: Set<str>) -> ClipClearResult needs { std.sys.Fs } {
     let pre = read_clip_index_checked(dir)
     if !(pre.state is .Valid || pre.state is .EmptyNew) {
         return ClipClearResult {
@@ -1483,7 +1487,7 @@ pub fn clear_clip_history_checked(dir: str, mut idx: ClipIndex) -> ClipClearResu
     let cleared_pending: u64 = 0
     let failed: u64 = 0
     for it in prev_items {
-        if it.pinned {
+        if it.pinned || protected_ids.contains(it.id) {
             kept.push(it.clone())
         } else if is_id_in_trash(idx, it.id) {
             cleared += 1
@@ -1617,6 +1621,10 @@ pub fn clear_clip_history_checked(dir: str, mut idx: ClipIndex) -> ClipClearResu
         unaccounted_files: 0,
         msg: "Unpinned clipboard history cleared (pinned & Trash kept) ✓",
     }
+}
+
+pub fn clear_clip_history_checked(dir: str, mut idx: ClipIndex) -> ClipClearResult needs { std.sys.Fs } {
+    clear_clip_history_excluding_checked(dir, mut idx, Set.new())
 }
 
 pub fn search_clip_items(idx: ClipIndex, query: str) -> Vec<u64> {

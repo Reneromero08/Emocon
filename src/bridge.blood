@@ -206,7 +206,42 @@ pub struct UndoState {
     pub gif_index_trusted: bool = true
     pub clip_index_trusted: bool = true
     pub pending_startup_clear: bool = false
+    pub startup_protected_ids: Set<str> = Set.new()
     pub gif_cache_dir: str = ""
+}
+
+fn filter_in_memory_startup_clip_items(mut clip_idx: ClipIndex, protected_ids: Set<str>) {
+    let kept_p: Vec<ClipItem> = []
+    for it in clip_idx.items {
+        if it.pinned || protected_ids.contains(it.id) {
+            kept_p.push(it.clone())
+        }
+    }
+    clip_idx.items = move kept_p
+}
+
+/// Attempt to settle an outstanding deferred startup clear (preserving pinned items AND any IDs
+/// deliberately restored during this session — P1-1 / P1-2). Returns `.Some(err_msg)` if the clear
+/// obligation remains unresolved (leaving `clip_index_trusted = false` and hiding unpinned B).
+fn settle_deferred_startup_clear(clip_dir: str, mut clip_idx: ClipIndex, mut undo_st: UndoState) -> Option<str> needs { std.sys.Fs } {
+    let clr_retry = clear_clip_history_excluding_checked(clip_dir, mut clip_idx, undo_st.startup_protected_ids)
+    if clr_retry.ok {
+        undo_st.pending_startup_clear = false
+        undo_st.startup_protected_ids = Set.new()
+        return .None
+    }
+    let still_unp = for it in clip_idx.items {
+        if !it.pinned && !undo_st.startup_protected_ids.contains(it.id) { break true }
+    } else {
+        false
+    }
+    if !still_unp && clr_retry.failed_removals == 0 && clr_retry.unaccounted_files > 0 {
+        undo_st.pending_startup_clear = false
+        undo_st.startup_protected_ids = Set.new()
+        return .Some(clr_retry.msg)
+    }
+    filter_in_memory_startup_clip_items(mut clip_idx, undo_st.startup_protected_ids)
+    .Some(clr_retry.msg)
 }
 
 /// Apply startup clipboard trust + automatic `clipboard_clear_on_startup` policy cleanly (P1-1):
@@ -225,9 +260,10 @@ pub fn apply_startup_clip_state(
     let clip_load_valid = (clip_load_state is .Valid || clip_load_state is .EmptyNew)
     undo_st.clip_index_trusted = is_clip_startup_trusted(clip_dir, clip_load_state, clip_idx)
     undo_st.pending_startup_clear = false
+    undo_st.startup_protected_ids = Set.new()
     if !cfg_read_only && cfg.clipboard_clear_on_startup {
         if clip_load_valid {
-            let clr_r = clear_clip_history_checked(clip_dir, mut clip_idx)
+            let clr_r = clear_clip_history_excluding_checked(clip_dir, mut clip_idx, undo_st.startup_protected_ids)
             if clr_r.ok {
                 undo_st.clip_index_trusted = true
             } else {
@@ -243,11 +279,7 @@ pub fn apply_startup_clip_state(
                 if still_unpinned || clr_r.failed_removals > 0 || clr_r.unaccounted_files == 0 {
                     undo_st.pending_startup_clear = true
                     undo_st.clip_index_trusted = false
-                    let kept_p: Vec<ClipItem> = []
-                    for it in clip_idx.items {
-                        if it.pinned { kept_p.push(it.clone()) }
-                    }
-                    clip_idx.items = move kept_p
+                    filter_in_memory_startup_clip_items(mut clip_idx, undo_st.startup_protected_ids)
                 }
                 return .Some(clr_r.msg)
             }
@@ -256,11 +288,7 @@ pub fn apply_startup_clip_state(
             // later restores a healthy index, and never expose unpinned copies!
             undo_st.pending_startup_clear = true
             undo_st.clip_index_trusted = false
-            let kept_p: Vec<ClipItem> = []
-            for it in clip_idx.items {
-                if it.pinned { kept_p.push(it.clone()) }
-            }
-            clip_idx.items = move kept_p
+            filter_in_memory_startup_clip_items(mut clip_idx, undo_st.startup_protected_ids)
         }
     }
     .None
@@ -374,7 +402,7 @@ pub fn build_chips_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, gif_i
                 b.push_str("\n")
             }
         }
-        if !cfg.snippet_trash.is_empty() || !clip_idx.trash.is_empty() || !clip_idx.pending_evictions.is_empty() {
+        if !cfg.snippet_trash.is_empty() || !cfg.pending_snippet_img_evictions.is_empty() || !clip_idx.trash.is_empty() || !clip_idx.pending_evictions.is_empty() {
             if seen.insert("Trash") {
                 b.push_str("Trash\n")
             }
@@ -1213,6 +1241,35 @@ pub fn is_managed_snippet_img_path(img_path: str, clip_dir: str, gif_dir: str) -
     is_direct_png_child(img_path, sdir) || is_direct_png_child(img_path, legacy_sdir)
 }
 
+fn merge_pending_snippet_img_evictions(mut cfg: Config, imgs: Vec<str>, clip_dir: str, gif_dir: str) {
+    let seen: Set<str> = Set.new()
+    let next: Vec<str> = []
+    for p in cfg.pending_snippet_img_evictions {
+        if !is_image_path_referenced(cfg, p) && is_managed_snippet_img_path(p, clip_dir, gif_dir) && seen.insert(p.clone()) {
+            next.push(p.clone())
+        }
+    }
+    for p in imgs {
+        if !is_image_path_referenced(cfg, p) && is_managed_snippet_img_path(p, clip_dir, gif_dir) && seen.insert(p.clone()) {
+            next.push(p.clone())
+        }
+    }
+    cfg.pending_snippet_img_evictions = move next
+}
+
+fn retire_pending_snippet_img_evictions(mut cfg: Config, cfg_path: str, clip_dir: str, gif_dir: str, undo_st: UndoState) -> bool needs { std.sys.Fs } {
+    if cfg.pending_snippet_img_evictions.is_empty() {
+        return true
+    }
+    let failed = cleanup_evicted_snippet_imgs(cfg, cfg.pending_snippet_img_evictions, clip_dir, gif_dir)
+    let changed = failed.len() != cfg.pending_snippet_img_evictions.len()
+    if changed {
+        cfg.pending_snippet_img_evictions = move failed
+        let _ = persist_config_ok(cfg, cfg_path, undo_st)
+    }
+    cfg.pending_snippet_img_evictions.is_empty()
+}
+
 fn cleanup_evicted_snippet_imgs(cfg: Config, imgs: Vec<str>, clip_dir: str, gif_dir: str) -> Vec<str> needs { std.sys.Fs } {
     let failed: Vec<str> = []
     let seen: Set<str> = Set.new()
@@ -1289,27 +1346,10 @@ pub fn handle_host_cmd(
         let cl = read_clip_index_checked(clip_dir)
         if cl.state is .Valid {
             if undo_st.pending_startup_clear {
-                // Honor outstanding startup-clear obligation BEFORE auto-promoting trust or rendering VIEW (P1-1)!
+                // Honor outstanding startup-clear obligation BEFORE auto-promoting trust or rendering VIEW (P1-1 / P1-2)!
                 clip_idx = move cl.index
-                let clr_retry = clear_clip_history_checked(clip_dir, mut clip_idx)
-                if clr_retry.ok {
-                    undo_st.pending_startup_clear = false
+                if settle_deferred_startup_clear(clip_dir, mut clip_idx, mut undo_st) is .None {
                     undo_st.clip_index_trusted = true
-                } else {
-                    let still_unp = for it in clip_idx.items {
-                        if !it.pinned { break true }
-                    } else {
-                        false
-                    }
-                    if !still_unp && clr_retry.failed_removals == 0 && clr_retry.unaccounted_files > 0 {
-                        undo_st.pending_startup_clear = false
-                    } else {
-                        let kept_p: Vec<ClipItem> = []
-                        for it in clip_idx.items {
-                            if it.pinned { kept_p.push(it.clone()) }
-                        }
-                        clip_idx.items = move kept_p
-                    }
                 }
             } else if check_unindexed_clip_payloads(clip_dir, cl.index) is .Some(false) {
                 clip_idx = move cl.index
@@ -1318,6 +1358,7 @@ pub fn handle_host_cmd(
         } else if cl.state is .EmptyNew {
             clip_idx = ClipIndex {}
             undo_st.pending_startup_clear = false
+            undo_st.startup_protected_ids = Set.new()
             undo_st.clip_index_trusted = true
         }
     }
@@ -2122,7 +2163,12 @@ pub fn handle_host_cmd(
                 }
             }
         } else if op_it.kind == "clip" {
-            restore_clip_item(clip_dir, mut clip_idx, op_it.id, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            let rok = restore_clip_item(clip_dir, mut clip_idx, op_it.id, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            if rok && undo_st.pending_startup_clear {
+                let _ = undo_st.startup_protected_ids.insert(op_it.id.clone())
+                filter_in_memory_startup_clip_items(mut clip_idx, undo_st.startup_protected_ids)
+            }
+            rok
         } else if op_it.kind == "gif" {
             restore_gif_item(gif_dir, mut gif_idx, op_it.id)
         } else {
@@ -2233,7 +2279,11 @@ pub fn handle_host_cmd(
         return reply_str("STATUS", "Nothing to redo")
     } else if op == "TRASH_RESTORE" && parts.len() >= 3 {
         if parts[1] == "trash_clip" || parts[1] == "trash_clip_img" {
-            let _ = restore_clip_item(clip_dir, mut clip_idx, parts[2], cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            let rok = restore_clip_item(clip_dir, mut clip_idx, parts[2], cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            if rok && undo_st.pending_startup_clear {
+                let _ = undo_st.startup_protected_ids.insert(parts[2].clone())
+                filter_in_memory_startup_clip_items(mut clip_idx, undo_st.startup_protected_ids)
+            }
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         } else {
             let orig_t = unescape_tsv(parts[2])
@@ -2247,17 +2297,23 @@ pub fn handle_host_cmd(
             purge_trashed_clip(clip_dir, mut clip_idx, parts[2])
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         } else {
+            if undo_st.config_read_only {
+                return reply_str("STATUS", "Failed to save snippet configuration")
+            }
             let prev_trash = cfg.snippet_trash.clone()
+            let prev_pend = cfg.pending_snippet_img_evictions.clone()
             let maybe_img = purge_trashed_snippet(mut cfg, unescape_tsv(parts[2]))
+            if maybe_img is .Some(img_path) {
+                merge_pending_snippet_img_evictions(mut cfg, [img_path], clip_dir, gif_dir)
+            }
             let saved_cfg = persist_config_ok(cfg, cfg_path, undo_st)
             if !saved_cfg {
                 cfg.snippet_trash = move prev_trash
+                cfg.pending_snippet_img_evictions = move prev_pend
                 return reply_str("STATUS", "Failed to save snippet configuration")
             }
-            if maybe_img is .Some(img_path) {
-                if !is_image_path_referenced(cfg, img_path) && is_managed_snippet_img_path(img_path, clip_dir, gif_dir) {
-                    let _ = try { std.sys.Fs.remove(img_path)? } catch { std.sys.IoError { .. } => () }
-                }
+            if !retire_pending_snippet_img_evictions(mut cfg, cfg_path, clip_dir, gif_dir, undo_st) {
+                return reply_str("STATUS", "Removed from Trash, but the saved image file could not be deleted from disk yet — check permissions and retry")
             }
         }
     } else if op == "TRASH_EMPTY" {
@@ -2265,29 +2321,20 @@ pub fn handle_host_cmd(
             return reply_str("STATUS", "Failed to save snippet configuration")
         }
         let prev_trash = cfg.snippet_trash.clone()
-        // Deduplicate & remove unreferenced managed snippet image files FIRST so a single atomic
-        // config save persists only failed-unlink entries — if config persistence fails, the
-        // original Trash retry entries remain safely on disk across restarts (P2-1 / P2-2)!
-        let probe_cfg = cfg.clone()
-        let evicted = empty_snippet_trash(mut probe_cfg)
-        let failed_imgs = cleanup_evicted_snippet_imgs(probe_cfg, evicted, clip_dir, gif_dir)
-        let img_unlink_failed = !failed_imgs.is_empty()
-        let failed_set: Set<str> = Set.new()
-        for fp in failed_imgs {
-            let _ = failed_set.insert(fp.clone())
-        }
-        let keep_snips: Vec<TextSnippet> = []
-        for sn in prev_trash {
-            if sn.is_image && failed_set.contains(sn.text) {
-                keep_snips.push(sn.clone())
-            }
-        }
-        cfg.snippet_trash = move keep_snips
+        let prev_pend = cfg.pending_snippet_img_evictions.clone()
+        // Durable pending-deletion intent FIRST (matching ClipIndex/GifIndex pending_evictions):
+        // - If config persistence fails, ZERO managed PNG files were deleted (no broken snippets — P2-1).
+        // - If config persistence succeeds and physical PNG removal fails, the path is durably persisted
+        //   in `pending_snippet_img_evictions` so retry survives restarts even if a follow-up save fails!
+        let evicted = empty_snippet_trash(mut cfg)
+        merge_pending_snippet_img_evictions(mut cfg, evicted, clip_dir, gif_dir)
         let saved_cfg = persist_config_ok(cfg, cfg_path, undo_st)
         if !saved_cfg {
             cfg.snippet_trash = move prev_trash
+            cfg.pending_snippet_img_evictions = move prev_pend
             return reply_str("STATUS", "Failed to save snippet configuration")
         }
+        let img_unlink_failed = !retire_pending_snippet_img_evictions(mut cfg, cfg_path, clip_dir, gif_dir, undo_st)
         let clip_res = empty_clip_trash(clip_dir, mut clip_idx)
         prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         match clip_res {
@@ -2824,6 +2871,20 @@ pub fn handle_host_cmd(
             match check_unindexed_clip_payloads(clip_dir, cl.index) {
                 .Some(false) => {
                     clip_idx = move cl.index
+                    if undo_st.pending_startup_clear {
+                        // Resolve deferred startup clear BEFORE publishing trusted state via Rebuild (P1-1)!
+                        if settle_deferred_startup_clear(clip_dir, mut clip_idx, mut undo_st) is .Some(sc_msg) {
+                            undo_st.clip_index_trusted = false
+                            let kv = encode_config_kv(cfg)
+                            if undo_st.config_read_only {
+                                kv.push_str("config_read_only=1\n")
+                                kv.push_str("config_recovery_msg="); kv.push_str(escape_tsv(undo_st.config_recovery_reason)); kv.push_str("\n")
+                            }
+                            sync_index_damage_kv(mut kv, gif_dir, clip_dir, mut undo_st)
+                            kv.push_str("config_status_msg="); kv.push_str(escape_tsv(sc_msg)); kv.push_str("\n")
+                            return reply_bytes("CONFIG", move kv)
+                        }
+                    }
                     undo_st.clip_index_trusted = true
                     let kv = encode_config_kv(cfg)
                     if undo_st.config_read_only {
@@ -2842,6 +2903,8 @@ pub fn handle_host_cmd(
             }
         } else if cl.state is .EmptyNew {
             clip_idx = ClipIndex {}
+            undo_st.pending_startup_clear = false
+            undo_st.startup_protected_ids = Set.new()
             undo_st.clip_index_trusted = true
             let kv = encode_config_kv(cfg)
             if undo_st.config_read_only {
@@ -2855,7 +2918,17 @@ pub fn handle_host_cmd(
         let r = recover_clip_index_checked(clip_dir)
         if r.ok {
             clip_idx = move r.index
-            undo_st.clip_index_trusted = true
+            let status_msg = r.msg.clone()
+            if undo_st.pending_startup_clear {
+                if settle_deferred_startup_clear(clip_dir, mut clip_idx, mut undo_st) is .Some(sc_msg) {
+                    undo_st.clip_index_trusted = false
+                    status_msg = sc_msg
+                } else {
+                    undo_st.clip_index_trusted = true
+                }
+            } else {
+                undo_st.clip_index_trusted = true
+            }
             let nu: Vec<UndoOp> = []
             for uo in undo_st.undo { if uo.kind != "clip" { nu.push(uo.clone()) } }
             undo_st.undo = move nu
@@ -2873,7 +2946,7 @@ pub fn handle_host_cmd(
                 kv.push_str("config_recovery_msg="); kv.push_str(escape_tsv(undo_st.config_recovery_reason)); kv.push_str("\n")
             }
             sync_index_damage_kv(mut kv, gif_dir, clip_dir, mut undo_st)
-            kv.push_str("config_status_msg="); kv.push_str(escape_tsv(r.msg)); kv.push_str("\n")
+            kv.push_str("config_status_msg="); kv.push_str(escape_tsv(status_msg)); kv.push_str("\n")
             return reply_bytes("CONFIG", move kv)
         }
         undo_st.clip_index_trusted = false

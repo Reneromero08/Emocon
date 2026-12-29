@@ -1712,10 +1712,15 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
     let st_path = integration_state_path(cfg_dir)
     let has_prev_st = false
     let prev_st_raw: Vec<u8> = []
+    let prev_st_mode: u16 = 0
     let st = match inspect_integration_state_from(st_path) {
         .Absent => IntegrationState {},
         .Valid(s) => {
             has_prev_st = true
+            let st_meta = try { Option.Some(std.sys.Fs.lstat(st_path)?) } catch { std.sys.IoError { .. } => .None }
+            if st_meta is .Some(sm) {
+                prev_st_mode = sm.mode & 511u16
+            }
             prev_st_raw = try { std.sys.Fs.read(st_path)? } catch {
                 std.sys.IoError { .. } => return SysResult { ok: false, msg: "Failed to read existing Emocon integration.json — refusing to overwrite ownership records" },
             }
@@ -1816,7 +1821,12 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
             let cur_int = try { std.sys.Fs.read(st_path)? } catch { std.sys.IoError { .. } => [] }
             let rolled_int = if cur_int == bridge_int_bytes {
                 if has_prev_st {
-                    try { std.sys.Fs.write(st_path, prev_st_raw)?; true } catch { std.sys.IoError { .. } => false }
+                    let wr_rb = try { std.sys.Fs.write(st_path, prev_st_raw)?; true } catch { std.sys.IoError { .. } => false }
+                    if wr_rb && prev_st_mode != 0 && prev_st_mode != 384u16 {
+                        run_prog_checked2("chmod", octal_perm_str(prev_st_mode, "0600"), st_path).ok
+                    } else {
+                        wr_rb
+                    }
                 } else {
                     try { std.sys.Fs.remove(st_path)?; true } catch { std.sys.IoError { .. } => false }
                 }

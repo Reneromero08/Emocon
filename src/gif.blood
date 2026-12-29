@@ -752,7 +752,10 @@ pub fn read_gif_index_checked(dir: str) -> GifIndexLoad needs { std.sys.Fs } {
     let live_trash: Vec<GifItem> = []
     for g in decoded.items {
         if !is_hex16(g.id) || !seen_items.insert(g.id.clone()) {
-            return GifIndexLoad { state: .Malformed }
+            return GifIndexLoad {
+                state: .Malformed,
+                index: GifIndex { items: [], trash: [], pending_evictions: move valid_pending },
+            }
         }
         let nm = g.id.clone(); nm.push(".gif")
         if disk_payloads.contains(nm) {
@@ -781,7 +784,10 @@ pub fn read_gif_index_checked(dir: str) -> GifIndexLoad needs { std.sys.Fs } {
     }
     for t in decoded.trash {
         if !is_hex16(t.id) || !seen_trash.insert(t.id.clone()) {
-            return GifIndexLoad { state: .Malformed }
+            return GifIndexLoad {
+                state: .Malformed,
+                index: GifIndex { items: [], trash: [], pending_evictions: move valid_pending },
+            }
         }
         let nm = t.id.clone(); nm.push(".gif")
         if disk_payloads.contains(nm) {

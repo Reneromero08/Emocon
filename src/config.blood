@@ -68,6 +68,7 @@ pub struct Config {
     pub custom_kaomoji: Vec<CustomSnippet> = []
     pub text_snippets: Vec<TextSnippet> = []
     pub snippet_trash: Vec<TextSnippet> = []
+    pub pending_snippet_img_evictions: Vec<str> = []
     pub seeded_default_snippets: bool = false
     pub recent_items: Vec<RecentItem> = []
     pub emoji_recent: Vec<str> = []
@@ -841,6 +842,7 @@ pub fn export_backup(cfg: Config, path: str) needs { std.sys.Fs } fails { std.sy
     safe.klipy_key_confirmed = false
     safe.giphy_key_confirmed = false
     safe.gif_keys_confirmed = false
+    safe.pending_snippet_img_evictions = []
     save_config_to(safe, path)?
 }
 
@@ -856,6 +858,7 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
     decoded.giphy_key_confirmed = false
     decoded.gif_keys_confirmed = false
     decoded.gif_key_schema = 3
+    decoded.pending_snippet_img_evictions = []
     let clean = sanitize_config(move decoded)
     // Preserve existing locally configured provider slots separately (if existing config is valid)
     if inspect_config_from(dst_cfg_path) is .Valid(existing) {
@@ -866,6 +869,7 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
         clean.giphy_key_confirmed = existing.giphy_key_confirmed
         clean.gif_keys_confirmed = existing.gif_keys_confirmed
         clean.gif_key_schema = existing.gif_key_schema
+        clean.pending_snippet_img_evictions = existing.pending_snippet_img_evictions.clone()
         if active_gif_api_key(clean).is_empty() && !active_gif_api_key(existing).is_empty() {
             clean.gif_provider = existing.gif_provider.clone()
         }
