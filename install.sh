@@ -314,11 +314,15 @@ EOF
     }
 
     acquire_app_lock() {
-        local d_canon key lock_root lock_file uid_now
+        local d_canon key lock_root lock_file uid_now old_umask
         d_canon="$(canon_dir_path "$1")"
         uid_now="$(id -u)"
-        # Stable destination-derived lock independent of caller's XDG_CACHE_HOME
-        lock_root="${TMPDIR:-/tmp}"
+        # Stable destination-derived lock independent of caller's TMPDIR / XDG_* env
+        if [ -d /tmp ] && [ -w /tmp ]; then
+            lock_root="/tmp"
+        else
+            lock_root="${TMPDIR:-/tmp}"
+        fi
         if command -v sha256sum >/dev/null 2>&1; then
             key="$(printf '%s' "$d_canon" | sha256sum | awk '{print substr($1,1,16)}')"
         else
@@ -328,8 +332,17 @@ EOF
         if [ -L "$lock_file" ]; then
             die "Refusing symlink lock file: '$lock_file'"
         fi
+        if [ -e "$lock_file" ] && { [ ! -f "$lock_file" ] || [ ! -O "$lock_file" ]; }; then
+            die "Refusing unsafe lock file: '$lock_file'"
+        fi
         if command -v flock >/dev/null 2>&1; then
-            exec 9>"$lock_file"
+            old_umask="$(umask)"
+            umask 077
+            exec 9>>"$lock_file"
+            umask "$old_umask"
+            if [ -L "$lock_file" ] || [ ! -f "$lock_file" ] || [ ! -O "$lock_file" ]; then
+                die "Refusing unsafe lock file: '$lock_file'"
+            fi
             if ! flock -n 9; then
                 die "Another Emocon install or uninstall is already in progress for '$1'."
             fi

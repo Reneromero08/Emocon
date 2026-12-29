@@ -1272,7 +1272,18 @@ pub fn handle_host_cmd(
                 let sdir = managed_snippets_dir(gif_dir, clip_dir)
                 let mk_ok = try { std.sys.Fs.make_dir_all(sdir)?; true } catch { std.sys.IoError { .. } => false }
                 let dst_png = clip_media_path(sdir, clip_id, true)
-                let wrote_ok = mk_ok && (try { std.sys.Fs.write(dst_png, img_bytes)?; true } catch { std.sys.IoError { .. } => false })
+                let existed_before = try { std.sys.Fs.exists(dst_png)? } catch { std.sys.IoError { .. } => false }
+                let wrote_ok = if existed_before {
+                    true
+                } else if mk_ok {
+                    let ok = try { std.sys.Fs.write(dst_png, img_bytes)?; true } catch { std.sys.IoError { .. } => false }
+                    if !ok {
+                        let _ = try { std.sys.Fs.remove(dst_png)? } catch { std.sys.IoError { .. } => () }
+                    }
+                    ok
+                } else {
+                    false
+                }
                 if !wrote_ok {
                     return reply_str("STATUS", "Failed to save image snippet")
                 }
@@ -1288,10 +1299,14 @@ pub fn handle_host_cmd(
                 if tags.is_empty() { tags = ["image", "clipboard"] }
                 let t_copy = title.clone()
                 let dst_copy = dst_png.clone()
+                let prev_snippets = cfg.text_snippets.clone()
                 add_image_snippet(mut cfg, title, dst_png, img_w, img_h, cat_s, tags)
                 let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
                 if !saved_cfg {
-                    let _ = try { std.sys.Fs.remove(dst_copy)? } catch { std.sys.IoError { .. } => () }
+                    cfg.text_snippets = move prev_snippets
+                    if !existed_before && !is_image_path_referenced(cfg, dst_copy) {
+                        let _ = try { std.sys.Fs.remove(dst_copy)? } catch { std.sys.IoError { .. } => () }
+                    }
                     return reply_str("STATUS", "Failed to save snippet configuration")
                 }
                 undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
@@ -1319,10 +1334,15 @@ pub fn handle_host_cmd(
                     tags = ["clipboard", "saved"]
                 }
                 let t_copy = title.clone()
+                let prev_snippets = cfg.text_snippets.clone()
                 add_text_snippet(mut cfg, title, full_text, cat_s, tags)
+                let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
+                if !saved_cfg {
+                    cfg.text_snippets = move prev_snippets
+                    return reply_str("STATUS", "Failed to save snippet configuration")
+                }
                 undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
                 undo_st.redo = []
-                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
             }
         }
     } else if op == "RENAMESNIP" && parts.len() >= 5 {
