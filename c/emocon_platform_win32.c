@@ -149,8 +149,22 @@ bool emocon_ibus_init(void) {
     return true;
 }
 
+bool emocon_ibus_probe_readonly(void) {
+    return true;
+}
+
+void emocon_ibus_set_fail_cb(EmoconIbusFailFn cb, void *user_data) {
+    (void)cb; (void)user_data;
+}
+
 bool emocon_ibus_commit(const char *utf8_text) {
     if (!utf8_text || !*utf8_text) return false;
+    /* Refuse to type private text/snippets into an unintended foreground window. */
+    if (g_last_target_hwnd && IsWindow(g_last_target_hwnd) && g_last_target_hwnd != g_emocon_hwnd) {
+        if (GetForegroundWindow() != g_last_target_hwnd) {
+            return false;
+        }
+    }
     int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, NULL, 0);
     if (wlen <= 1) return false;
     wchar_t *wbuf = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
@@ -186,8 +200,10 @@ void emocon_ibus_restore_sync(void) {}
 
 bool emocon_bridge_focus_last(void) {
     if (g_last_target_hwnd && IsWindow(g_last_target_hwnd) && g_last_target_hwnd != g_emocon_hwnd) {
-        SetForegroundWindow(g_last_target_hwnd);
-        return true;
+        if (!SetForegroundWindow(g_last_target_hwnd)) {
+            return false;
+        }
+        return GetForegroundWindow() == g_last_target_hwnd;
     }
     return false;
 }
@@ -195,6 +211,9 @@ bool emocon_bridge_focus_last(void) {
 bool emocon_bridge_paste_clipboard(void) {
     if (!emocon_bridge_focus_last()) return false;
     Sleep(35);
+    if (g_last_target_hwnd && IsWindow(g_last_target_hwnd) && GetForegroundWindow() != g_last_target_hwnd) {
+        return false;
+    }
     INPUT in[4];
     memset(in, 0, sizeof(in));
     in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = VK_CONTROL;

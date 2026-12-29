@@ -54,13 +54,23 @@ jobs:
           rm -f /tmp/blood.tar.gz
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Build, enforce glibc <= 2.39, generate canonical catalog & test (Blood)
+      - name: Build, enforce glibc <= 2.39 & version parity, generate canonical catalog & test (Blood)
         run: |
           blood check
           blood build -o emocon-blood
-          BAD_GLIBC="$(objdump -T emocon-blood | grep -oE 'GLIBC_2\.[0-9]+' | awk -F. '$2 > 39' | sort -u || true)"
+          DYNSYMS="$(objdump -T emocon-blood)"
+          GLIBC_VERS="$(printf '%s\n' "$DYNSYMS" | grep -oE 'GLIBC_2\.[0-9]+' | sort -u)"
+          test -n "$GLIBC_VERS"
+          BAD_GLIBC="$(printf '%s\n' "$GLIBC_VERS" | awk -F. '$2 > 39')"
           if [ -n "$BAD_GLIBC" ]; then
             echo "FAIL: emocon-blood requires glibc > 2.39: $BAD_GLIBC" >&2
+            exit 1
+          fi
+          TAG_BASE="${GITHUB_REF_NAME#v}"
+          TAG_BASE="${TAG_BASE%%-*}"
+          BIN_VER="$(./emocon-blood --version)"
+          if ! grep -q "${TAG_BASE}" <<< "$BIN_VER"; then
+            echo "FAIL: binary version '${BIN_VER}' does not match release tag '${GITHUB_REF_NAME}'" >&2
             exit 1
           fi
           ./emocon-blood --check-repo
@@ -200,6 +210,9 @@ jobs:
             cp "$dll" dist/emocon/
           done
           strip --strip-unneeded dist/emocon/*.dll 2>/dev/null || true
+          dist/emocon/emocon-blood.exe --version
+          dist/emocon/emocon-blood.exe --doctor --json | grep -q '"catalog_ok":true'
+          EMOCON_SELFTEST=1 dist/emocon/emocon-blood.exe --selftest --query laugh | grep -q '"result_count":[1-9]'
           (cd dist && zip -9 -r ../emocon-windows-x86_64.zip emocon)
           ls -lh emocon-windows-x86_64.zip
 
@@ -232,6 +245,7 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           files: |
             artifacts/emocon-*

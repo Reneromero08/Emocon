@@ -27,6 +27,7 @@ fi
 [ -f "./data/emoji.json" ] || { echo "FAIL: ./data/emoji.json missing (run --build-data first)" >&2; exit 1; }
 [ -f "./data/windows_panels.json" ] || { echo "FAIL: ./data/windows_panels.json missing" >&2; exit 1; }
 [ -f "./LICENSE" ] || { echo "FAIL: ./LICENSE missing" >&2; exit 1; }
+[ -f "./data/UNICODE-LICENSE.txt" ] || { echo "FAIL: ./data/UNICODE-LICENSE.txt missing" >&2; exit 1; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/emocon-deb.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -47,13 +48,18 @@ ln -s emocon-blood "$DEB_ROOT/usr/bin/emocon"
 cat > "$DEB_ROOT/usr/bin/emocon-toggle" <<'EOF'
 #!/usr/bin/env bash
 set -e
+FAST_IPC=0
 ACT_ARG=""
-if [ "${1:-}" = "--snips" ]; then
+if [ "$#" -eq 0 ]; then
+    FAST_IPC=1
+elif [ "$#" -eq 1 ] && [ "$1" = "--snips" ]; then
+    FAST_IPC=1
     ACT_ARG="snippets"
-elif [ "${1:-}" = "--page" ] && [ -n "${2:-}" ]; then
-    ACT_ARG="$2"
+elif [ "$#" -eq 2 ] && [ "$1" = "--page" ]; then
+    FAST_IPC=1
+    ACT_ARG="page:$2"
 fi
-if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null 2>&1; then
+if [ "$FAST_IPC" -eq 1 ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null 2>&1; then
     if gdbus call --session --timeout 1 \
         --dest io.github.reneromero08.Emocon.Instance \
         --object-path /io/github/reneromero08/Emocon/Instance \
@@ -62,8 +68,8 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null 2>&1; t
     fi
 fi
 UID_NOW="$(id -u)"
-if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && pgrep -u "$UID_NOW" -x emocon-blood >/dev/null 2>&1; then
-    if [ "${1:-}" = "--snips" ]; then
+if [ "$FAST_IPC" -eq 1 ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && pgrep -u "$UID_NOW" -x emocon-blood >/dev/null 2>&1; then
+    if [ "$1" = "--snips" ]; then
         pkill -u "$UID_NOW" -USR2 -x emocon-blood
     else
         pkill -u "$UID_NOW" -USR1 -x emocon-blood
@@ -76,7 +82,11 @@ chmod 0755 "$DEB_ROOT/usr/bin/emocon-toggle"
 
 cp -R ./assets ./data ./gnome-extension "$DEB_ROOT/usr/share/emocon/"
 cp ./assets/emocon.svg "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/emocon.svg"
-cp ./LICENSE "$DEB_ROOT/usr/share/doc/emocon/copyright"
+{
+    cat ./LICENSE
+    printf '\n---\nThird-party data files under /usr/share/emocon/data/ (emoji-test.txt, cldr-emoji-en.tsv, emoji.json):\n\n'
+    cat ./data/UNICODE-LICENSE.txt
+} > "$DEB_ROOT/usr/share/doc/emocon/copyright"
 
 cat > "$DEB_ROOT/usr/share/applications/emocon.desktop" <<'EOF'
 [Desktop Entry]
@@ -97,11 +107,10 @@ if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$DEB_ROOT/usr/share/applications/emocon.desktop"
 fi
 
-# Auto-compute exact ELF shared-library dependencies (including libc6 version floor) via dpkg-shlibdeps
-SHLIB_DEPS="libgtk-4-1 (>= 4.10), libadwaita-1-0, libibus-1.0-5, libsoup-3.0-0, libx11-6"
-if command -v dpkg-shlibdeps >/dev/null 2>&1; then
-    mkdir -p "$WORK/shlib/debian"
-    cat > "$WORK/shlib/debian/control" <<'EOF'
+# Require dpkg-shlibdeps to compute exact ELF shared-library dependencies (including libc6 floor)
+command -v dpkg-shlibdeps >/dev/null 2>&1 || { echo "FAIL: dpkg-shlibdeps is required (install dpkg-dev)." >&2; exit 1; }
+mkdir -p "$WORK/shlib/debian"
+cat > "$WORK/shlib/debian/control" <<'EOF'
 Source: emocon
 Maintainer: Reneromero08 <Reneromero08@users.noreply.github.com>
 
@@ -109,11 +118,11 @@ Package: emocon
 Architecture: amd64
 Description: Emocon picker
 EOF
-    (cd "$WORK/shlib" && dpkg-shlibdeps -O "$DEB_ROOT/usr/bin/emocon-blood" > "$WORK/shlib.vars")
-    COMPUTED="$(sed -n 's/^shlibs:Depends=//p' "$WORK/shlib.vars" | head -n1 || true)"
-    if [ -n "$COMPUTED" ]; then
-        SHLIB_DEPS="$COMPUTED"
-    fi
+(cd "$WORK/shlib" && dpkg-shlibdeps -O "$DEB_ROOT/usr/bin/emocon-blood" > "$WORK/shlib.vars")
+SHLIB_DEPS="$(sed -n 's/^shlibs:Depends=//p' "$WORK/shlib.vars" | head -n1 || true)"
+if [ -z "$SHLIB_DEPS" ] || ! grep -q "libc6" <<< "$SHLIB_DEPS"; then
+    echo "FAIL: dpkg-shlibdeps did not produce a valid libc6 dependency: '${SHLIB_DEPS}'" >&2
+    exit 1
 fi
 
 INSTALLED_KB="$(du -sk "$DEB_ROOT" | awk '{print $1}')"

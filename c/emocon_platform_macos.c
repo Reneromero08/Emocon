@@ -59,6 +59,14 @@ bool emocon_ibus_init(void) {
     return true;
 }
 
+bool emocon_ibus_probe_readonly(void) {
+    return AXIsProcessTrusted() ? true : false;
+}
+
+void emocon_ibus_set_fail_cb(EmoconIbusFailFn cb, void *user_data) {
+    (void)cb; (void)user_data;
+}
+
 bool emocon_ibus_commit(const char *utf8_text) {
     if (!utf8_text || !*utf8_text) return false;
     glong u16_len = 0;

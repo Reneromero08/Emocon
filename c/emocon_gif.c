@@ -967,21 +967,39 @@ static SoupSession *get_soup_session(AppCtx *ctx) {
     if (!ctx->soup_session) {
         SoupSession *s = soup_session_new();
         soup_session_set_timeout(s, 15);
-        soup_session_set_user_agent(s, "Emocon/2.1.1 ");
+        soup_session_set_user_agent(s, "Emocon/2.1.2 ");
         ctx->soup_session = s;
     }
     return SOUP_SESSION(ctx->soup_session);
 }
 
+static bool gif_c_is_abs(const char *p) {
+    if (!p || !*p) return false;
+#ifdef _WIN32
+    if (p[0] == '/' || p[0] == '\\') return true;
+    return (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\'));
+#else
+    return p[0] == '/';
+#endif
+}
+
 static char *gif_data_dir_path(void) {
     const char *xdg = g_getenv("XDG_DATA_HOME");
-    if (xdg && *xdg) return g_build_filename(xdg, "emocon", "gifs", NULL);
+    if (gif_c_is_abs(xdg)) return g_build_filename(xdg, "emocon", "gifs", NULL);
+#ifdef _WIN32
+    const char *la = g_getenv("LOCALAPPDATA");
+    if (gif_c_is_abs(la)) return g_build_filename(la, "emocon", "gifs", NULL);
+#endif
     return g_build_filename(g_get_home_dir(), ".local", "share", "emocon", "gifs", NULL);
 }
 
 static char *gif_cache_dir_path(void) {
     const char *xdg = g_getenv("XDG_CACHE_HOME");
-    if (xdg && *xdg) return g_build_filename(xdg, "emocon", "gif-cache", NULL);
+    if (gif_c_is_abs(xdg)) return g_build_filename(xdg, "emocon", "gif-cache", NULL);
+#ifdef _WIN32
+    const char *la = g_getenv("LOCALAPPDATA");
+    if (gif_c_is_abs(la)) return g_build_filename(la, "emocon", "gif-cache", NULL);
+#endif
     return g_build_filename(g_get_home_dir(), ".cache", "emocon", "gif-cache", NULL);
 }
 

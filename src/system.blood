@@ -43,17 +43,17 @@ pub fn format_desktop_exec(path: str) -> str {
 }
 
 pub fn build_toggle_script(cwd: str) -> str {
-    let b = std.bytes.Bytes.with_capacity(cwd.len() + 560)
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 640)
     b.push_str("#!/usr/bin/env bash\nset -e\n")
-    b.push_str("ACT_ARG=\"\"\n")
-    b.push_str("if [ \"$1\" = \"--snips\" ]; then\n    ACT_ARG=\"snippets\"\nelif [ \"$1\" = \"--page\" ] && [ -n \"$2\" ]; then\n    ACT_ARG=\"$2\"\nfi\n")
-    b.push_str("if [ -n \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && command -v gdbus >/dev/null 2>&1; then\n")
+    b.push_str("FAST_IPC=0\nACT_ARG=\"\"\n")
+    b.push_str("if [ \"$#\" -eq 0 ]; then\n    FAST_IPC=1\nelif [ \"$#\" -eq 1 ] && [ \"$1\" = \"--snips\" ]; then\n    FAST_IPC=1\n    ACT_ARG=\"snippets\"\nelif [ \"$#\" -eq 2 ] && [ \"$1\" = \"--page\" ]; then\n    FAST_IPC=1\n    ACT_ARG=\"page:$2\"\nfi\n")
+    b.push_str("if [ \"$$FAST_IPC\" -eq 1 ] && [ -n \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && command -v gdbus >/dev/null 2>&1; then\n")
     b.push_str("    if gdbus call --session --timeout 1 --dest io.github.reneromero08.Emocon.Instance --object-path /io/github/reneromero08/Emocon/Instance --method io.github.reneromero08.Emocon.Instance.Activate \"$$ACT_ARG\" >/dev/null 2>&1; then\n")
     b.push_str("        exit 0\n")
     b.push_str("    fi\n")
     b.push_str("fi\n")
     b.push_str("UID_NOW=\"$(id -u)\"\n")
-    b.push_str("if [ -z \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && pgrep -u \"$$UID_NOW\" -x emocon-blood >/dev/null 2>&1; then\n")
+    b.push_str("if [ \"$$FAST_IPC\" -eq 1 ] && [ -z \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && pgrep -u \"$$UID_NOW\" -x emocon-blood >/dev/null 2>&1; then\n")
     b.push_str("    if [ \"$1\" = \"--snips\" ]; then\n")
     b.push_str("        pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood\n")
     b.push_str("    else\n")
@@ -135,6 +135,15 @@ pub fn format_gsettings_str_list(items: Vec<str>) -> str {
 
 fn str_eq_opt_ci(a: str, b: str, ci: bool) -> bool {
     if ci { ascii_lower(a) == ascii_lower(b) } else { a == b }
+}
+
+pub fn gsettings_list_contains(raw: str, item: str, case_insensitive: bool) -> bool {
+    for it in parse_gsettings_str_list(raw) {
+        if str_eq_opt_ci(it, item, case_insensitive) {
+            return true
+        }
+    }
+    false
 }
 
 pub fn gsettings_list_add(raw: str, item: str, case_insensitive: bool) -> str {
@@ -351,13 +360,28 @@ pub fn check_gnome_snips_hotkey_bound() -> bool needs { std.sys.Process } {
     cmd_out.contains("emocon-toggle") && cmd_out.contains("--snips") && bind_out.contains("<super>v")
 }
 
+@derive(std.Json)
+struct BridgeMeta {
+    uuid: str = ""
+}
+
+fn is_valid_bridge_meta_json(raw: str) -> bool {
+    let parsed = try { std.json.decode<BridgeMeta>(raw)? } catch {
+        std.json.Bad { .. } => return false,
+    }
+    parsed.uuid == BRIDGE_UUID
+}
+
 fn reset_gnome_custom_kb_if_owned(kb_path: str) -> bool needs { std.sys.Process } {
     let schema = GNOME_KB_SCHEMA.clone()
     schema.push(":")
     schema.push(kb_path)
     let cmd_res = run_prog_checked3("gsettings", "get", schema, "command")
-    if cmd_res.ok && !cmd_res.out.contains("emocon-toggle") && cmd_res.out != "''" && !cmd_res.out.is_empty() {
-        // User reassigned this slot to a different command — never clobber it!
+    if !cmd_res.ok {
+        return false
+    }
+    if !cmd_res.out.contains("emocon-toggle") {
+        // Empty or reassigned to another command — never clobber a non-Emocon slot!
         return true
     }
     let ok1 = run_prog_checked3("gsettings", "reset", schema, "name").ok
@@ -499,14 +523,13 @@ pub fn install_snips_shortcut_checked(
         }
 
         if run_gsettings {
-            // Free <Super>v from GNOME Shell's notification tray (preserving <Super>m) and record ownership
+            // Free <Super>v from GNOME Shell's notification tray ONLY if actually present
+            // (compare parsed list items so '@as []' vs '[]' never causes a false mutation!)
             let tray_res = run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
-            if tray_res.ok && !tray_res.out.is_empty() {
+            if tray_res.ok && gsettings_list_contains(tray_res.out, "<Super>v", true) {
                 let tray_next = gsettings_list_remove(tray_res.out, "<Super>v", true)
-                if tray_next != tray_res.out {
-                    if run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_next).ok {
-                        st.removed_gnome_tray_super_v = true
-                    }
+                if run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_next).ok {
+                    st.removed_gnome_tray_super_v = true
                 }
             }
             let cur = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
@@ -536,13 +559,20 @@ pub fn install_snips_shortcut_checked(
         // Only restore <Super>v to GNOME Shell's notification tray if Emocon actually removed it
         if st.removed_gnome_tray_super_v {
             let tray_res = run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
-            if tray_res.ok && !tray_res.out.is_empty() {
-                let tray_restored = gsettings_list_prepend(tray_res.out, "<Super>v", true)
-                if tray_restored != tray_res.out {
-                    let _ = run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_restored)
+            if tray_res.ok {
+                if !gsettings_list_contains(tray_res.out, "<Super>v", true) {
+                    let tray_restored = gsettings_list_prepend(tray_res.out, "<Super>v", true)
+                    if run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_restored).ok {
+                        st.removed_gnome_tray_super_v = false
+                    } else {
+                        ok_all = false
+                    }
+                } else {
+                    st.removed_gnome_tray_super_v = false
                 }
+            } else {
+                ok_all = false
             }
-            st.removed_gnome_tray_super_v = false
         }
         st.bound_snips_shortcut = false
         let _ = save_integration_state_to(st, st_path)
@@ -614,7 +644,7 @@ pub fn resolve_verified_bridge_src_in(exe_dir: str, sys_dir: str) -> str needs {
         }
         let has_ext = try { std.sys.Fs.exists(ext_p)? } catch { std.sys.IoError { .. } => false }
         let has_impl = try { std.sys.Fs.exists(impl_p)? } catch { std.sys.IoError { .. } => false }
-        if meta.contains(BRIDGE_UUID) && has_ext && has_impl {
+        if is_valid_bridge_meta_json(meta) && has_ext && has_impl {
             return d.clone()
         }
     }
@@ -625,7 +655,7 @@ pub fn resolve_app_dir_in(cwd: str, exe_dir: str) -> str needs { std.sys.Fs } {
     if !exe_dir.is_empty() {
         // Portable versioned installs run from <app_dir>/versions/<slug> after /proc/self/exe
         // resolves the <app_dir>/current symlink. Point launchers/shortcuts at <app_dir>/current
-        // so atomic upgrades (including --no-shortcuts) never orphan emocon-toggle.
+        // ONLY when the portable ownership manifest (<app_dir>/install.json) is present.
         let ver_parent = try { std.path.parent(exe_dir)? } catch { std.NotFound { .. } => "" }
         if !ver_parent.is_empty() {
             let ver_base = try { std.path.file_name(ver_parent)? } catch { std.NotFound { .. } => "" }
@@ -634,7 +664,10 @@ pub fn resolve_app_dir_in(cwd: str, exe_dir: str) -> str needs { std.sys.Fs } {
                 if !app_root.is_empty() {
                     let cur_dir = std.path.join(app_root, "current")
                     let cur_bin = std.path.join(cur_dir, "emocon-blood")
-                    if try { std.sys.Fs.exists(cur_bin)? } catch { std.sys.IoError { .. } => false } {
+                    let manifest_p = std.path.join(app_root, "install.json")
+                    let has_bin = try { std.sys.Fs.exists(cur_bin)? } catch { std.sys.IoError { .. } => false }
+                    let has_mf = try { std.sys.Fs.exists(manifest_p)? } catch { std.sys.IoError { .. } => false }
+                    if has_bin && has_mf {
                         return cur_dir
                     }
                 }
@@ -679,7 +712,7 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
         std.sys.IoError { .. } => "",
         std.Malformed { .. } => "",
     }
-    if !meta_raw.contains(BRIDGE_UUID) {
+    if !is_valid_bridge_meta_json(meta_raw) {
         return SysResult { ok: false, msg: "GNOME Shell bridge files not found or invalid metadata.json" }
     }
 
@@ -697,26 +730,45 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
         }
     }
 
-    let dst_dir = std.path.join(
-        std.path.join(data_root, "gnome-shell"),
-        std.path.join("extensions", BRIDGE_UUID),
-    )
-    let dir_ok = try { std.sys.Fs.make_dir_all(dst_dir)?; true } catch { std.sys.IoError { .. } => false }
-    if !dir_ok {
-        return SysResult { ok: false, msg: "Failed to create GNOME Shell extensions directory" }
+    let ext_root = std.path.join(std.path.join(data_root, "gnome-shell"), "extensions")
+    let dst_dir = std.path.join(ext_root, BRIDGE_UUID)
+    let stage_dir = std.path.join(ext_root, ".emocon-bridge-staging")
+    let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
+    let stage_ok = try { std.sys.Fs.make_dir_all(stage_dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !stage_ok {
+        return SysResult { ok: false, msg: "Failed to create GNOME Shell extensions staging directory" }
     }
+    // Stage all 3 files completely before touching the live extension directory
     for fname in allow {
         let src_p = std.path.join(src_dir, fname)
-        let dst_p = std.path.join(dst_dir, fname)
+        let stg_p = std.path.join(stage_dir, fname)
         let data = try { std.sys.Fs.read(src_p)? } catch { std.sys.IoError { .. } => [] }
         if data.is_empty() {
+            let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
             return SysResult { ok: false, msg: "Failed to read GNOME Shell bridge files" }
         }
-        let wrote = try { std.sys.Fs.write(dst_p, data)?; true } catch { std.sys.IoError { .. } => false }
+        let wrote = try { std.sys.Fs.write(stg_p, data)?; true } catch { std.sys.IoError { .. } => false }
         if !wrote {
+            let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
             return SysResult { ok: false, msg: "Failed to copy GNOME Shell bridge files" }
         }
     }
+    let dst_ok = try { std.sys.Fs.make_dir_all(dst_dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !dst_ok {
+        let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
+        return SysResult { ok: false, msg: "Failed to create GNOME Shell extensions directory" }
+    }
+    for fname in allow {
+        let stg_p = std.path.join(stage_dir, fname)
+        let dst_p = std.path.join(dst_dir, fname)
+        let data = try { std.sys.Fs.read(stg_p)? } catch { std.sys.IoError { .. } => [] }
+        let wrote = !data.is_empty() && (try { std.sys.Fs.write(dst_p, data)?; true } catch { std.sys.IoError { .. } => false })
+        if !wrote {
+            let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
+            return SysResult { ok: false, msg: "Failed to copy GNOME Shell bridge files" }
+        }
+    }
+    let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
 
     let st_path = integration_state_path(cfg_dir)
     let st = load_integration_state_from(st_path) ?? IntegrationState {}
@@ -725,6 +777,11 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
 
     if !enable_ext {
         return SysResult { ok: true, msg: "GNOME Shell bridge installed ✓" }
+    }
+    // Respect deliberate disablement in GNOME Shell's disabled-extensions list
+    let dis_list = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "disabled-extensions")
+    if dis_list.ok && gsettings_list_contains(dis_list.out, BRIDGE_UUID, false) {
+        return SysResult { ok: true, msg: "GNOME Shell bridge updated (currently disabled by user; run: gnome-extensions enable emocon-bridge@emocon)" }
     }
     if run_prog_checked2("gnome-extensions", "enable", BRIDGE_UUID).ok {
         return SysResult { ok: true, msg: "GNOME Shell bridge enabled ✓" }
@@ -749,36 +806,8 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
 pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run_gsettings: bool) -> SysResult needs { std.sys.Fs, std.sys.Process } {
     let st_path = integration_state_path(cfg_dir)
     let maybe_st = load_integration_state_from(st_path)
-    let st = maybe_st ?? IntegrationState {
-        install_kind: "user",
-        created_toggle: true,
-        created_desktop: true,
-        created_icon: true,
-        bound_main_shortcuts: true,
-        bound_snips_shortcut: true,
-        removed_gnome_tray_super_v: false,
-        installed_gnome_bridge: true,
-    }
-
-    let ok_all = true
-    if run_gsettings {
-        if st.bound_main_shortcuts {
-            let r1 = install_launcher_and_shortcut_checked(home, data_root, cfg_dir, "", "", false, false, true)
-            if !r1.ok { ok_all = false }
-        }
-        if st.bound_snips_shortcut || st.removed_gnome_tray_super_v {
-            let r2 = install_snips_shortcut_checked(home, cfg_dir, "", false, false, true)
-            if !r2.ok { ok_all = false }
-        }
-        if st.installed_gnome_bridge {
-            let _ = run_prog_checked2("gnome-extensions", "disable", BRIDGE_UUID)
-            let cur = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "enabled-extensions")
-            if cur.ok && cur.out.contains(BRIDGE_UUID) {
-                let next = gsettings_list_remove(cur.out, BRIDGE_UUID, false)
-                let _ = run_prog_checked4("gsettings", "set", GNOME_SHELL_SCHEMA, "enabled-extensions", next)
-            }
-        }
-    }
+    let has_state = maybe_st is .Some(_)
+    let st = maybe_st ?? IntegrationState {}
 
     let local_dir = std.path.join(home, ".local")
     let toggle_path = std.path.join(std.path.join(local_dir, "bin"), "emocon-toggle")
@@ -792,19 +821,65 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
         std.path.join("extensions", BRIDGE_UUID),
     )
 
-    if st.created_toggle {
+    // When integration.json is missing, never assume maximum ownership: positively verify file contents!
+    let rm_toggle = if has_state {
+        st.created_toggle
+    } else {
+        let raw_t = try { std.sys.Fs.read_text(toggle_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        raw_t.contains("emocon-blood")
+    }
+    let rm_desk = if has_state {
+        st.created_desktop
+    } else {
+        let raw_d = try { std.sys.Fs.read_text(desk_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        raw_d.contains("StartupWMClass=Emocon") && raw_d.contains("emocon-toggle")
+    }
+    let rm_icon = if has_state { st.created_icon } else { rm_desk }
+    let rm_bridge = if has_state {
+        st.installed_gnome_bridge
+    } else {
+        let raw_m = try { std.sys.Fs.read_text(std.path.join(ext_dir, "metadata.json"))? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        is_valid_bridge_meta_json(raw_m)
+    }
+
+    let ok_all = true
+    if run_gsettings {
+        if st.bound_main_shortcuts || !has_state {
+            let r1 = install_launcher_and_shortcut_checked(home, data_root, cfg_dir, "", "", false, false, true)
+            if !r1.ok { ok_all = false }
+        }
+        if st.bound_snips_shortcut || st.removed_gnome_tray_super_v || !has_state {
+            // Note: when !has_state, st.removed_gnome_tray_super_v is false, so <Super>v is NEVER invented!
+            let r2 = install_snips_shortcut_checked(home, cfg_dir, "", false, false, true)
+            if !r2.ok { ok_all = false }
+        }
+        if rm_bridge {
+            let _ = run_prog_checked2("gnome-extensions", "disable", BRIDGE_UUID)
+            let cur = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "enabled-extensions")
+            if cur.ok && gsettings_list_contains(cur.out, BRIDGE_UUID, false) {
+                let next = gsettings_list_remove(cur.out, BRIDGE_UUID, false)
+                if !run_prog_checked4("gsettings", "set", GNOME_SHELL_SCHEMA, "enabled-extensions", next).ok {
+                    ok_all = false
+                }
+            }
+        }
+    }
+
+    if rm_toggle {
         let _ = try { std.sys.Fs.remove(toggle_path)? } catch { std.sys.IoError { .. } => () }
     }
-    if st.created_desktop {
+    if rm_desk {
         let _ = try { std.sys.Fs.remove(desk_path)? } catch { std.sys.IoError { .. } => () }
     }
-    if st.created_icon {
+    if rm_icon {
         let _ = try { std.sys.Fs.remove(icon_path)? } catch { std.sys.IoError { .. } => () }
     }
-    if st.installed_gnome_bridge {
+    if rm_bridge {
         let _ = try { std.sys.Fs.remove_tree(ext_dir)? } catch { std.sys.IoError { .. } => () }
     }
-    let _ = try { std.sys.Fs.remove(st_path)? } catch { std.sys.IoError { .. } => () }
+    if has_state {
+        let _ = try { std.sys.Fs.remove(st_path)? } catch { std.sys.IoError { .. } => () }
+    }
 
     SysResult {
         ok: ok_all,

@@ -1,6 +1,6 @@
 namespace emocon
 
-pub const VERSION: str = "Emocon 2.1.1-blood"
+pub const VERSION: str = "Emocon 2.1.2-blood"
 
 @derive(std.Json)
 struct SelftestOut {
@@ -68,6 +68,8 @@ pub fn main() -> u8 {
         let run_doctor = false
         let json_out = false
         let send_quit = false
+        let quit_dir = ""
+        let explicit_page = false
         let snap_dir = ""
         let query = ""
         let start_page = ""
@@ -99,6 +101,10 @@ pub fn main() -> u8 {
                 json_out = true
             } else if a == "--quit" {
                 send_quit = true
+            } else if a == "--quit-dir" && i + 1 < args.len() {
+                i += 1
+                send_quit = true
+                quit_dir = args[i].clone()
             } else if a == "--verify-ui" {
                 verify_ui = true
                 if i + 1 < args.len() && !args[i + 1].starts_with("-") {
@@ -109,11 +115,13 @@ pub fn main() -> u8 {
                 build_data = true
             } else if a == "--snips" {
                 start_page = "snippets"
+                explicit_page = false
             } else if a == "--page" && i + 1 < args.len() {
                 i += 1
                 let p = args[i]
                 if p == "emoji" || p == "kaomoji" || p == "symbols" || p == "gifs" || p == "snippets" {
                     start_page = p.clone()
+                    explicit_page = true
                 }
             } else if a == "--query" && i + 1 < args.len() {
                 i += 1
@@ -135,6 +143,7 @@ pub fn main() -> u8 {
             help.push("  --uninstall-user        Remove per-user launcher, .desktop, shortcuts & GNOME bridge\n")
             help.push("  --install-bridge        Install and enable the GNOME Shell Wayland bridge extension\n")
             help.push("  --quit                  Gracefully quit a running background Emocon instance\n")
+            help.push("  --quit-dir <dir>        Gracefully quit only an Emocon instance installed under <dir>\n")
             help.push("  --version, -V           Print version\n")
             help.push("  --help, -h              Show this help\n")
             let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(help))? } catch { std.sys.IoError { .. } => () }
@@ -159,8 +168,15 @@ pub fn main() -> u8 {
         }
 
         if send_quit {
+            let q_arg = if !quit_dir.is_empty() {
+                let s = "quit_dir:"
+                s.push(quit_dir)
+                s
+            } else {
+                "__quit__"
+            }
             let stopped = provide { EmoconHost } {
-                EmoconHost.try_activate_existing(std.bytes.of_str("__quit__")) != 0
+                EmoconHost.try_activate_existing(std.bytes.of_str(q_arg)) != 0
             }
             if stopped {
                 write_stdout_line("Emocon stopped ✓")
@@ -170,10 +186,16 @@ pub fn main() -> u8 {
             return 0
         }
 
+        let plat_id = provide { EmoconHost } { EmoconHost.platform_id() }
         let exe_dir = provide { EmoconHost } { host_exe_dir() }
-        let allow_cwd = std.sys.Env.var("EMOCON_DEV_CWD") is .Some(_)
-        let asset_root = resolve_verified_root_in(exe_dir, SYSTEM_SHARE_DIR, allow_cwd)
-        let pkg_mode = is_package_install_in(exe_dir, SYSTEM_TOGGLE_BIN, SYSTEM_SHARE_DIR)
+        let strict_root = std.sys.Env.var("EMOCON_STRICT_ROOT") is .Some(_)
+        let allow_cwd = !strict_root && (std.sys.Env.var("EMOCON_DEV_CWD") is .Some(_))
+        let asset_root = if strict_root {
+            resolve_verified_root_in(exe_dir, "", false)
+        } else {
+            resolve_verified_root_in(exe_dir, SYSTEM_SHARE_DIR, allow_cwd)
+        }
+        let pkg_mode = (plat_id == 0) && is_package_install_in(exe_dir, SYSTEM_TOGGLE_BIN, SYSTEM_SHARE_DIR)
 
         if run_doctor {
             let cfg_d = load_config()
@@ -192,22 +214,27 @@ pub fn main() -> u8 {
                     emoji_n = cat_doc.all_emoji.len()
                 }
             }
-            let desk_s = std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? ""
-            let sess_t = std.sys.Env.var("XDG_SESSION_TYPE") ?? ""
-            let gnome_s = is_gnome_session()
-            let bridge_ok = provide { EmoconHost } { EmoconHost.check_bridge_ready() != 0 }
-            let ibus_ok = provide { EmoconHost } { EmoconHost.check_ibus_ready() != 0 }
+            let desk_s = if plat_id == 1 { "Windows" } else if plat_id == 2 { "macOS" } else { std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "" }
+            let sess_t = if plat_id == 1 { "win32" } else if plat_id == 2 { "quartz" } else { std.sys.Env.var("XDG_SESSION_TYPE") ?? "" }
+            let gnome_s = (plat_id == 0) && is_gnome_session()
+            let bridge_ok = (plat_id == 0) && (provide { EmoconHost } { EmoconHost.check_bridge_ready() != 0 })
+            let input_ok = provide { EmoconHost } { EmoconHost.check_ibus_ready() != 0 }
+            let ibus_ok = (plat_id == 0) && input_ok
             let no_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
             let main_kb = if gnome_s && !no_gs { check_gnome_hotkey_bound() } else { false }
             let snips_kb = if gnome_s && !no_gs { check_gnome_snips_hotkey_bound() } else { false }
-            let text_mode = if bridge_ok {
+            let text_mode = if plat_id == 1 {
+                "Native Win32 SendInput (with clipboard fallback)"
+            } else if plat_id == 2 {
+                if input_ok { "CoreGraphics Accessibility" } else { "Clipboard copy fallback (Cmd+V; grant Accessibility for direct typing)" }
+            } else if bridge_ok {
                 "Direct (GNOME Wayland bridge)"
             } else if ibus_ok {
                 "Direct (IBus)"
             } else {
                 "Clipboard copy fallback (Ctrl+V)"
             }
-            let gif_mode = if bridge_ok {
+            let gif_mode = if plat_id == 1 || (plat_id == 2 && input_ok) || bridge_ok {
                 "Automated paste + drag-and-drop"
             } else {
                 "Copy + Ctrl+V / drag-and-drop"
@@ -252,11 +279,18 @@ pub fn main() -> u8 {
                 write_stdout_line(if snips_kb { "  ✓ Super+V (Snips)   Registered" } else { "  ! Super+V (Snips)   Not bound (run emocon --setup)" })
                 write_stdout_line(if bridge_ok { "  ✓ GNOME bridge      Active" } else { "  ! GNOME bridge      Inactive (run emocon --setup, then log out/in once on Wayland)" })
             }
-            write_stdout_line(if ibus_ok { "  ✓ IBus              Connected" } else { "  ! IBus              Not connected" })
+            if plat_id == 0 {
+                write_stdout_line(if ibus_ok { "  ✓ IBus              Connected" } else { "  ! IBus              Not connected" })
+            }
             let t_ln = "  • Text insertion:   "; t_ln.push(text_mode); write_stdout_line(t_ln)
             let g_ln = "  • GIF / images:     "; g_ln.push(gif_mode); write_stdout_line(g_ln)
             write_stdout_line(if cfg_d.clipboard_enabled { "  • Clipboard sync:   Local only (auto .gif URL fetch: off unless enabled)" } else { "  • Clipboard sync:   Disabled" })
             return if cat_ok { 0 } else { 1 }
+        }
+
+        if (uninstall_user || uninstall_shortcuts || install_shortcuts || run_setup || install_bridge) && plat_id != 0 {
+            write_stderr_line("Desktop launcher/GNOME integration commands are Linux-only.")
+            return 1
         }
 
         if uninstall_user {
@@ -327,13 +361,38 @@ pub fn main() -> u8 {
             return if r.ok { 0 } else { 1 }
         }
 
-        // Single-instance check BEFORE catalog load or cache pruning (prevents split-brain clipboard/GIF state)
-        if !selftest && query.is_empty() {
-            let activated = provide { EmoconHost } {
-                EmoconHost.try_activate_existing(std.bytes.of_str(start_page)) != 0
+        // Acquire exclusive single-instance lock BEFORE loading catalog, config, or pruning caches.
+        // If another instance already holds the lock, route ALL args (toggle, --snips, --page, --query)
+        // to the running owner and never spawn a second competing writer.
+        if !selftest {
+            let lock_p = std.path.join(std.path.join(xdg_cache_root(), "emocon"), "instance.lock")
+            let got_lock = provide { EmoconHost } {
+                EmoconHost.acquire_instance_lock(std.bytes.of_str(lock_p)) != 0
             }
-            if activated {
-                return 0
+            if !got_lock {
+                let act_arg = if !query.is_empty() {
+                    let s = "query:"
+                    s.push(start_page)
+                    s.push("\t")
+                    s.push(query)
+                    s
+                } else if explicit_page && !start_page.is_empty() {
+                    let s = "page:"
+                    s.push(start_page)
+                    s
+                } else {
+                    start_page.clone()
+                }
+                let retry_arg = "__retry__:"
+                retry_arg.push(act_arg)
+                let activated = provide { EmoconHost } {
+                    EmoconHost.try_activate_existing(std.bytes.of_str(retry_arg)) != 0
+                }
+                if activated {
+                    return 0
+                }
+                write_stderr_line("emocon: another Emocon instance is already running")
+                return 1
             }
         }
 

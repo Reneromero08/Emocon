@@ -18,7 +18,7 @@ Emocon is designed to be **local-first, offline-capable, and zero-telemetry**.
 | Ephemeral clipboard history (text & images) | `$XDG_CACHE_HOME/emocon/clip/` *(default `~/.cache/emocon/clip/`)* | `%LOCALAPPDATA%\emocon\clip\` | Unpinned cache capped at 50 MB; toggle off or enable **Clear clipboard on startup** in Settings |
 | Permanent saved image snippets | `$XDG_DATA_HOME/emocon/snippets/` *(default `~/.local/share/emocon/snippets/`)* | `%LOCALAPPDATA%\emocon\snippets\` | Durable user data (survives cache cleanup) |
 | Local GIF Vault | `$XDG_DATA_HOME/emocon/gifs/` *(default `~/.local/share/emocon/gifs/`)* | `%LOCALAPPDATA%\emocon\gifs\` | Permanent local `.gif` library (never auto-evicted) |
-| Binary catalog cache & online GIF thumb cache | `$XDG_CACHE_HOME/emocon/` | `%LOCALAPPDATA%\emocon\` | Safe to delete; automatically rebuilt/pruned |
+| Binary catalog cache & online GIF thumb cache | `$XDG_CACHE_HOME/emocon/catalog-v2.bin` & `$XDG_CACHE_HOME/emocon/gif-cache/` | `%LOCALAPPDATA%\emocon\catalog-v2.bin` & `%LOCALAPPDATA%\emocon\gif-cache\` | Safe to delete; automatically rebuilt/pruned *(on Windows, do **not** delete the parent `%LOCALAPPDATA%\emocon\` folder — it also holds permanent `gifs\` and `snippets\`)* |
 
 ## When Emocon Makes Network Requests
 

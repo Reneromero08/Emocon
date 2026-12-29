@@ -154,15 +154,26 @@ pub fn run_build_data() -> u8 needs { std.sys.Fs, std.sys.Stdio, EmoconHost } {
         }
         let cp_str = semi[0].trim()
         let rest = semi[1]
-        let hash = rest.split("#")
-        if hash.len() < 2 {
+        // Split ONLY on the first '#' comment delimiter (never split '#️⃣' U+0023 inside the glyph!)
+        let hash_pos: u64 = rest.len()
+        for hi in 0..rest.len() {
+            if rest.byte(hi) == 35 {
+                hash_pos = hi
+                break
+            }
+        }
+        if hash_pos >= rest.len() {
             continue
         }
-        let status = hash[0].trim()
+        let status_b = std.bytes.Bytes.with_capacity(hash_pos)
+        for si in 0..hash_pos {
+            status_b.push_byte(rest.byte(si))
+        }
+        let status = (try { status_b.to_str()? } catch { std.Malformed { .. } => "" }).trim()
         if status != "fully-qualified" && status != "component" {
             continue
         }
-        let after = hash[1].trim()
+        let after = str_after(rest, hash_pos + 1).trim()
         // Format: <glyph> E<ver> <name...>
         let parts = after.split(" ")
         if parts.len() < 3 {

@@ -107,7 +107,18 @@ export class EmoconBridgeImpl {
     }
 
     Ping() {
-        return true;
+        const backend = this._getBackend();
+        if (!backend)
+            return false;
+        return typeof backend.get_input_method === 'function'
+            || typeof backend.get_default_seat === 'function';
+    }
+
+    Capabilities() {
+        const backend = this._getBackend();
+        const hasIm = Boolean(backend && typeof backend.get_input_method === 'function');
+        const hasSeat = Boolean(backend && typeof backend.get_default_seat === 'function');
+        return [hasIm, hasSeat];
     }
 
     _focusTarget() {
@@ -165,10 +176,25 @@ export class EmoconBridgeImpl {
     }
 
     _getBackend() {
-        if (typeof global !== 'undefined' && global.backend)
-            return global.backend;
-        if (typeof Clutter.get_default_backend === 'function')
-            return Clutter.get_default_backend();
+        /* Mutter's global.backend is Meta.Backend (not Clutter.Backend).
+         * get_default_seat() and get_input_method() live on Clutter.Backend:
+         * GNOME 51+ exposes it via global.stage.context.get_backend(), while
+         * GNOME 45-50 expose Clutter.get_default_backend(). */
+        try {
+            if (typeof global !== 'undefined' && global.stage?.context?.get_backend) {
+                const b = global.stage.context.get_backend();
+                if (b)
+                    return b;
+            }
+        } catch (_e) {
+            // fall through to legacy Clutter accessor
+        }
+        try {
+            if (typeof Clutter !== 'undefined' && typeof Clutter.get_default_backend === 'function')
+                return Clutter.get_default_backend();
+        } catch (_e) {
+            // ignore
+        }
         return null;
     }
 

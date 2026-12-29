@@ -12,6 +12,10 @@ const DBUS_IFACE = `
     <method name="Ping">
       <arg type="b" direction="out" name="ok"/>
     </method>
+    <method name="Capabilities">
+      <arg type="b" direction="out" name="has_text_input"/>
+      <arg type="b" direction="out" name="has_virtual_keyboard"/>
+    </method>
     <method name="Reload">
       <arg type="b" direction="out" name="ok"/>
     </method>
@@ -94,6 +98,10 @@ export default class EmoconBridgeExtension extends Extension {
 
     Ping() {
         return this._impl ? this._impl.Ping() : false;
+    }
+
+    Capabilities() {
+        return this._impl ? this._impl.Capabilities() : [false, false];
     }
 
     Reload() {

@@ -18,11 +18,69 @@ static IBusFactory *g_factory = NULL;
 static IBusEngine *g_active_engine = NULL;
 static GDBusConnection *g_session_bus = NULL;
 static GQueue g_queue = G_QUEUE_INIT;
-static char g_prev_engine[128] = "xkb:us::eng";
+static char g_prev_engine[128] = {0};
 static bool g_prev_engine_loaded = false;
+static bool g_prev_engine_valid = false;
 static bool g_engine_active_or_pending = false;
 static guint g_restore_id = 0;
 static guint g_queue_expire_id = 0;
+static EmoconIbusFailFn g_fail_cb = NULL;
+static void *g_fail_user_data = NULL;
+
+void emocon_ibus_set_fail_cb(EmoconIbusFailFn cb, void *user_data) {
+    g_fail_cb = cb;
+    g_fail_user_data = user_data;
+}
+
+static char *drain_queue_joined(void) {
+    if (g_queue_is_empty(&g_queue)) return NULL;
+    GString *joined = g_string_new("");
+    while (!g_queue_is_empty(&g_queue)) {
+        char *txt = (char *)g_queue_pop_head(&g_queue);
+        if (txt) {
+            g_string_append(joined, txt);
+            g_free(txt);
+        }
+    }
+    if (joined->len == 0) {
+        g_string_free(joined, TRUE);
+        return NULL;
+    }
+    return g_string_free(joined, FALSE);
+}
+
+static void fail_pending_queue(void) {
+    if (g_queue_expire_id) {
+        g_source_remove(g_queue_expire_id);
+        g_queue_expire_id = 0;
+    }
+    char *undelivered = drain_queue_joined();
+    if (g_engine_active_or_pending && !g_restore_id) {
+        g_active_engine = NULL;
+        g_engine_active_or_pending = false;
+        if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine_valid && g_prev_engine[0]) {
+            ibus_bus_set_global_engine_async(g_bus, g_prev_engine, -1, NULL, NULL, NULL);
+        }
+    }
+    if (undelivered) {
+        if (g_fail_cb) {
+            g_fail_cb(undelivered, g_fail_user_data);
+        }
+        g_free(undelivered);
+    }
+}
+
+static void on_set_global_engine_done(GObject *source, GAsyncResult *res, gpointer user_data) {
+    (void)user_data;
+    GError *err = NULL;
+    gboolean ok = ibus_bus_set_global_engine_async_finish(IBUS_BUS(source), res, &err);
+    if (err) {
+        g_error_free(err);
+    }
+    if (!ok && !g_queue_is_empty(&g_queue)) {
+        fail_pending_queue();
+    }
+}
 
 static GDBusConnection *get_session_bus(void) {
     if (g_session_bus && !g_dbus_connection_is_closed(g_session_bus)) {
@@ -107,7 +165,7 @@ static gboolean restore_prev_cb(gpointer user_data) {
     if (!g_queue_is_empty(&g_queue)) return G_SOURCE_REMOVE;
     g_active_engine = NULL;
     g_engine_active_or_pending = false;
-    if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine[0]) {
+    if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine_valid && g_prev_engine[0]) {
         ibus_bus_set_global_engine_async(g_bus, g_prev_engine, -1, NULL, NULL, NULL);
     }
     return G_SOURCE_REMOVE;
@@ -116,15 +174,8 @@ static gboolean restore_prev_cb(gpointer user_data) {
 static gboolean expire_queue_cb(gpointer user_data) {
     (void)user_data;
     g_queue_expire_id = 0;
-    /* Drop undelivered queued text after 1.5s so stale picks never burst out later */
-    g_queue_clear_full(&g_queue, g_free);
-    if (g_engine_active_or_pending && !g_restore_id) {
-        g_active_engine = NULL;
-        g_engine_active_or_pending = false;
-        if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine[0]) {
-            ibus_bus_set_global_engine_async(g_bus, g_prev_engine, -1, NULL, NULL, NULL);
-        }
-    }
+    /* Escalate undelivered queued text after 1.5s to clipboard fallback instead of dropping silently */
+    fail_pending_queue();
     return G_SOURCE_REMOVE;
 }
 
@@ -178,10 +229,12 @@ static IBusEngine *on_create_engine(IBusFactory *factory, const gchar *name, gpo
     return eng;
 }
 
-static void read_prev_engine_silent(void) {
-    if (!g_bus || !ibus_bus_is_connected(g_bus)) return;
+static bool read_prev_engine_silent(void) {
+    g_prev_engine_valid = false;
+    g_prev_engine[0] = '\0';
+    if (!g_bus || !ibus_bus_is_connected(g_bus)) return false;
     GDBusConnection *conn = ibus_bus_get_connection(g_bus);
-    if (!conn) return;
+    if (!conn) return false;
     GError *err = NULL;
     GVariant *res = g_dbus_connection_call_sync(
         conn,
@@ -197,8 +250,9 @@ static void read_prev_engine_silent(void) {
         &err);
     if (err) {
         g_error_free(err);
-        return;
+        return false;
     }
+    bool captured = false;
     if (res) {
         GVariant *inner = NULL;
         g_variant_get(res, "(v)", &inner);
@@ -208,6 +262,8 @@ static void read_prev_engine_silent(void) {
                 const char *nm = g_variant_get_string(name_v, NULL);
                 if (nm && *nm && strcmp(nm, EMOCON_ENGINE_NAME) != 0) {
                     snprintf(g_prev_engine, sizeof(g_prev_engine), "%s", nm);
+                    g_prev_engine_valid = true;
+                    captured = true;
                 }
             }
             if (name_v) g_variant_unref(name_v);
@@ -215,6 +271,23 @@ static void read_prev_engine_silent(void) {
         if (inner) g_variant_unref(inner);
         g_variant_unref(res);
     }
+    return captured;
+}
+
+bool emocon_ibus_probe_readonly(void) {
+    if (g_bus && ibus_bus_is_connected(g_bus)) return true;
+    ensure_wayland_ibus_address(false);
+    ibus_init();
+    IBusBus *probe = ibus_bus_new();
+    bool ok = (probe && ibus_bus_is_connected(probe));
+    if (probe) g_object_unref(probe);
+    if (!ok) {
+        ensure_wayland_ibus_address(true);
+        probe = ibus_bus_new();
+        ok = (probe && ibus_bus_is_connected(probe));
+        if (probe) g_object_unref(probe);
+    }
+    return ok;
 }
 
 bool emocon_ibus_init(void) {
@@ -278,7 +351,7 @@ bool emocon_ibus_commit(const char *utf8_text) {
         g_queue_expire_id = 0;
     }
     g_queue_expire_id = g_timeout_add(1500, expire_queue_cb, NULL);
-    ibus_bus_set_global_engine_async(g_bus, EMOCON_ENGINE_NAME, -1, NULL, NULL, NULL);
+    ibus_bus_set_global_engine_async(g_bus, EMOCON_ENGINE_NAME, -1, NULL, on_set_global_engine_done, NULL);
     return true;
 }
 
@@ -295,12 +368,16 @@ void emocon_ibus_restore_sync(void) {
         g_source_remove(g_queue_expire_id);
         g_queue_expire_id = 0;
     }
-    g_queue_clear_full(&g_queue, g_free);
+    char *undelivered = drain_queue_joined();
+    if (undelivered) {
+        if (g_fail_cb) g_fail_cb(undelivered, g_fail_user_data);
+        g_free(undelivered);
+    }
     if (!g_engine_active_or_pending) return;
     g_active_engine = NULL;
     g_engine_active_or_pending = false;
     if (!g_bus || !ibus_bus_is_connected(g_bus)) return;
-    if (g_prev_engine[0]) {
+    if (g_prev_engine_valid && g_prev_engine[0]) {
         ibus_bus_set_global_engine(g_bus, g_prev_engine);
     }
 }

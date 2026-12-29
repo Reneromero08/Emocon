@@ -244,16 +244,18 @@ pub fn resolve_home_dir() -> str needs { std.sys.Env } {
 
 /// Preserve pre-existing Windows user data saved under legacy `HOME/.config/emocon`
 /// or `HOME/.local/share/emocon` when upgrading to APPDATA/LOCALAPPDATA roots.
-pub fn resolve_storage_root_with_legacy(xdg: str, win_root: str, legacy_root: str, app_sub: str) -> str needs { std.sys.Fs } {
+/// Uses per-payload sentinels (e.g. `emocon/config.json`, `emocon/gifs/index.json`)
+/// so creating a cache file like `catalog-v2.bin` never hides a legacy GIF Vault.
+pub fn resolve_storage_root_with_legacy(xdg: str, win_root: str, legacy_root: str, sentinel_rel: str) -> str needs { std.sys.Fs } {
     if is_abs_dir_path(xdg) {
         return xdg.clone()
     }
     if is_abs_dir_path(win_root) {
         if is_abs_dir_path(legacy_root) && win_root != legacy_root {
-            let new_app = std.path.join(win_root, app_sub)
-            let old_app = std.path.join(legacy_root, app_sub)
-            let has_new = try { std.sys.Fs.exists(new_app)? } catch { std.sys.IoError { .. } => false }
-            let has_old = try { std.sys.Fs.exists(old_app)? } catch { std.sys.IoError { .. } => false }
+            let new_sentinel = std.path.join(win_root, sentinel_rel)
+            let old_sentinel = std.path.join(legacy_root, sentinel_rel)
+            let has_new = try { std.sys.Fs.exists(new_sentinel)? } catch { std.sys.IoError { .. } => false }
+            let has_old = try { std.sys.Fs.exists(old_sentinel)? } catch { std.sys.IoError { .. } => false }
             if !has_new && has_old {
                 return legacy_root.clone()
             }
@@ -267,14 +269,14 @@ pub fn xdg_config_root() -> str needs { std.sys.Env, std.sys.Fs } {
     let home = resolve_home_dir()
     let legacy_home = std.sys.Env.var("HOME") ?? ""
     let legacy_root = if is_abs_dir_path(legacy_home) { std.path.join(legacy_home, ".config") } else { std.path.join(home, ".config") }
-    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("APPDATA") ?? "", legacy_root, "emocon")
+    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("APPDATA") ?? "", legacy_root, "emocon/config.json")
 }
 
 pub fn xdg_cache_root() -> str needs { std.sys.Env, std.sys.Fs } {
     let home = resolve_home_dir()
     let legacy_home = std.sys.Env.var("HOME") ?? ""
     let legacy_root = if is_abs_dir_path(legacy_home) { std.path.join(legacy_home, ".cache") } else { std.path.join(home, ".cache") }
-    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_CACHE_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", legacy_root, "emocon")
+    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_CACHE_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", legacy_root, "emocon/clip/index.json")
 }
 
 pub fn xdg_data_root() -> str needs { std.sys.Env, std.sys.Fs } {
@@ -285,7 +287,7 @@ pub fn xdg_data_root() -> str needs { std.sys.Env, std.sys.Fs } {
     } else {
         std.path.join(std.path.join(home, ".local"), "share")
     }
-    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_DATA_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", legacy_root, "emocon")
+    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_DATA_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", legacy_root, "emocon/gifs/index.json")
 }
 
 pub fn config_dir() -> str needs { std.sys.Env, std.sys.Fs } {

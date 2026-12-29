@@ -31,6 +31,7 @@ jobs:
             pkg-config \
             dpkg-dev \
             desktop-file-utils \
+            dbus \
             fontconfig \
             libgtk-4-dev \
             libadwaita-1-dev \
@@ -84,7 +85,10 @@ jobs:
       - name: Build native binary & enforce glibc <= 2.39 ABI floor
         run: |
           blood build -o emocon-blood && ls -lh emocon-blood
-          BAD_GLIBC="$(objdump -T emocon-blood | grep -oE 'GLIBC_2\.[0-9]+' | awk -F. '$2 > 39' | sort -u || true)"
+          DYNSYMS="$(objdump -T emocon-blood)"
+          GLIBC_VERS="$(printf '%s\n' "$DYNSYMS" | grep -oE 'GLIBC_2\.[0-9]+' | sort -u)"
+          test -n "$GLIBC_VERS"
+          BAD_GLIBC="$(printf '%s\n' "$GLIBC_VERS" | awk -F. '$2 > 39')"
           if [ -n "$BAD_GLIBC" ]; then
             echo "FAIL: emocon-blood links glibc > 2.39 (breaks Ubuntu 24.04/Mint 22/Debian 13): $BAD_GLIBC" >&2
             exit 1
@@ -113,7 +117,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify install.sh & shared .deb packaging (hermetic install, CWD-free launch, XDG purge, dpkg-shlibdeps)
+      - name: Verify install.sh, real .deb lifecycle & isolated D-Bus single-instance
         run: |
           bash -n install.sh
           bash -n scripts/build-deb.sh
@@ -126,31 +130,74 @@ jobs:
           test -f "$T_HOME/.local/share/emocon-app/install.json"
           test -L "$T_HOME/.local/bin/emocon"
           test -x "$T_HOME/.local/bin/emocon-toggle"
+          grep -q "/emocon-app/current" "$T_HOME/.local/bin/emocon-toggle"
           test -f "$T_HOME/.local/share/applications/emocon.desktop"
           test -f "$T_HOME/.local/share/gnome-shell/extensions/emocon-bridge@emocon/metadata.json"
           (cd "$T_RUN" && HOME="$T_HOME" EMOCON_SELFTEST=1 "$T_HOME/.local/bin/emocon" --selftest --query laugh | grep -q '"result_count":[1-9]')
           HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 "$T_HOME/.local/bin/emocon" --doctor --json | grep -q '"catalog_ok":true'
-          # Refuse to overwrite an unrelated non-empty directory
+          # Refuse to overwrite an unrelated non-empty directory or a Git repo (fail closed!)
           mkdir -p "$T_RUN/unrelated" && echo "important" > "$T_RUN/unrelated/file.txt"
-          ! HOME="$T_HOME" EMOCON_APP_DIR="$T_RUN/unrelated" EMOCON_NO_GSETTINGS=1 bash ./install.sh --local --no-shortcuts
+          if HOME="$T_HOME" EMOCON_APP_DIR="$T_RUN/unrelated" EMOCON_NO_GSETTINGS=1 bash ./install.sh --local --no-shortcuts; then
+            echo "FAIL: installer accepted unrelated non-empty directory" >&2; exit 1
+          fi
           test -f "$T_RUN/unrelated/file.txt"
-          # Custom XDG purge
+          if HOME="$T_HOME" EMOCON_APP_DIR="$(pwd -P)" EMOCON_NO_GSETTINGS=1 bash ./install.sh --uninstall; then
+            echo "FAIL: uninstaller accepted Git checkout!" >&2; exit 1
+          fi
+          # Preserve unexpected user files left inside APP_DIR on uninstall
+          echo "keep-me" > "$T_HOME/.local/share/emocon-app/user-note.txt"
+          # Custom XDG purge with matching XDG dirs
           X_CFG="$T_RUN/custom_cfg"
           X_CACHE="$T_RUN/custom_cache"
           X_DATA="$T_RUN/custom_data"
           mkdir -p "$X_CFG/emocon" "$X_CACHE/emocon" "$X_DATA/emocon"
           HOME="$T_HOME" XDG_CONFIG_HOME="$X_CFG" XDG_CACHE_HOME="$X_CACHE" XDG_DATA_HOME="$X_DATA" EMOCON_NO_GSETTINGS=1 bash "$T_HOME/.local/share/emocon-app/install.sh" --uninstall --purge
-          test ! -e "$T_HOME/.local/share/emocon-app"
+          test ! -e "$T_HOME/.local/share/emocon-app/current"
+          test -f "$T_HOME/.local/share/emocon-app/user-note.txt"
           test ! -e "$T_HOME/.local/bin/emocon"
           test ! -e "$T_HOME/.local/bin/emocon-toggle"
           test ! -e "$X_CFG/emocon"
           test ! -e "$X_CACHE/emocon"
           test ! -e "$X_DATA/emocon"
-          # Build & verify the exact production .deb package via shared script
+          # Build & verify real .deb install, runtime doctor/selftest, remove & purge!
           bash scripts/build-deb.sh 2.1.2-rc1 "$T_RUN/emocon-test.deb"
-          dpkg-deb --info "$T_RUN/emocon-test.deb" | grep -q "Version: 2.1.2~rc1"
-          dpkg-deb --info "$T_RUN/emocon-test.deb" | grep -q "procps"
+          DEB_INFO="$(dpkg-deb --info "$T_RUN/emocon-test.deb")"
+          grep -q "Version: 2.1.2~rc1" <<< "$DEB_INFO"
+          grep -q "libc6" <<< "$DEB_INFO"
+          grep -q "procps" <<< "$DEB_INFO"
           dpkg-deb --contents "$T_RUN/emocon-test.deb" | grep -q "usr/share/doc/emocon/copyright"
+          chmod 0755 "$T_RUN"
+          chmod 0644 "$T_RUN/emocon-test.deb"
+          sudo apt-get install -y "$T_RUN/emocon-test.deb"
+          test -x /usr/bin/emocon
+          test -x /usr/bin/emocon-toggle
+          grep -q "UNICODE LICENSE V3" /usr/share/doc/emocon/copyright
+          (cd "$T_RUN" && HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 /usr/bin/emocon --doctor --json | grep -q '"install_kind":"package"')
+          (cd "$T_RUN" && HOME="$T_HOME" EMOCON_SELFTEST=1 /usr/bin/emocon --selftest --query laugh | grep -q '"result_count":[1-9]')
+          sudo apt-get remove -y emocon
+          sudo apt-get purge -y emocon
+          test ! -e /usr/bin/emocon
+          # Real isolated D-Bus single-instance test (forward --query, --page + --quit cleanly under Xvfb)
+          command -v dbus-run-session >/dev/null 2>&1
+          F_DISP="$(mktemp)"
+          Xvfb -displayfd 3 -screen 0 1280x720x24 -nolisten tcp 3>"$F_DISP" >/dev/null 2>&1 &
+          XPID=$!
+          for _ in $(seq 1 60); do [ -s "$F_DISP" ] && break; sleep 0.05; done
+          DISP_NUM=":$(cat "$F_DISP")"
+          export DISP_NUM
+          dbus-run-session -- bash -euo pipefail -c '
+            H="$(mktemp -d)"
+            trap "rm -rf \"$H\"" EXIT
+            HOME="$H" DISPLAY="$DISP_NUM" GDK_BACKEND=x11 GSK_RENDERER=cairo EMOCON_NO_GSETTINGS=1 ./emocon-blood >/dev/null 2>&1 &
+            P1=$!
+            sleep 1.2
+            HOME="$H" DISPLAY="$DISP_NUM" GDK_BACKEND=x11 GSK_RENDERER=cairo EMOCON_NO_GSETTINGS=1 ./emocon-blood --query laugh
+            HOME="$H" DISPLAY="$DISP_NUM" GDK_BACKEND=x11 GSK_RENDERER=cairo EMOCON_NO_GSETTINGS=1 ./emocon-blood --page gifs
+            HOME="$H" EMOCON_NO_GSETTINGS=1 ./emocon-blood --quit | grep -q "stopped"
+            wait "$P1"
+          '
+          kill "$XPID" 2>/dev/null || true
+          rm -f "$F_DISP"
 
       - name: Run Xvfb UI & geometry governance suite (Blood)
         run: |
@@ -205,14 +252,8 @@ jobs:
       - name: Type-check Blood
         run: blood check
 
-      - name: Build native binary & enforce glibc <= 2.39 ABI floor
-        run: |
-          blood build -o emocon-blood && ls -lh emocon-blood
-          BAD_GLIBC="$(objdump -T emocon-blood | grep -oE 'GLIBC_2\.[0-9]+' | awk -F. '$2 > 39' | sort -u || true)"
-          if [ -n "$BAD_GLIBC" ]; then
-            echo "FAIL: emocon-blood links glibc > 2.39 (breaks Ubuntu 24.04/Mint 22/Debian 13): $BAD_GLIBC" >&2
-            exit 1
-          fi
+      - name: Build native binary
+        run: blood build -o emocon-blood && ls -lh emocon-blood
 
       - name: Generate emoji catalog (Blood)
         run: ./emocon-blood --build-data
@@ -270,5 +311,8 @@ jobs:
         run: |
           "$BLOOD_BIN" build -o emocon-blood.exe && ls -lh emocon-blood.exe
 
-      - name: Generate emoji catalog (Blood)
-        run: ./emocon-blood.exe --build-data
+      - name: Generate emoji catalog & verify doctor/selftest (Windows)
+        run: |
+          ./emocon-blood.exe --build-data
+          ./emocon-blood.exe --doctor --json | grep -q '"catalog_ok":true'
+          EMOCON_SELFTEST=1 ./emocon-blood.exe --selftest --query laugh | grep -q '"result_count":[1-9]'

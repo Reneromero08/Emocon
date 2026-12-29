@@ -20,7 +20,7 @@ No compiler or build tools needed — grab the prebuilt release (`~1 MB` on Linu
 **One-line install** *(zero `sudo`, SHA-256 verified, atomic versioned install into `~/.local/share/emocon-app`, sets up app icon, `Super+.` / `Super+V` & GNOME Shell bridge)*:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Reneromero08/Emocon/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Reneromero08/Emocon/main/install.sh -o /tmp/emocon-install.sh && bash /tmp/emocon-install.sh
 ```
 
 **Or native `.deb` package** *(Ubuntu 24.04+ / Debian 13+ / Pop!_OS 24.04+ / Mint 22+ — `apt` installs exact runtime deps automatically)*:
@@ -43,7 +43,7 @@ emocon --setup
 Run the one-line installer above, then bind these two commands in your desktop/WM shortcut config:
 
 - **Toggle Emocon (`Super+.`):** `~/.local/bin/emocon-toggle` *(or `/usr/bin/emocon-toggle` for `.deb`)*
-- **Open Snips & Clipboard (`Super+V`):** `~/.local/bin/emocon-toggle --snips`
+- **Open Snips & Clipboard (`Super+V`):** `~/.local/bin/emocon-toggle --snips` *(or `/usr/bin/emocon-toggle --snips` for `.deb`)*
 
 Example for **Hyprland** (`hyprland.conf`):
 ```ini
@@ -68,7 +68,7 @@ Experimental untested builds are attached to [**GitHub Releases**](https://githu
 
 - **Direct text insertion on supported desktops** — Inserts emojis, kaomojis, symbols, text snippets, and short clipboard items in one atomic commit (sub-3ms GNOME Wayland bridge commit, measured locally; IBus fallback on X11/XWayland; automatic clipboard-copy fallback when neither is running).
 - **Returns you straight to your app** — Floats above your windows as a persistent panel so you can pick multiple items in a row while keeping your cursor where you're typing.
-- **Search that actually works** — Includes up to **3,943 Unicode Emoji 17.0** entries (subject to local emoji font coverage) enriched with **5,594 CLDR English keywords and everyday slang** (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.), case-insensitive uppercase names (`zzz`, `ok hand`), **fuzzy typo tolerance** (`frie` → 🔥, `shrg` → `¯\_(ツ)_/¯`), **frecency boosting** (pinned & recent items float to #1), **multi-word cross-tab unified search** (Emoji + Snips + Saved GIFs + Kaomoji + Symbols), and custom user tags.
+- **Search that actually works** — Includes up to **3,944 Unicode Emoji 17.0** entries (subject to local emoji font coverage) enriched with **5,594 CLDR English keywords and everyday slang** (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`, etc.), case-insensitive uppercase names (`zzz`, `ok hand`), **fuzzy typo tolerance** (`frie` → 🔥, `shrg` → `¯\_(ツ)_/¯`), **frecency boosting** (pinned & recent items float to #1), **multi-word cross-tab unified search** (Emoji + Snips + Saved GIFs + Kaomoji + Symbols), and custom user tags.
 - **Full keyboard flow** — Opens with the search bar focused and cell 0 selected: move with **`Ctrl+Arrows`** (or `Up`/`Down`), press **`Enter`** to insert & auto-close (enabled by default via **Close on Enter**, while mouse clicks keep Emocon open for multi-picking; **`Shift+Enter` / `Shift+Click`** inverts close on the fly), switch tabs with **`Ctrl+1..5`** / **`Ctrl+Tab`**, switch sub-menus or Settings tabs with **`Ctrl+Shift+←/→`**, undo/redo snippet, clipboard, and GIF deletes with **`Ctrl+Z` / `Ctrl+Y`**, and jump straight to the top-level **Shortcuts** tab in Settings with **`Ctrl+/`**.
 - **Local-First Animated GIF Vault (Zero API Keys Required)** — Dedicated **`GIFs`** tab with a permanent personal `.gif` database (`~/.local/share/emocon/gifs/`), 2-column Pinterest-style masonry, and 0.0% idle CPU:
   - Add GIFs via **multi-file picker**, **drag-and-drop onto Emocon**, **direct `.gif` URL download** (bounded streaming `libsoup-3.0`), or **smart browser clipboard auto-capture** (captures raw `image/gif`, Chrome/Firefox **Copy Image** `<img src="...gif">` HTML, and copied direct `.gif` links without flattening to static PNG).
@@ -84,7 +84,7 @@ Experimental untested builds are attached to [**GitHub Releases**](https://githu
 - **Unified Emoji, Kaomoji, Symbols, GIFs & Snips** — Mixed **Pinned** and **Recently used** grid right on the front page, 470 kaomojis across 7 categories, 1,273 symbols, permanent local GIF Vault, and unlimited custom snippets.
 - **Clean, tabbed Settings & Dark/Light UI** — Pure-black Dark Mode, pure-white Light Mode, or System theme, **Compact / Normal / Large** density-aware grid columns, **5 accent colors** (default Emocon logo crimson `#C81E32`), compact 4-tab Settings (**General · GIFs & Clips · System · Shortcuts**, lazy-built on first open), drag corner grip to resize with live reflow, and hover-expanding overlay scrollbar.
 - **Multi-monitor smart placement** — Choose **Near cursor**, **Last position**, or **Always center** (remembers whichever monitor you closed it on).
-- **Instant background toggle (`Super+.` / `Super+;` & `Super+V`)** — Optional **Keep running in background** mode sleeps at **0.00 wakeups/sec** and **0% idle CPU** (auto-trimming cached thumbnails and heap pages after 2s idle), resets the search bar and active tab back to default **Emoji** on close, toggles open/closed via `SIGUSR1` in **~5.6–7.3ms**, and opens **Snips & Clipboard** directly via `Super+V` (`SIGUSR2`, enabled by default in **Settings → System**; GNOME's notification tray stays reachable on `Super+M`, and `Ctrl+Q` fully quits).
+- **Instant background toggle (`Super+.` / `Super+;` & `Super+V`)** — Optional **Keep running in background** mode sleeps at **0.00 wakeups/sec** and **0% idle CPU** (auto-trimming cached thumbnails and heap pages after 2s idle), resets the search bar and active tab back to default **Emoji** on close, activates cleanly over session D-Bus (with UID-scoped `SIGUSR1`/`SIGUSR2` fallback when no D-Bus session is present; warm wake measured at **~5.6–7.3ms**), and opens **Snips & Clipboard** directly via `Super+V` (enabled by default in **Settings → System**; GNOME's notification tray stays reachable on `Super+M`, and `Ctrl+Q` or `emocon --quit` fully quits).
 - **Majority-Blood core + thin C11 host** — Built in **Blood** (`11,687 LOC`) and **C11 (GTK4/libadwaita)** (`10,373 LOC`) with a checksummed pure-Blood binary catalog cache (`catalog-v2.bin`), 32-bit ASCII bitmask Bloom-filtered search, progressive chunked grid rendering, and lazy 4-tab Settings (~279ms cold start, **~5.6–7.3ms** warm `SIGUSR1` wake, < 0.2ms search, 1.6 MB single binary including catalog builder, repo governance checker & UI verifier).
 
 ## Benchmarks
@@ -126,16 +126,18 @@ Measured locally on Linux (Xvfb `1920×2160`, `/proc/<pid>/smaps_rollup`, `/proc
 | `Drag corner grip` | Resize window with responsive column reflow |
 | `Double-click grip` | Reset window size to `360×400` |
 | `Esc` (unwinds layers) | Action Sheet → Shortcuts → Settings → **1st:** clear search → **2nd:** exit search → **3rd:** hide / close Emocon |
-| `Super+.` / `Super+;` | Toggle Emocon open or hidden via `emocon-toggle` (`SIGUSR1` instant show/hide when background mode is on) |
-| `Super+V` | Open **Snips & Clipboard** directly (or toggle closed if already on Snips) via `emocon-toggle --snips` (`SIGUSR2`, enabled by default in **Settings → System**) |
+| `Super+.` / `Super+;` | Toggle Emocon open or hidden via `emocon-toggle` (D-Bus single-instance wake, `SIGUSR1` fallback) |
+| `Super+V` | Open **Snips & Clipboard** directly (or toggle closed if already on Snips) via `emocon-toggle --snips` (enabled by default in **Settings → System**) |
 | `Ctrl+Q` | Save window geometry and fully quit Emocon (even in background mode) |
 
 ### CLI Flags
 
 ```bash
 emocon --snips                    # Launch directly on the Snips & Clipboard tab
+emocon --page gifs                # Open directly on emoji|kaomoji|symbols|gifs|snippets
 emocon --query laugh              # Launch with search prefilled
 emocon --doctor                   # Check catalog, shortcuts, IBus & GNOME bridge health (--json supported)
+emocon --quit                     # Gracefully stop a running background Emocon instance
 emocon --setup                    # Install launcher, .desktop entry, shortcuts & GNOME bridge
 emocon --uninstall-user           # Remove per-user launcher, shortcuts & GNOME bridge cleanly
 emocon --quit                     # Gracefully stop a running background Emocon instance

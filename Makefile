@@ -21,10 +21,8 @@ run: build
 build-data: build
 	./emocon-blood --build-data
 
-install-bridge:
-	mkdir -p "$(HOME)/.local/share/gnome-shell/extensions/emocon-bridge@emocon"
-	cp -r gnome-extension/emocon-bridge@emocon/* "$(HOME)/.local/share/gnome-shell/extensions/emocon-bridge@emocon/"
-	gnome-extensions enable emocon-bridge@emocon || true
+install-bridge: build
+	./emocon-blood --install-bridge
 
 clean:
 	rm -rf .blood emocon-blood

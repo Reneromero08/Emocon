@@ -122,6 +122,16 @@ test "catalog_completeness_fe0f_tones_and_cldr_search" {
         assert !search_emojis(cat, "poop", empty_tags).is_empty()
         assert !search_emojis(cat, "100", empty_tags).is_empty()
         assert !search_emojis(cat, "tada", empty_tags).is_empty()
+
+        // Regression: '#️⃣' (0023 FE0F 20E3) must never be dropped by '#' comment splitting!
+        let found_hash_keycap = false
+        for e in cat.all_emoji {
+            if e.hexcode == "0023 FE0F 20E3" {
+                found_hash_keycap = true
+                break
+            }
+        }
+        assert found_hash_keycap
     }
 }
 
@@ -2491,6 +2501,11 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert gsettings_quote_str("\"/home/my user/.local/bin/emocon-toggle\" --snips") == "'\"/home/my user/.local/bin/emocon-toggle\" --snips'"
         assert gsettings_quote_str("it's\\ok") == "'it\\'s\\\\ok'"
 
+        // '@as []' must NOT report <Super>v present (prevents false GNOME tray Super+V invention)
+        assert !gsettings_list_contains("@as []", "<Super>v", true)
+        assert gsettings_list_contains("['<Super>v', '<Super>m']", "<super>V", true)
+        assert !gsettings_list_contains("['<Super>m']", "<Super>v", true)
+
         assert is_gnome_desktop_env("ubuntu:GNOME", "ubuntu")
         assert is_gnome_desktop_env("GNOME", "")
         assert !is_gnome_desktop_env("XFCE", "xubuntu")
@@ -2498,8 +2513,11 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert !is_gnome_desktop_env("Hyprland", "hyprland")
 
         let pid_s = std.json.encode(std.sys.Process.pid().to_u64())
+        let ts_s = std.json.encode(std.sys.Clock.now())
         let tmp = "/tmp/emocon-test-onboard-"
         tmp.push(pid_s)
+        tmp.push("-")
+        tmp.push(ts_s)
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
         let fake_exe = std.path.join(tmp, "exe_app")
         let fake_sys = std.path.join(tmp, "sys_share")
@@ -2541,16 +2559,24 @@ test "onboarding_path_resolution_and_setup_guards" {
         let _ = try { std.sys.Fs.make_dir_all(cur_dir)? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(ver_slug, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(cur_dir, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
+        // Without install.json, a random directory named 'versions' is NOT normalized
+        assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
+        let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), "{\"app\":\"emocon\"}")? } catch { std.sys.IoError { .. } => () }
         assert resolve_app_dir_in(fake_cwd, ver_slug) == cur_dir
 
-        // 3b. Windows upgrade preserves legacy HOME/.config/emocon when APPDATA/emocon does not exist yet
-        let win_appdata = std.path.join(tmp, "win_appdata")
-        let win_legacy = std.path.join(tmp, "win_legacy_cfg")
-        let _ = try { std.sys.Fs.make_dir_all(std.path.join(win_legacy, "emocon"))? } catch { std.sys.IoError { .. } => () }
-        assert resolve_storage_root_with_legacy("", win_appdata, win_legacy, "emocon") == win_legacy
-        let _ = try { std.sys.Fs.make_dir_all(std.path.join(win_appdata, "emocon"))? } catch { std.sys.IoError { .. } => () }
-        assert resolve_storage_root_with_legacy("", win_appdata, win_legacy, "emocon") == win_appdata
-        assert resolve_storage_root_with_legacy("/explicit/xdg", win_appdata, win_legacy, "emocon") == "/explicit/xdg"
+        // 3b. Windows upgrade preserves legacy HOME/.local/share/emocon/gifs even when
+        //     LOCALAPPDATA/emocon/catalog-v2.bin ALREADY exists (per-payload sentinel check!)
+        let win_local = std.path.join(tmp, "win_localappdata")
+        let win_legacy = std.path.join(tmp, "win_legacy_data")
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(win_local, "emocon"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(win_local, "emocon/catalog-v2.bin"), "cache")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(win_legacy, "emocon/gifs"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(win_legacy, "emocon/gifs/index.json"), "{}")? } catch { std.sys.IoError { .. } => () }
+        assert resolve_storage_root_with_legacy("", win_local, win_legacy, "emocon/gifs/index.json") == win_legacy
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(win_local, "emocon/gifs"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(win_local, "emocon/gifs/index.json"), "{}")? } catch { std.sys.IoError { .. } => () }
+        assert resolve_storage_root_with_legacy("", win_local, win_legacy, "emocon/gifs/index.json") == win_local
+        assert resolve_storage_root_with_legacy("/explicit/xdg", win_local, win_legacy, "emocon/gifs/index.json") == "/explicit/xdg"
 
         // 4. resolve_verified_bridge_src_in NEVER reads CWD and requires valid UUID + all 3 files
         assert resolve_verified_bridge_src_in(fake_exe, fake_sys).is_empty()
@@ -2595,6 +2621,21 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert !(try { std.sys.Fs.exists(std.path.join(std.path.join(fake_home, ".local"), std.path.join("bin", "emocon-toggle")))? } catch { std.sys.IoError { .. } => true })
         assert !(try { std.sys.Fs.exists(std.path.join(fake_data_r, std.path.join("applications", "emocon.desktop")))? } catch { std.sys.IoError { .. } => true })
         assert !(try { std.sys.Fs.exists(ext_dst)? } catch { std.sys.IoError { .. } => true })
+
+        // 7. Missing integration.json must NOT delete unrelated user files on --uninstall-user
+        let un_home = std.path.join(tmp, "unowned_home")
+        let un_data = std.path.join(tmp, "unowned_data")
+        let un_cfg = std.path.join(tmp, "unowned_cfg")
+        let un_tog = std.path.join(std.path.join(un_home, ".local"), std.path.join("bin", "emocon-toggle"))
+        let un_desk = std.path.join(un_data, std.path.join("applications", "emocon.desktop"))
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(std.path.join(un_home, ".local"), "bin"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(un_data, "applications"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(un_tog, "#!/bin/sh\necho custom-user-script\n")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(un_desk, "[Desktop Entry]\nName=Custom\nExec=/usr/local/bin/other\n")? } catch { std.sys.IoError { .. } => () }
+        let keep_res = uninstall_user_setup_checked(un_home, un_data, un_cfg, false)
+        assert keep_res.ok
+        assert (try { std.sys.Fs.exists(un_tog)? } catch { std.sys.IoError { .. } => false })
+        assert (try { std.sys.Fs.exists(un_desk)? } catch { std.sys.IoError { .. } => false })
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
