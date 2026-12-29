@@ -194,6 +194,8 @@ pub struct UndoState {
     pub last_rehashed_to: str = ""
     pub gif_online_cache: GifOnlineCache = GifOnlineCache {}
     pub gif_cache_gen: u64 = 1
+    pub config_read_only: bool = false
+    pub config_recovery_reason: str = ""
 }
 
 fn push_item_line(mut b: std.bytes.Bytes, kind: str, val_id: str, chars: str, hover: str, span: u64, tone_cap: bool) {
@@ -895,7 +897,10 @@ fn reply_str(kind: str, s: str) -> Option<HostReply> {
     .Some(HostReply { kind: kind.clone(), payload: std.bytes.of_str(s) })
 }
 
-fn persist_config_ok(cfg: Config, cfg_path: str) -> bool needs { std.sys.Fs } {
+fn persist_config_ok(cfg: Config, cfg_path: str, undo_st: UndoState) -> bool needs { std.sys.Fs } {
+    if undo_st.config_read_only {
+        return false
+    }
     try {
         save_config_to(cfg, cfg_path)?
         true
@@ -1169,7 +1174,7 @@ pub fn handle_host_cmd(
     } else if op == "RECENT" && parts.len() >= 3 {
         let rk = if parts[1] == "snippet_img" { "snippet" } else { parts[1] }
         record_recent(mut cfg, rk, unescape_tsv(parts[2]))
-        try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+        let _ = persist_config_ok(cfg, cfg_path, undo_st)
     } else if op == "PIN" && parts.len() >= 3 {
         let raw_val = unescape_tsv(parts[2])
         let pinned = if parts[1] == "clip" || parts[1] == "clip_img" {
@@ -1182,7 +1187,7 @@ pub fn handle_host_cmd(
         } else {
             let pk = if parts[1] == "snippet_img" { "snippet" } else { parts[1] }
             let p = toggle_pin(mut cfg, pk, raw_val)
-            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            let _ = persist_config_ok(cfg, cfg_path, undo_st)
             p
         }
         return reply_str("PIN", if pinned { "1" } else { "0" })
@@ -1191,12 +1196,15 @@ pub fn handle_host_cmd(
             clear_clip_history(clip_dir, mut clip_idx)
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         } else {
+            if undo_st.config_read_only {
+                return reply_str("STATUS", "Read-only recovery mode: fix or reset config.json before saving settings")
+            }
             apply_setting(mut cfg, parts[1], parts[2])
             if parts[1] == "gif_provider" || parts[1] == "gif_api_key" || parts[1] == "gif_content_filter" {
                 online_gif_cache_clear(mut undo_st.gif_online_cache)
                 undo_st.gif_cache_gen += 1
             }
-            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            let _ = persist_config_ok(cfg, cfg_path, undo_st)
             if parts[1] == "placement_mode" {
                 return reply_str("PLACE_DESC", placement_description(cfg.placement_mode))
             }
@@ -1328,13 +1336,23 @@ pub fn handle_host_cmd(
                 let dst_copy = dst_png.clone()
                 let prev_snippets = cfg.text_snippets.clone()
                 add_image_snippet(mut cfg, title, dst_png, img_w, img_h, cat_s, tags)
-                let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
+                let saved_cfg = persist_config_ok(cfg, cfg_path, undo_st)
                 if !saved_cfg {
                     cfg.text_snippets = move prev_snippets
-                    if !existed_before && !is_image_path_referenced(cfg, dst_copy) {
+                    // Only remove newly written image when disk config still does NOT reference it!
+                    let on_disk_ref = match inspect_config_from(cfg_path) {
+                        .Valid(dc) => is_image_path_referenced(dc, dst_copy),
+                        .Absent => false,
+                        .Malformed => true,
+                        .Unreadable => {
+                            let is_dir = try { std.sys.Fs.stat(cfg_path)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+                            !is_dir
+                        },
+                    }
+                    if !existed_before && !is_image_path_referenced(cfg, dst_copy) && !on_disk_ref {
                         let _ = try { std.sys.Fs.remove(dst_copy)? } catch { std.sys.IoError { .. } => () }
                     }
-                    return reply_str("STATUS", "Failed to save snippet configuration")
+                    return reply_str("STATUS", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Failed to save snippet configuration" })
                 }
                 undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
                 undo_st.redo = []
@@ -1363,10 +1381,10 @@ pub fn handle_host_cmd(
                 let t_copy = title.clone()
                 let prev_snippets = cfg.text_snippets.clone()
                 add_text_snippet(mut cfg, title, full_text, cat_s, tags)
-                let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
+                let saved_cfg = persist_config_ok(cfg, cfg_path, undo_st)
                 if !saved_cfg {
                     cfg.text_snippets = move prev_snippets
-                    return reply_str("STATUS", "Failed to save snippet configuration")
+                    return reply_str("STATUS", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Failed to save snippet configuration" })
                 }
                 undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
                 undo_st.redo = []
@@ -1405,7 +1423,7 @@ pub fn handle_host_cmd(
                 })
                 undo_st.redo = []
             }
-            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            let _ = persist_config_ok(cfg, cfg_path, undo_st)
         }
     } else if op == "REORDER_SNIP" && parts.len() >= 4 {
         let src_t = unescape_tsv(parts[1])
@@ -1414,7 +1432,7 @@ pub fn handle_host_cmd(
         let prev_ord = snippet_title_order(cfg)
         let rc = reorder_text_snippet(mut cfg, src_t, dst_t, after)
         if rc != 0 {
-            if !persist_config_ok(cfg, cfg_path) {
+            if !persist_config_ok(cfg, cfg_path, undo_st) {
                 let _ = apply_snippet_title_order(mut cfg, prev_ord)
                 return reply_str("STATUS", "Failed to save snip order")
             }
@@ -1438,7 +1456,7 @@ pub fn handle_host_cmd(
         let dir: i64 = if parts[3] == "-1" { -1 } else { 1 }
         let prev_ord = snippet_title_order(cfg)
         if step_text_snippet(mut cfg, title, fcat, dir) {
-            if !persist_config_ok(cfg, cfg_path) {
+            if !persist_config_ok(cfg, cfg_path, undo_st) {
                 let _ = apply_snippet_title_order(mut cfg, prev_ord)
                 return reply_str("STATUS", "Failed to save snip order")
             }
@@ -1457,7 +1475,7 @@ pub fn handle_host_cmd(
         let title = unescape_tsv(parts[1])
         let prev_ord = snippet_title_order(cfg)
         if move_text_snippet_to_top(mut cfg, title) {
-            if !persist_config_ok(cfg, cfg_path) {
+            if !persist_config_ok(cfg, cfg_path, undo_st) {
                 let _ = apply_snippet_title_order(mut cfg, prev_ord)
                 return reply_str("STATUS", "Failed to save snip order")
             }
@@ -1476,7 +1494,7 @@ pub fn handle_host_cmd(
         let title = unescape_tsv(parts[1])
         let new_cat = unescape_tsv(parts[2]).trim()
         if set_text_snippet_category(mut cfg, title, new_cat) is .Some(old_cat) {
-            if !persist_config_ok(cfg, cfg_path) {
+            if !persist_config_ok(cfg, cfg_path, undo_st) {
                 let _ = restore_text_snippet_category(mut cfg, title, "", old_cat)
                 return reply_str("STATUS", "Failed to save category change")
             }
@@ -1545,7 +1563,7 @@ pub fn handle_host_cmd(
             if cfg.text_snippets.len() > 1 && !op_it.prev_order.is_empty() {
                 let cur_ord = snippet_title_order(cfg)
                 if apply_snippet_title_order(mut cfg, op_it.prev_order) {
-                    if !persist_config_ok(cfg, cfg_path) {
+                    if !persist_config_ok(cfg, cfg_path, undo_st) {
                         let _ = apply_snippet_title_order(mut cfg, cur_ord)
                         undo_st.undo.push(move op_it)
                         return reply_str("STATUS", "Failed to save undo")
@@ -1558,7 +1576,7 @@ pub fn handle_host_cmd(
         }
         if op_it.action == "recat" {
             if !op_it.owner_trashed && restore_text_snippet_category(mut cfg, op_it.id, op_it.new_cat, op_it.old_cat) {
-                if !persist_config_ok(cfg, cfg_path) {
+                if !persist_config_ok(cfg, cfg_path, undo_st) {
                     let _ = restore_text_snippet_category(mut cfg, op_it.id, "", op_it.new_cat)
                     undo_st.undo.push(move op_it)
                     return reply_str("STATUS", "Failed to save undo")
@@ -1577,7 +1595,7 @@ pub fn handle_host_cmd(
                 let prev_trash = cfg.snippet_trash.clone()
                 let tr = trash_text_snippet(mut cfg, op_it.id)
                 if tr.trashed is .Some(_) {
-                    if !persist_config_ok(cfg, cfg_path) {
+                    if !persist_config_ok(cfg, cfg_path, undo_st) {
                         cfg.text_snippets = move prev_snips
                         cfg.snippet_trash = move prev_trash
                         undo_st.undo.push(move op_it)
@@ -1599,7 +1617,7 @@ pub fn handle_host_cmd(
             let prev_snips = cfg.text_snippets.clone()
             let prev_trash = cfg.snippet_trash.clone()
             if restore_text_snippet(mut cfg, orig_id) is .Some(restored_title) {
-                if !persist_config_ok(cfg, cfg_path) {
+                if !persist_config_ok(cfg, cfg_path, undo_st) {
                     cfg.text_snippets = move prev_snips
                     cfg.snippet_trash = move prev_trash
                     undo_st.undo.push(move op_it)
@@ -1628,7 +1646,7 @@ pub fn handle_host_cmd(
             if cfg.text_snippets.len() > 1 && !op_it.next_order.is_empty() {
                 let cur_ord = snippet_title_order(cfg)
                 if apply_snippet_title_order(mut cfg, op_it.next_order) {
-                    if !persist_config_ok(cfg, cfg_path) {
+                    if !persist_config_ok(cfg, cfg_path, undo_st) {
                         let _ = apply_snippet_title_order(mut cfg, cur_ord)
                         undo_st.redo.push(move op_it)
                         return reply_str("STATUS", "Failed to save redo")
@@ -1641,7 +1659,7 @@ pub fn handle_host_cmd(
         }
         if op_it.action == "recat" {
             if !op_it.owner_trashed && restore_text_snippet_category(mut cfg, op_it.id, op_it.old_cat, op_it.new_cat) {
-                if !persist_config_ok(cfg, cfg_path) {
+                if !persist_config_ok(cfg, cfg_path, undo_st) {
                     let _ = restore_text_snippet_category(mut cfg, op_it.id, "", op_it.old_cat)
                     undo_st.redo.push(move op_it)
                     return reply_str("STATUS", "Failed to save redo")
@@ -1660,7 +1678,7 @@ pub fn handle_host_cmd(
                 let prev_snips = cfg.text_snippets.clone()
                 let prev_trash = cfg.snippet_trash.clone()
                 if restore_text_snippet(mut cfg, orig_id) is .Some(restored_title) {
-                    if !persist_config_ok(cfg, cfg_path) {
+                    if !persist_config_ok(cfg, cfg_path, undo_st) {
                         cfg.text_snippets = move prev_snips
                         cfg.snippet_trash = move prev_trash
                         undo_st.redo.push(move op_it)
@@ -1682,7 +1700,7 @@ pub fn handle_host_cmd(
             let prev_trash = cfg.snippet_trash.clone()
             let tr = trash_text_snippet(mut cfg, op_it.id)
             if tr.trashed is .Some(_) {
-                if !persist_config_ok(cfg, cfg_path) {
+                if !persist_config_ok(cfg, cfg_path, undo_st) {
                     cfg.text_snippets = move prev_snips
                     cfg.snippet_trash = move prev_trash
                     undo_st.redo.push(move op_it)
@@ -1708,7 +1726,7 @@ pub fn handle_host_cmd(
             let orig_t = unescape_tsv(parts[2])
             if restore_text_snippet(mut cfg, orig_t) is .Some(restored_t) {
                 mark_snippet_ops_trashed(mut undo_st, orig_t, false, restored_t)
-                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+                let _ = persist_config_ok(cfg, cfg_path, undo_st)
             }
         }
     } else if op == "TRASH_PURGE" && parts.len() >= 3 {
@@ -1718,7 +1736,7 @@ pub fn handle_host_cmd(
         } else {
             let prev_trash = cfg.snippet_trash.clone()
             let maybe_img = purge_trashed_snippet(mut cfg, unescape_tsv(parts[2]))
-            let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
+            let saved_cfg = persist_config_ok(cfg, cfg_path, undo_st)
             if !saved_cfg {
                 cfg.snippet_trash = move prev_trash
                 return reply_str("STATUS", "Failed to save snippet configuration")
@@ -1732,7 +1750,7 @@ pub fn handle_host_cmd(
     } else if op == "TRASH_EMPTY" {
         let prev_trash = cfg.snippet_trash.clone()
         let evicted = empty_snippet_trash(mut cfg)
-        let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
+        let saved_cfg = persist_config_ok(cfg, cfg_path, undo_st)
         if !saved_cfg {
             cfg.snippet_trash = move prev_trash
             return reply_str("STATUS", "Failed to save snippet configuration")
@@ -1779,7 +1797,7 @@ pub fn handle_host_cmd(
             std.Malformed { .. } => "",
         }
         if update_text_snippet_body(mut cfg, title, updated_text) {
-            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+            let _ = persist_config_ok(cfg, cfg_path, undo_st)
         }
     } else if op == "TAGS" && parts.len() >= 3 {
         let base_hex = resolve_base_hex(cat, parts[1])
@@ -1795,7 +1813,7 @@ pub fn handle_host_cmd(
         } else {
             cfg.custom_tags.insert(base_hex, move tags)
         }
-        try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+        let _ = persist_config_ok(cfg, cfg_path, undo_st)
     } else if op == "ADD" && parts.len() >= 3 {
         let tags: Vec<str> = []
         for p in unescape_tsv(parts[2]).split(",") {
@@ -1805,10 +1823,10 @@ pub fn handle_host_cmd(
             }
         }
         add_custom_snippet(mut cfg, unescape_tsv(parts[1]), tags)
-        try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+        let _ = persist_config_ok(cfg, cfg_path, undo_st)
     } else if op == "DEL" && parts.len() >= 2 {
         remove_custom_snippet(mut cfg, unescape_tsv(parts[1]))
-        try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+        let _ = persist_config_ok(cfg, cfg_path, undo_st)
     } else if op == "ADDSNIP" && parts.len() >= 5 {
         let tags: Vec<str> = []
         for p in unescape_tsv(parts[3]).split(",") {
@@ -1820,11 +1838,15 @@ pub fn handle_host_cmd(
         let title = unescape_tsv(parts[1]).trim()
         let body = unescape_tsv(parts[4]).trim()
         if !title.is_empty() && !body.is_empty() {
+            let prev_snips = cfg.text_snippets.clone()
             let t_copy = title.clone()
             add_text_snippet(mut cfg, title, body, unescape_tsv(parts[2]), tags)
+            if !persist_config_ok(cfg, cfg_path, undo_st) {
+                cfg.text_snippets = move prev_snips
+                return reply_str("STATUS", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Couldn't save this snippet. Your draft is still here." })
+            }
             undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
             undo_st.redo = []
-            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
         }
     } else if op == "DELSNIP" && parts.len() >= 2 {
         let t = unescape_tsv(parts[1])
@@ -1832,7 +1854,7 @@ pub fn handle_host_cmd(
         let prev_trash = cfg.snippet_trash.clone()
         let tr = trash_text_snippet(mut cfg, t)
         if tr.trashed is .Some(_) {
-            let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
+            let saved_cfg = persist_config_ok(cfg, cfg_path, undo_st)
             if !saved_cfg {
                 cfg.text_snippets = move prev_snips
                 cfg.snippet_trash = move prev_trash
@@ -1850,7 +1872,7 @@ pub fn handle_host_cmd(
             std.Overflow { .. } => 0,
         }
         set_emoji_tone(mut cfg, base_hex, ti)
-        try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
+        let _ = persist_config_ok(cfg, cfg_path, undo_st)
     } else if op == "GIF_IMPORT" && parts.len() >= 7 {
         let tags: Vec<str> = []
         for p in unescape_tsv(parts[4]).split(",") {
@@ -2058,21 +2080,74 @@ pub fn handle_host_cmd(
         }
         return reply_bytes("GIF_ONLINE_RESULTS", format_online_gif_reply(seq, app, page.next_cursor, rows_tsv))
     } else if op == "EXPORT" && parts.len() >= 2 {
-        let exp_ok = try { export_backup(cfg, parts[1])?; true } catch { std.sys.IoError { .. } => false }
+        let exp_path = unescape_tsv(parts[1])
+        let exp_ok = try { export_backup(cfg, exp_path)?; true } catch { std.sys.IoError { .. } => false }
         return reply_str("STATUS", if exp_ok { "Backup exported ✓" } else { "Failed to export backup" })
     } else if op == "IMPORT" && parts.len() >= 2 {
-        let imported = try { import_backup_to(parts[1], cfg_path)? } catch {
-            std.sys.IoError { .. } => return .None,
-            std.Malformed { .. } => return .None,
-            std.json.Bad { .. } => return .None,
+        let imp_path = unescape_tsv(parts[1])
+        let imported = try { import_backup_to(imp_path, cfg_path)? } catch {
+            std.sys.IoError { .. } => return reply_str("STATUS", "Couldn't read or write backup file — existing settings preserved"),
+            std.Malformed { .. } => return reply_str("STATUS", "Backup file is not valid UTF-8 — existing settings preserved"),
+            std.json.Bad { .. } => return reply_str("STATUS", "Backup file is not valid Emocon JSON — existing settings preserved"),
         }
         cfg = move imported
+        undo_st.config_read_only = false
+        undo_st.config_recovery_reason = ""
         undo_st.undo = []
         undo_st.redo = []
         online_gif_cache_clear(mut undo_st.gif_online_cache)
         undo_st.gif_cache_gen += 1
         let kv = encode_config_kv(cfg)
         return reply_bytes("CONFIG", move kv)
+    } else if op == "CONFIG_RESET_RECOVERY" {
+        let bak = cfg_path.clone()
+        bak.push(".corrupt.bak")
+        let exists_cfg = try { std.sys.Fs.exists(cfg_path)? } catch { std.sys.IoError { .. } => true }
+        if exists_cfg {
+            let raw_bad = try { Option.Some(std.sys.Fs.read(cfg_path)?) } catch { std.sys.IoError { .. } => .None }
+            if raw_bad is .Some(b) {
+                let bak_ok = try { std.sys.Fs.write(bak, b)?; true } catch { std.sys.IoError { .. } => false }
+                if !bak_ok {
+                    return reply_str("STATUS", "Couldn't back up damaged settings file — original file preserved")
+                }
+            } else {
+                let ren_ok = try { std.sys.Fs.rename(cfg_path, bak)?; true } catch { std.sys.IoError { .. } => false }
+                if !ren_ok {
+                    return reply_str("STATUS", "Couldn't back up unreadable settings file — check permissions on config.json")
+                }
+            }
+        }
+        let fresh = sanitize_config(Config {})
+        let saved = try { save_config_to(fresh, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
+        if !saved {
+            return reply_str("STATUS", "Couldn't reset settings file — check permissions on config.json")
+        }
+        cfg = move fresh
+        undo_st.config_read_only = false
+        undo_st.config_recovery_reason = ""
+        let kv = encode_config_kv(cfg)
+        kv.push_str("config_status_msg=Settings reset (previous file backed up as config.json.corrupt.bak) ✓\n")
+        return reply_bytes("CONFIG", move kv)
+    } else if op == "GIF_RECOVER_INDEX" {
+        if recover_gif_index(gif_dir) is .Some(rec) {
+            let cnt = rec.items.len()
+            gif_idx = move rec
+            let m = "Recovered "
+            m.push(std.json.encode(cnt))
+            m.push(" GIF(s) into vault index ✓")
+            return reply_str("STATUS", m)
+        }
+        return reply_str("STATUS", "Couldn't recover GIF Vault index — check permissions on gifs/index.json")
+    } else if op == "CLIP_RECOVER_INDEX" {
+        if recover_clip_index(clip_dir) is .Some(rec) {
+            let cnt = rec.items.len()
+            clip_idx = move rec
+            let m = "Recovered "
+            m.push(std.json.encode(cnt))
+            m.push(" clipboard item(s) ✓")
+            return reply_str("STATUS", m)
+        }
+        return reply_str("STATUS", "Couldn't recover clipboard index — check permissions on clip/index.json")
     }
     .None
 }
@@ -2105,7 +2180,7 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
             let r1 = install_launcher_and_shortcut_for_exe_checked(exe, enable, logo)
             if r1.ok && enable && cfg.snips_hotkey_enabled && !check_gnome_snips_hotkey_bound() {
                 let r2 = install_snips_shortcut_for_exe_checked(exe, true)
-                if r2.ok {
+                if r2.ok && !undo_st.config_read_only {
                     cfg.snips_hotkey_synced = true
                     let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
                 }

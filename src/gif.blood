@@ -497,6 +497,78 @@ fn is_gif_id_active(idx: GifIndex, id: str) -> bool {
     false
 }
 
+@derive(Copy)
+pub enum IndexLoadState {
+    Valid,
+    EmptyNew,
+    MissingWithPayloads,
+    Unreadable,
+    Malformed,
+}
+
+fn is_ascii_digits_range(s: str, start: u64, end: u64) -> bool {
+    if start >= end || end > s.len() { return false }
+    for i in start..end {
+        let c = s.byte(i)
+        if c < 48 || c > 57 { return false }
+    }
+    true
+}
+
+fn is_managed_gif_temp_filename(nm: str) -> bool {
+    let body_start: u64 = if nm.starts_with(".dl-") {
+        4
+    } else if nm.starts_with(".incoming-") {
+        10
+    } else if nm.starts_with(".tmp-") {
+        5
+    } else {
+        return false
+    }
+    let ext_len: u64 = if nm.ends_with(".tmp") || nm.ends_with(".gif") {
+        4
+    } else {
+        return false
+    }
+    if nm.len() <= body_start + ext_len {
+        return false
+    }
+    let end = nm.len() - ext_len
+    let dash: u64 = end
+    for i in body_start..end {
+        if nm.byte(i) == 45 { // '-'
+            if dash != end { return false }
+            dash = i
+        }
+    }
+    if dash == end {
+        return is_ascii_digits_range(nm, body_start, end)
+    }
+    is_ascii_digits_range(nm, body_start, dash) && is_ascii_digits_range(nm, dash + 1, end)
+}
+
+pub fn inspect_gif_index(dir: str) -> IndexLoadState needs { std.sys.Fs } {
+    let p = gif_index_path(dir)
+    let exists_idx = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => return .Unreadable }
+    if !exists_idx {
+        let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .EmptyNew }
+        for ent in entries {
+            if ent.kind == std.sys.FileKind.File && is_hex_payload_filename(ent.name, ".gif") {
+                return .MissingWithPayloads
+            }
+        }
+        return .EmptyNew
+    }
+    let raw = try { std.sys.Fs.read_text(p)? } catch {
+        std.sys.IoError { .. } => return .Unreadable,
+        std.Malformed { .. } => return .Malformed,
+    }
+    let _ = try { std.json.decode<GifIndex>(raw)? } catch {
+        std.json.Bad { .. } => return .Malformed,
+    }
+    .Valid
+}
+
 pub fn prune_orphan_gif_files(dir: str, idx: GifIndex) -> u64 needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return 0 }
     let tracked: Set<str> = Set.new()
@@ -517,7 +589,7 @@ pub fn prune_orphan_gif_files(dir: str, idx: GifIndex) -> u64 needs { std.sys.Fs
             continue
         }
         let nm = ent.name
-        let is_managed = is_hex_payload_filename(nm, ".gif") || nm.starts_with(".dl-") || nm.starts_with(".incoming-")
+        let is_managed = is_hex_payload_filename(nm, ".gif") || is_managed_gif_temp_filename(nm)
         if is_managed && !tracked.contains(nm) {
             let full = std.path.join(dir, nm)
             let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
@@ -602,9 +674,13 @@ pub fn prune_gif_cache(cache_dir: str, max_thumbs: u64, max_bytes: u64, min_stal
 }
 
 pub fn load_gif_index(dir: str) -> GifIndex needs { std.sys.Fs } {
-    let p = gif_index_path(dir)
-    // Never prune saved GIFs when index.json is missing, unreadable, or malformed so
+    // Never prune saved GIFs when index.json is missing-with-payloads, unreadable, or malformed so
     // a damaged index can never cause permanent loss of the user's vault files.
+    let st = inspect_gif_index(dir)
+    if !(st is .Valid) {
+        return GifIndex {}
+    }
+    let p = gif_index_path(dir)
     let raw = try { std.sys.Fs.read_text(p)? } catch {
         std.sys.IoError { .. } => return GifIndex {},
         std.Malformed { .. } => return GifIndex {},
@@ -637,11 +713,74 @@ pub fn load_gif_index(dir: str) -> GifIndex needs { std.sys.Fs } {
     idx
 }
 
-pub fn save_gif_index(dir: str, idx: GifIndex) needs { std.sys.Fs } {
-    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return }
+fn write_gif_index_raw(dir: str, idx: GifIndex) -> bool needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
     let raw = std.json.encode(idx)
     raw.push("\n")
-    let _ = try { std.sys.write_text(gif_index_path(dir), raw)? } catch { std.sys.IoError { .. } => () }
+    try { std.sys.write_text(gif_index_path(dir), raw)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn save_gif_index(dir: str, idx: GifIndex) -> bool needs { std.sys.Fs } {
+    // Block overwriting a damaged/unreadable/missing-with-payloads index.json so importing a new GIF
+    // cannot write a partial index that causes orphan-pruning to delete previously saved GIFs!
+    let st = inspect_gif_index(dir)
+    if st is .MissingWithPayloads || st is .Unreadable || st is .Malformed {
+        return false
+    }
+    write_gif_index_raw(dir, idx)
+}
+
+/// Explicitly recover a damaged or missing GIF Vault index by preserving any corrupt index.json
+/// as `index.json.corrupt.bak` and rebuilding entries for every valid on-disk `<16hex>.gif` payload.
+pub fn recover_gif_index(dir: str) -> Option<GifIndex> needs { std.sys.Fs } {
+    let idx_p = gif_index_path(dir)
+    let st = inspect_gif_index(dir)
+    if st is .Unreadable {
+        return .None
+    }
+    if st is .Malformed {
+        let bak_p = std.path.join(dir, "index.json.corrupt.bak")
+        let raw_bad = try { Option.Some(std.sys.Fs.read(idx_p)?) } catch { std.sys.IoError { .. } => .None }
+        if raw_bad is .Some(b) {
+            let _ = try { std.sys.Fs.write(bak_p, b)? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .None }
+    let items: Vec<GifItem> = []
+    for ent in entries {
+        if ent.kind != std.sys.FileKind.File || !is_hex_payload_filename(ent.name, ".gif") {
+            continue
+        }
+        let full = std.path.join(dir, ent.name)
+        let raw = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => continue }
+        if raw.is_empty() || raw.len() > MAX_GIF_FILE_BYTES {
+            continue
+        }
+        let dims = if parse_gif_header(raw.view_of()) is .Some(d) { d } else { continue }
+        let stem = std.bytes.Bytes.with_capacity(16)
+        for i in 0..16 { stem.push_byte(ent.name.byte(i)) }
+        let gid = try { stem.to_str()? } catch { std.Malformed { .. } => continue }
+        items.push(GifItem {
+            id: gid,
+            title: "Recovered GIF",
+            category: "Reactions",
+            tags: ["recovered"],
+            width: dims.width,
+            height: dims.height,
+            bytes: raw.len(),
+            pinned: false,
+            source_url: "",
+            use_count: 0,
+        })
+    }
+    let rec = GifIndex { items: move items, trash: [] }
+    let out = std.json.encode(rec)
+    out.push("\n")
+    let ok = try { std.sys.write_text(idx_p, out)?; true } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        return .None
+    }
+    .Some(move rec)
 }
 
 pub fn ingest_gif_file(
@@ -674,6 +813,7 @@ pub fn ingest_gif_file(
         return .None
     }
     let id = fnv1a_hex(raw.view_of())
+    let pre_state = inspect_gif_index(dir)
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return .None }
     let dst = gif_file_path(dir, id)
     let _ = try { std.sys.Fs.write(dst, raw)? } catch {
@@ -755,6 +895,8 @@ pub fn ingest_gif_file(
     for g in rest {
         next.push(g.clone())
     }
+    let prev_items = idx.items.clone()
+    let prev_trash = idx.trash.clone()
     idx.items = move next
     // Remove any trashed ghost of the same content hash so Restore can never overwrite new metadata
     let kept_trash: Vec<GifItem> = []
@@ -764,7 +906,16 @@ pub fn ingest_gif_file(
         }
     }
     idx.trash = move kept_trash
-    save_gif_index(dir, idx)
+    let can_write_index = match pre_state {
+        .Valid => true,
+        .EmptyNew => true,
+        _ => false,
+    }
+    if !can_write_index || !write_gif_index_raw(dir, idx) {
+        idx.items = move prev_items
+        idx.trash = move prev_trash
+        return .None
+    }
     .Some(GifIngestResult { id: id, added_new: !existed })
 }
 
@@ -776,7 +927,9 @@ pub fn is_gif_pinned(idx: GifIndex, id: str) -> bool {
 }
 
 pub fn toggle_gif_pin(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.sys.Fs } {
-    let now_pinned = false
+    let prev_items = idx.items.clone()
+    let prev_pinned = is_gif_pinned(idx, id)
+    let now_pinned = prev_pinned
     let next: Vec<GifItem> = []
     for g in idx.items {
         if g.id == id {
@@ -798,7 +951,10 @@ pub fn toggle_gif_pin(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.
         }
     }
     idx.items = move next
-    save_gif_index(dir, idx)
+    if !save_gif_index(dir, idx) {
+        idx.items = move prev_items
+        return prev_pinned
+    }
     now_pinned
 }
 
@@ -824,12 +980,15 @@ pub fn record_gif_use(dir: str, mut idx: GifIndex, id: str) needs { std.sys.Fs }
         }
     }
     if hit is .Some(it) {
+        let prev_items = idx.items.clone()
         let next: Vec<GifItem> = [it]
         for r in rest {
             next.push(r.clone())
         }
         idx.items = move next
-        save_gif_index(dir, idx)
+        if !save_gif_index(dir, idx) {
+            idx.items = move prev_items
+        }
     }
 }
 
@@ -861,8 +1020,12 @@ pub fn update_gif_meta(dir: str, mut idx: GifIndex, id: str, new_title: str, cat
         }
     }
     if updated {
+        let prev_items = idx.items.clone()
         idx.items = move next
-        save_gif_index(dir, idx)
+        if !save_gif_index(dir, idx) {
+            idx.items = move prev_items
+            return false
+        }
     }
     updated
 }
@@ -878,19 +1041,29 @@ pub fn trash_gif_item(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.
         }
     }
     if found is .Some(it) {
+        let prev_items = idx.items.clone()
+        let prev_trash = idx.trash.clone()
+        let to_remove: Vec<str> = []
         idx.items = move kept
         let next_trash: Vec<GifItem> = [it.clone()]
-        for t in idx.trash {
+        for t in prev_trash {
             if t.id != it.id {
                 if next_trash.len() < MAX_GIF_TRASH {
                     next_trash.push(t.clone())
                 } else if !is_gif_id_active(idx, t.id) {
-                    let _ = try { std.sys.Fs.remove(gif_file_path(dir, t.id))? } catch { std.sys.IoError { .. } => () }
+                    to_remove.push(gif_file_path(dir, t.id))
                 }
             }
         }
         idx.trash = move next_trash
-        save_gif_index(dir, idx)
+        if !save_gif_index(dir, idx) {
+            idx.items = move prev_items
+            idx.trash = move prev_trash
+            return false
+        }
+        for p in to_remove {
+            let _ = try { std.sys.Fs.remove(p)? } catch { std.sys.IoError { .. } => () }
+        }
         return true
     }
     false
@@ -907,21 +1080,28 @@ pub fn restore_gif_item(dir: str, mut idx: GifIndex, id: str) -> bool needs { st
         }
     }
     if found is .Some(it) {
+        let prev_items = idx.items.clone()
+        let prev_trash = idx.trash.clone()
         idx.trash = move kept_trash
         let next: Vec<GifItem> = [it.clone()]
-        for g in idx.items {
+        for g in prev_items {
             if g.id != it.id {
                 next.push(g.clone())
             }
         }
         idx.items = move next
-        save_gif_index(dir, idx)
+        if !save_gif_index(dir, idx) {
+            idx.items = move prev_items
+            idx.trash = move prev_trash
+            return false
+        }
         return true
     }
     false
 }
 
 pub fn purge_trashed_gif(dir: str, mut idx: GifIndex, id: str) needs { std.sys.Fs } {
+    let prev_trash = idx.trash.clone()
     let kept: Vec<GifItem> = []
     for t in idx.trash {
         if t.id != id {
@@ -929,20 +1109,31 @@ pub fn purge_trashed_gif(dir: str, mut idx: GifIndex, id: str) needs { std.sys.F
         }
     }
     idx.trash = move kept
+    if !save_gif_index(dir, idx) {
+        idx.trash = move prev_trash
+        return
+    }
     if !is_gif_id_active(idx, id) {
         let _ = try { std.sys.Fs.remove(gif_file_path(dir, id))? } catch { std.sys.IoError { .. } => () }
     }
-    save_gif_index(dir, idx)
 }
 
 pub fn empty_gif_trash(dir: str, mut idx: GifIndex) needs { std.sys.Fs } {
-    for t in idx.trash {
+    let prev_trash = idx.trash.clone()
+    let to_remove: Vec<str> = []
+    for t in prev_trash {
         if !is_gif_id_active(idx, t.id) {
-            let _ = try { std.sys.Fs.remove(gif_file_path(dir, t.id))? } catch { std.sys.IoError { .. } => () }
+            to_remove.push(gif_file_path(dir, t.id))
         }
     }
     idx.trash = []
-    save_gif_index(dir, idx)
+    if !save_gif_index(dir, idx) {
+        idx.trash = move prev_trash
+        return
+    }
+    for p in to_remove {
+        let _ = try { std.sys.Fs.remove(p)? } catch { std.sys.IoError { .. } => () }
+    }
 }
 
 pub fn search_gif_items(idx: GifIndex, query: str) -> Vec<u64> {

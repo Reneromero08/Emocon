@@ -260,6 +260,11 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "klipy");
     g_free(ctx->gif_api_key);
     ctx->gif_api_key = g_strdup("");
+    ctx->config_read_only = false;
+    g_free(ctx->config_recovery_msg);
+    ctx->config_recovery_msg = NULL;
+    g_free(ctx->config_status_msg);
+    ctx->config_status_msg = NULL;
     snprintf(ctx->gif_content_filter, sizeof(ctx->gif_content_filter), "medium");
     ctx->recent_limit = 24;
     ctx->tone_index = 0;
@@ -313,6 +318,15 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "window_h") == 0) ctx->panel_h = atoi(v);
         else if (strcmp(k, "window_x") == 0) { ctx->saved_x = atoi(v); got_x = true; }
         else if (strcmp(k, "window_y") == 0) { ctx->saved_y = atoi(v); got_y = true; }
+        else if (strcmp(k, "config_read_only") == 0) ctx->config_read_only = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "config_recovery_msg") == 0) {
+            g_free(ctx->config_recovery_msg);
+            ctx->config_recovery_msg = emocon_unescape_tsv(v);
+        }
+        else if (strcmp(k, "config_status_msg") == 0) {
+            g_free(ctx->config_status_msg);
+            ctx->config_status_msg = emocon_unescape_tsv(v);
+        }
     }
     g_free(dup);
     ctx->has_saved_pos = (got_x && got_y);
@@ -4909,7 +4923,10 @@ uint64_t emocon_host_open(
     /* Footer + corner resize grip */
     GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(footer, "emocon-footer");
-    ctx->footer_label = gtk_label_new("Ctrl+Arrows to move · Enter to pick · Right-click for more");
+    const char *init_footer = (ctx->config_read_only && ctx->config_recovery_msg && ctx->config_recovery_msg[0])
+        ? ctx->config_recovery_msg
+        : "Ctrl+Arrows to move · Enter to pick · Right-click for more";
+    ctx->footer_label = gtk_label_new(init_footer);
     gtk_widget_add_css_class(ctx->footer_label, "emocon-footer-label");
     gtk_label_set_xalign(GTK_LABEL(ctx->footer_label), 0.0f);
     gtk_widget_set_hexpand(ctx->footer_label, TRUE);
@@ -5259,7 +5276,12 @@ void emocon_host_apply_response(
         emocon_sync_settings_ui(ctx);
         if (strcmp(ctx->page, "emoji") != 0) emocon_request_chips(ctx, ctx->page);
         emocon_request_view(ctx, false);
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Backup imported ✓");
+        const char *msg = (ctx->config_status_msg && ctx->config_status_msg[0])
+            ? ctx->config_status_msg
+            : (ctx->config_read_only && ctx->config_recovery_msg && ctx->config_recovery_msg[0])
+                ? ctx->config_recovery_msg
+                : "Backup imported ✓";
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
     }
     g_free(buf);
 }
@@ -5354,5 +5376,7 @@ void emocon_host_close(uint64_t handle) {
     g_free(ctx->css_path);
     g_free(ctx->logo_path);
     g_free(ctx->initial_query);
+    g_free(ctx->config_recovery_msg);
+    g_free(ctx->config_status_msg);
     g_free(ctx);
 }

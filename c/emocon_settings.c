@@ -121,6 +121,9 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
         gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->gif_api_entry),
             has_gif_key ? "Paste new API key" : "Optional API key");
     }
+    if (ctx->recovery_reset_btn) {
+        gtk_widget_set_visible(ctx->recovery_reset_btn, ctx->config_read_only);
+    }
     emocon_redraw_tone_swatches(ctx);
     ctx->syncing_settings = false;
 }
@@ -451,6 +454,26 @@ static void on_clear_recents(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
     emocon_set_setting(ctx, "clear_recents", "1");
+    emocon_request_view(ctx, false);
+}
+
+static void on_reset_recovery_config(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    emocon_queue_cmd(ctx, "CONFIG_RESET_RECOVERY");
+}
+
+static void on_recover_gif_index(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    emocon_queue_cmd(ctx, "GIF_RECOVER_INDEX");
+    emocon_request_view(ctx, false);
+}
+
+static void on_recover_clip_index(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    emocon_queue_cmd(ctx, "CLIP_RECOVER_INDEX");
     emocon_request_view(ctx, false);
 }
 
@@ -1027,6 +1050,29 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     gtk_widget_set_can_focus(clr_clip, FALSE);
     g_signal_connect(clr_clip, "clicked", G_CALLBACK(on_clear_clipboard), ctx);
     gtk_box_append(GTK_BOX(sys_root), clr_clip);
+
+    GtkWidget *rrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_set_homogeneous(GTK_BOX(rrow), TRUE);
+    GtkWidget *rec_gif = gtk_button_new_with_label("Rebuild GIF index");
+    gtk_widget_add_css_class(rec_gif, "emocon-settings-btn");
+    gtk_widget_set_can_focus(rec_gif, FALSE);
+    g_signal_connect(rec_gif, "clicked", G_CALLBACK(on_recover_gif_index), ctx);
+    gtk_box_append(GTK_BOX(rrow), rec_gif);
+
+    GtkWidget *rec_clip = gtk_button_new_with_label("Rebuild Clipboard index");
+    gtk_widget_add_css_class(rec_clip, "emocon-settings-btn");
+    gtk_widget_set_can_focus(rec_clip, FALSE);
+    g_signal_connect(rec_clip, "clicked", G_CALLBACK(on_recover_clip_index), ctx);
+    gtk_box_append(GTK_BOX(rrow), rec_clip);
+    gtk_box_append(GTK_BOX(sys_root), rrow);
+
+    ctx->recovery_reset_btn = gtk_button_new_with_label("Reset damaged settings (keeps backup)");
+    gtk_widget_add_css_class(ctx->recovery_reset_btn, "emocon-settings-btn");
+    gtk_widget_add_css_class(ctx->recovery_reset_btn, "danger");
+    gtk_widget_set_can_focus(ctx->recovery_reset_btn, FALSE);
+    gtk_widget_set_visible(ctx->recovery_reset_btn, ctx->config_read_only);
+    g_signal_connect(ctx->recovery_reset_btn, "clicked", G_CALLBACK(on_reset_recovery_config), ctx);
+    gtk_box_append(GTK_BOX(sys_root), ctx->recovery_reset_btn);
 
     GtkWidget *powered = gtk_label_new("Emocon 2.1.2 · Powered by Blood 🩸");
     gtk_widget_add_css_class(powered, "emocon-setting-desc");

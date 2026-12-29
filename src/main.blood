@@ -714,7 +714,28 @@ pub fn main() -> u8 {
                 return 1
             },
         }
-        let cfg = load_config()
+        let cfg = sanitize_config(Config {})
+        let cfg_read_only = false
+        let cfg_recovery_reason = ""
+        match inspect_config_from(config_path()) {
+            .Absent => (),
+            .Valid(c) => { cfg = move c },
+            .Malformed => {
+                // Never overwrite a malformed config.json or silently re-enable clipboard monitoring!
+                cfg.clipboard_enabled = false
+                cfg.clipboard_clear_on_startup = false
+                cfg_read_only = true
+                cfg_recovery_reason = "Settings file is malformed — read-only recovery mode (original file preserved)"
+                write_stderr_line("emocon: warning: config.json is malformed; starting in read-only recovery mode (original file preserved, clipboard history paused)")
+            },
+            .Unreadable => {
+                cfg.clipboard_enabled = false
+                cfg.clipboard_clear_on_startup = false
+                cfg_read_only = true
+                cfg_recovery_reason = "Settings file is unreadable — read-only recovery mode (original file preserved)"
+                write_stderr_line("emocon: warning: config.json is unreadable; starting in read-only recovery mode (original file preserved, clipboard history paused)")
+            },
+        }
 
         // Keep --selftest strictly read-only so invoking it while Emocon is running
         // never mutates clipboard/GIF caches or deletes another instance's temp files.
@@ -741,8 +762,9 @@ pub fn main() -> u8 {
             return 0
         }
 
-        // One-time default Super+V sync for existing GNOME shortcut users (0ms on subsequent launches)
-        let allow_sync = (std.sys.Env.var("EMOCON_SELFTEST") is .None) && (std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None)
+        // One-time default Super+V sync for existing GNOME shortcut users (0ms on subsequent launches;
+        // suppressed in read-only config recovery mode so damaged config.json is NEVER overwritten!)
+        let allow_sync = !cfg_read_only && (std.sys.Env.var("EMOCON_SELFTEST") is .None) && (std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None)
         if allow_sync && cfg.snips_hotkey_enabled && !cfg.snips_hotkey_synced {
             let home_env = std.sys.Env.var("HOME") ?? ""
             if !home_env.is_empty() {
@@ -763,13 +785,22 @@ pub fn main() -> u8 {
         let clip_idx = load_clip_index(clip_dir)
         let gif_dir = gif_vault_dir()
         let gif_idx = load_gif_index(gif_dir)
-        let undo_st = UndoState {}
-        if cfg.clipboard_clear_on_startup {
+        let undo_st = UndoState {
+            config_read_only: cfg_read_only,
+            config_recovery_reason: cfg_recovery_reason.clone(),
+        }
+        if !cfg_read_only && cfg.clipboard_clear_on_startup {
             clear_clip_history(clip_dir, mut clip_idx)
         }
 
         provide { EmoconHost } {
             let kv = encode_config_kv(cfg)
+            if cfg_read_only {
+                kv.push_str("config_read_only=1\n")
+                kv.push_str("config_recovery_msg=")
+                kv.push_str(cfg_recovery_reason)
+                kv.push_str("\n")
+            }
             if !start_page.is_empty() {
                 kv.push_str("start_page=")
                 kv.push_str(start_page)

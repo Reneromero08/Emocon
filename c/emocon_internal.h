@@ -209,8 +209,12 @@ typedef struct {
     GtkWidget *gif_api_input_row;
     GtkWidget *gif_api_saved_row;
     GtkWidget *gif_api_saved_label;
+    GtkWidget *recovery_reset_btn;
     bool gif_api_editing;
     bool syncing_settings;
+    bool config_read_only;
+    char *config_recovery_msg;
+    char *config_status_msg;
 
     /* Runtime state */
     bool running;
