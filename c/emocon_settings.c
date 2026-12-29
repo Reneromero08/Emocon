@@ -951,7 +951,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
 
     GtkWidget *ccard = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_add_css_class(ccard, "emocon-settings-card");
-    ctx->sw_clipboard = add_toggle_row(ccard, "Clipboard history", "Save copied text & images locally to Snips", G_CALLBACK(on_sw_clipboard), ctx);
+    ctx->sw_clipboard = add_toggle_row(ccard, "Clipboard history", "On by default · local-only (excludes passwords)", G_CALLBACK(on_sw_clipboard), ctx);
     ctx->sw_clip_clear_startup = add_toggle_row(ccard, "Clear clipboard on startup", "Wipe unpinned copies on restart", G_CALLBACK(on_sw_clip_clear_startup), ctx);
     ctx->sw_clip_auto_gif_url = add_toggle_row(ccard, "Auto-download copied .gif URLs", "Fetch direct .gif links copied to clipboard", G_CALLBACK(on_sw_clip_auto_gif_url), ctx);
     gtk_box_append(GTK_BOX(med_root), ccard);

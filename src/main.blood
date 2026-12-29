@@ -253,7 +253,7 @@ pub fn main() -> u8 {
             }
             let bridge_im = (bridge_caps & 1) != 0
             let bridge_seat = (bridge_caps & 2) != 0
-            let bridge_ok = bridge_im || bridge_seat
+            let bridge_legacy = (bridge_caps & 4) != 0
             let input_ok = provide { EmoconHost } { EmoconHost.check_ibus_ready() != 0 }
             let ibus_ok = (plat_id == 0) && input_ok
             let no_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
@@ -265,6 +265,8 @@ pub fn main() -> u8 {
                 if input_ok { "CoreGraphics Accessibility" } else { "Clipboard copy fallback (Cmd+V; grant Accessibility for direct typing)" }
             } else if bridge_im {
                 "Direct (GNOME Wayland bridge)"
+            } else if bridge_legacy {
+                "Legacy GNOME bridge (log out/in once to verify capabilities)"
             } else if ibus_ok {
                 "Direct (IBus)"
             } else {
@@ -272,6 +274,8 @@ pub fn main() -> u8 {
             }
             let gif_mode = if plat_id == 1 || (plat_id == 2 && input_ok) || bridge_seat {
                 "Automated paste + drag-and-drop"
+            } else if bridge_legacy {
+                "Legacy GNOME bridge / Copy + Ctrl+V (log out/in once to verify paste)"
             } else if plat_id == 2 {
                 "Copy + Cmd+V / drag-and-drop"
             } else {
@@ -288,7 +292,7 @@ pub fn main() -> u8 {
                 desktop: desk_s.clone(),
                 session_type: sess_t.clone(),
                 gnome_session: gnome_s,
-                bridge_ready: bridge_ok,
+                bridge_ready: bridge_im || bridge_seat,
                 ibus_ready: ibus_ok,
                 text_delivery: text_mode.clone(),
                 gif_delivery: gif_mode.clone(),
@@ -315,7 +319,13 @@ pub fn main() -> u8 {
             if gnome_s {
                 write_stdout_line(if main_kb { "  ✓ Super+. / ;       Registered" } else { "  ! Super+. / ;       Not bound (run emocon --setup)" })
                 write_stdout_line(if snips_kb { "  ✓ Super+V (Snips)   Registered" } else { "  ! Super+V (Snips)   Not bound (run emocon --setup)" })
-                write_stdout_line(if bridge_ok { "  ✓ GNOME bridge      Active" } else { "  ! GNOME bridge      Inactive (run emocon --setup, then log out/in once on Wayland)" })
+                write_stdout_line(if bridge_im || bridge_seat {
+                    "  ✓ GNOME bridge      Active"
+                } else if bridge_legacy {
+                    "  ! GNOME bridge      Legacy bridge active (log out/in once to reload updated bridge)"
+                } else {
+                    "  ! GNOME bridge      Inactive (run emocon --setup, then log out/in once on Wayland)"
+                })
             }
             if plat_id == 0 {
                 write_stdout_line(if ibus_ok { "  ✓ IBus              Connected" } else { "  ! IBus              Not connected" })

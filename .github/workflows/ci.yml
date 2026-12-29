@@ -315,7 +315,7 @@ jobs:
           int main(void) {
             unsetenv("WAYLAND_DISPLAY");
             emocon_ibus_set_fail_cb(on_fail, NULL);
-            /* 1. Nested GlobalEngine happy path: commit -> create/enable -> commit_text -> restore xkb:us::eng */
+            /* 1. Nested GlobalEngine happy path: commit -> create/enable -> commit_text -> acknowledged restore xkb:us::eng */
             assert(emocon_ibus_commit("hello-ibus"));
             assert(g_set_async == 1 && strcmp(g_last_async, "emocon-commit") == 0);
             assert(g_create_cb != NULL);
@@ -324,23 +324,35 @@ jobs:
             g_enable_cb(eng);
             assert(g_commits == 1 && strcmp(g_last_commit, "hello-ibus") == 0);
             assert(g_restore_cb != NULL);
+            g_cb = NULL;
             g_restore_cb(NULL);
             assert(strcmp(g_last_async, "xkb:us::eng") == 0);
-            /* 2. Engine-switch failure escalates & restores */
+            assert(g_cb != NULL && emocon_ibus_has_pending());
+            /* Simulate async restore failure -> automatic synchronous fallback retry! */
+            g_ok = FALSE;
+            g_cb(g_bus_obj, NULL, g_ud);
+            assert(g_set_sync == 1 && strcmp(g_last_sync, "xkb:us::eng") == 0);
+            assert(!emocon_ibus_has_pending());
+            g_ok = TRUE;
+            /* 2. Engine-switch failure escalates & acknowledges restore */
             assert(emocon_ibus_commit("fail-case"));
             g_ok = FALSE; g_cb(g_bus_obj, NULL, g_ud);
             assert(g_fails == 1 && strcmp(g_last_fail, "fail-case") == 0 && strcmp(g_last_async, "xkb:us::eng") == 0);
-            /* 3. Queue expiry escalates & restores; late enable after expiry is ignored */
+            assert(g_cb != NULL && emocon_ibus_has_pending());
+            g_ok = TRUE; g_cb(g_bus_obj, NULL, g_ud);
+            assert(!emocon_ibus_has_pending());
+            /* 3. Queue expiry escalates & restores; late enable after expiry/restore is ignored */
             assert(emocon_ibus_commit("expire-case"));
             assert(g_expire_cb != NULL); g_expire_cb(NULL);
             assert(g_fails == 2 && strcmp(g_last_fail, "expire-case") == 0);
             g_enable_cb(eng);
             assert(g_commits == 1);
+            if (g_cb && emocon_ibus_has_pending()) { g_ok = TRUE; g_cb(g_bus_obj, NULL, g_ud); }
             /* 4. Shutdown drain escalates & synchronously restores */
             assert(emocon_ibus_commit("shutdown-case"));
             emocon_ibus_restore_sync();
             assert(g_fails == 3 && strcmp(g_last_fail, "shutdown-case") == 0);
-            assert(g_set_sync == 1 && strcmp(g_last_sync, "xkb:us::eng") == 0);
+            assert(g_set_sync == 2 && strcmp(g_last_sync, "xkb:us::eng") == 0);
             /* 5. Oversized engine name (>= out_cap) is rejected cleanly (never truncated!) */
             char big_name[180]; memset(big_name, 'a', 179); big_name[179] = '\0';
             IBusEngineDesc *bd = ibus_engine_desc_new(big_name, "B", "B", "en", "MIT", "A", "", "us");

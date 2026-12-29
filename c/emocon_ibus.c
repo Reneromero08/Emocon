@@ -22,11 +22,44 @@ static char g_prev_engine[128] = {0};
 static bool g_prev_engine_loaded = false;
 static bool g_prev_engine_valid = false;
 static bool g_engine_active_or_pending = false;
+static bool g_restore_in_flight = false;
 static guint g_restore_id = 0;
 static guint g_queue_expire_id = 0;
 static guint g_commit_gen = 0;
+static guint g_restore_gen = 0;
 static EmoconIbusFailFn g_fail_cb = NULL;
 static void *g_fail_user_data = NULL;
+
+static void on_restore_engine_done(GObject *src, GAsyncResult *res, gpointer user_data) {
+    guint gen = GPOINTER_TO_UINT(user_data);
+    GError *err = NULL;
+    gboolean ok = ibus_bus_set_global_engine_async_finish(IBUS_BUS(src), res, &err);
+    if (err) g_error_free(err);
+    if (gen != g_restore_gen) return;
+    g_restore_in_flight = false;
+    if (ok) {
+        g_engine_active_or_pending = false;
+    } else if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine_valid && g_prev_engine[0]) {
+        /* Async restore failed: retry synchronously so the user is never stranded on emocon-commit. */
+        if (ibus_bus_set_global_engine(g_bus, g_prev_engine)) {
+            g_engine_active_or_pending = false;
+        }
+    }
+}
+
+static void request_restore_prev_async(void) {
+    g_active_engine = NULL;
+    if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine_valid && g_prev_engine[0]) {
+        g_restore_in_flight = true;
+        g_restore_gen++;
+        ibus_bus_set_global_engine_async(
+            g_bus, g_prev_engine, -1, NULL,
+            on_restore_engine_done, GUINT_TO_POINTER(g_restore_gen));
+    } else {
+        g_engine_active_or_pending = false;
+        g_restore_in_flight = false;
+    }
+}
 
 void emocon_ibus_set_fail_cb(EmoconIbusFailFn cb, void *user_data) {
     g_fail_cb = cb;
@@ -56,12 +89,8 @@ static void fail_pending_queue(void) {
         g_queue_expire_id = 0;
     }
     char *undelivered = drain_queue_joined();
-    if (g_engine_active_or_pending && !g_restore_id) {
-        g_active_engine = NULL;
-        g_engine_active_or_pending = false;
-        if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine_valid && g_prev_engine[0]) {
-            ibus_bus_set_global_engine_async(g_bus, g_prev_engine, -1, NULL, NULL, NULL);
-        }
+    if (g_engine_active_or_pending && !g_restore_id && !g_restore_in_flight) {
+        request_restore_prev_async();
     }
     if (undelivered) {
         if (g_fail_cb) {
@@ -186,11 +215,7 @@ static gboolean restore_prev_cb(gpointer user_data) {
     (void)user_data;
     g_restore_id = 0;
     if (!g_queue_is_empty(&g_queue)) return G_SOURCE_REMOVE;
-    g_active_engine = NULL;
-    g_engine_active_or_pending = false;
-    if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine_valid && g_prev_engine[0]) {
-        ibus_bus_set_global_engine_async(g_bus, g_prev_engine, -1, NULL, NULL, NULL);
-    }
+    request_restore_prev_async();
     return G_SOURCE_REMOVE;
 }
 
@@ -224,14 +249,14 @@ static void flush_queue(void) {
 }
 
 static void on_engine_enable(IBusEngine *engine) {
-    /* Ignore late engine-enable signals arriving after expiry/restore cleared active state. */
-    if (!g_engine_active_or_pending) return;
+    /* Ignore late engine-enable signals arriving after expiry/restore began. */
+    if (!g_engine_active_or_pending || g_restore_in_flight) return;
     g_active_engine = engine;
     flush_queue();
 }
 
 static void on_engine_focus_in(IBusEngine *engine) {
-    if (!g_engine_active_or_pending) return;
+    if (!g_engine_active_or_pending || g_restore_in_flight) return;
     g_active_engine = engine;
     flush_queue();
 }
@@ -527,6 +552,13 @@ static bool ibus_daemon_commit(const char *utf8_text) {
         g_source_remove(g_restore_id);
         g_restore_id = 0;
     }
+    if (g_restore_in_flight) {
+        /* Supersede an in-flight restore so the stale completion callback cannot clear new commit state. */
+        g_restore_gen++;
+        g_restore_in_flight = false;
+        g_active_engine = NULL;
+        g_engine_active_or_pending = false;
+    }
     if (!g_engine_active_or_pending && !g_active_engine) {
         /* Require a valid previous-engine capture before switching so users are never stranded
          * on emocon-commit without a restorable keyboard layout (escalates cleanly to clipboard). */
@@ -569,7 +601,7 @@ bool emocon_ibus_commit(const char *utf8_text) {
 }
 
 bool emocon_ibus_has_pending(void) {
-    return !g_queue_is_empty(&g_queue) || g_restore_id != 0;
+    return !g_queue_is_empty(&g_queue) || g_restore_id != 0 || g_restore_in_flight;
 }
 
 void emocon_ibus_restore_sync(void) {
@@ -586,7 +618,9 @@ void emocon_ibus_restore_sync(void) {
         if (g_fail_cb) g_fail_cb(undelivered, g_fail_user_data);
         g_free(undelivered);
     }
-    if (!g_engine_active_or_pending) return;
+    if (!g_engine_active_or_pending && !g_restore_in_flight) return;
+    g_restore_gen++;
+    g_restore_in_flight = false;
     g_active_engine = NULL;
     g_engine_active_or_pending = false;
     if (!g_bus || !ibus_bus_is_connected(g_bus)) return;

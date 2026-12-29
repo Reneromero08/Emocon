@@ -646,13 +646,15 @@ static GString *take_pending_deliver_jobs_text(AppCtx *ctx) {
 
 typedef struct {
     bool done;
+    bool stored;
     bool abandoned;
 } ShutdownClipStoreState;
 
 static void on_shutdown_clip_store_done(GObject *src, GAsyncResult *res, gpointer data) {
-    gdk_clipboard_store_finish(GDK_CLIPBOARD(src), res, NULL);
+    gboolean ok = gdk_clipboard_store_finish(GDK_CLIPBOARD(src), res, NULL);
     ShutdownClipStoreState *st = (ShutdownClipStoreState *)data;
     if (!st) return;
+    st->stored = ok ? true : false;
     st->done = true;
     if (st->abandoned) {
         g_free(st);
@@ -674,6 +676,7 @@ static void shutdown_flush_clipboard_if_escalated(AppCtx *ctx) {
             g_usleep(5000);
         }
     }
+    bool stored_ok = (st->done && st->stored);
     if (!st->done) {
         st->abandoned = true;
         g_cancellable_cancel(canc);
@@ -683,6 +686,12 @@ static void shutdown_flush_clipboard_if_escalated(AppCtx *ctx) {
         g_free(st);
     }
     g_object_unref(canc);
+    if (!stored_ok) {
+        fprintf(stderr, "emocon: warning: clipboard manager did not confirm persistence for undelivered text on exit\n");
+        send_desktop_notification(
+            "Emocon clipboard notice",
+            "Undelivered text could not be confirmed with a clipboard manager before exit.");
+    }
 }
 
 static gboolean commit_after_unmap_cb(gpointer data) {
@@ -4529,7 +4538,8 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
 #endif
 }
 
-/* Returns bitmask: bit 0 = text-input-v3 available, bit 1 = virtual keyboard paste available. */
+/* Returns bitmask: bit 0 = text-input-v3 available, bit 1 = virtual keyboard paste available,
+ * bit 2 = legacy bridge Ping() responded without Capabilities() (reload GNOME Shell to verify). */
 uint64_t emocon_host_check_bridge_ready(void) {
 #ifdef __linux__
     if (!getenv("WAYLAND_DISPLAY")) return 0;
@@ -4567,7 +4577,8 @@ uint64_t emocon_host_check_bridge_ready(void) {
         g_variant_get(res, "(b)", &ok);
         g_variant_unref(res);
     }
-    return ok ? 3ULL : 0ULL;
+    /* Legacy Ping() does not prove text-input-v3 or virtual-keyboard availability; report bit 2 only. */
+    return ok ? 4ULL : 0ULL;
 #else
     return 0;
 #endif

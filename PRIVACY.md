@@ -6,6 +6,7 @@ Emocon is designed to be **local-first, offline-capable, and zero-telemetry**.
 
 - **Zero telemetry, analytics, or crash reporting.** Emocon never phones home.
 - **Zero background network requests by default.** Online GIF search is disabled unless you explicitly enter a KLIPY or GIPHY API key in **Settings → GIFs & Clips**, and automatic `.gif` URL downloading from the clipboard defaults to **Off** (`clipboard_auto_gif_url = false`).
+- **Local-only clipboard history is enabled by default (`clipboard_enabled = true`).** While Emocon is running, copied text, images, and raw animated `.gif` files are cached locally under `$XDG_CACHE_HOME/emocon/clip/` (capped at 50 MB for unpinned items; raw animated GIFs saved to your GIF Vault are stored permanently under `gifs/`). You can disable clipboard monitoring with one click or enable **Clear clipboard on startup** in **Settings → GIFs & Clips**.
 - **Password-manager protection.** Clipboard copies marked with `x-kde-passwordManagerHint` or `application/x-nspasteboard-concealed` are skipped automatically.
 - **100% local storage.** All settings, snippets, clipboard history, and saved GIFs live on your machine under standard XDG / OS user directories.
 
