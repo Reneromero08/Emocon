@@ -11,6 +11,8 @@
 static HWND volatile g_emocon_hwnd = NULL;
 static HWND volatile g_last_target_hwnd = NULL;
 static LONG volatile g_hotkey_started = 0;
+/* 0 = pending/unknown, 1 = registered (Win+Shift+.), 2 = registration failed (conflict/unavailable) */
+static LONG volatile g_hotkey_status = 0;
 
 static HWND load_emocon_hwnd(void) {
     return (HWND)InterlockedCompareExchangePointer((PVOID volatile *)&g_emocon_hwnd, NULL, NULL);
@@ -28,34 +30,45 @@ static void store_target_hwnd(HWND h) {
     InterlockedExchangePointer((PVOID volatile *)&g_last_target_hwnd, (PVOID)h);
 }
 
+static void write_win32_wake_payload_str(const char *msg) {
+    HANDLE fm = OpenFileMappingW(FILE_MAP_WRITE, FALSE, L"Local\\EmoconWakePayload");
+    if (!fm) return;
+    char *view = (char *)MapViewOfFile(fm, FILE_MAP_WRITE, 0, 0, 1024);
+    if (view) {
+        size_t n = msg ? strlen(msg) : 0;
+        if (n >= 512) n = 511;
+        if (n > 0) memcpy(view, msg, n);
+        view[n] = '\0';
+        UnmapViewOfFile(view);
+    }
+    CloseHandle(fm);
+}
+
 static DWORD WINAPI emocon_win32_hotkey_thread(LPVOID param) {
     (void)param;
     /* Register Win+Shift+. (0xBE = VK_OEM_PERIOD) as global toggle hotkey */
     if (!RegisterHotKey(NULL, 1, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 0xBE)) {
+        InterlockedExchange(&g_hotkey_status, 2);
         InterlockedExchange(&g_hotkey_started, 0);
         return 0;
     }
+    InterlockedExchange(&g_hotkey_status, 1);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         HWND self_hwnd = load_emocon_hwnd();
         if (msg.message == WM_HOTKEY && msg.wParam == 1 && self_hwnd && IsWindow(self_hwnd)) {
-            if (IsWindowVisible(self_hwnd)) {
-                ShowWindow(self_hwnd, SW_HIDE);
-                HWND tgt = load_target_hwnd();
-                if (tgt && IsWindow(tgt)) {
-                    SetForegroundWindow(tgt);
-                }
-            } else {
+            /* NEVER hide or foreground windows off-thread! Capture foreground target if currently
+             * hidden, then route the toggle cleanly through GTK's main loop via EmoconWakeEvent so
+             * hide_window_to_bg() invalidates show_generation and pending operations properly. */
+            if (!IsWindowVisible(self_hwnd)) {
                 HWND fg = GetForegroundWindow();
                 if (fg && fg != self_hwnd) store_target_hwnd(fg);
-                HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\EmoconWakeEvent");
-                if (ev) {
-                    SetEvent(ev);
-                    CloseHandle(ev);
-                } else {
-                    ShowWindow(self_hwnd, SW_SHOW);
-                    SetForegroundWindow(self_hwnd);
-                }
+            }
+            write_win32_wake_payload_str("__toggle__");
+            HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\EmoconWakeEvent");
+            if (ev) {
+                SetEvent(ev);
+                CloseHandle(ev);
             }
         }
     }
@@ -314,6 +327,10 @@ bool emocon_bridge_paste_clipboard(void) {
 
 bool emocon_bridge_is_legacy(void) {
     return false;
+}
+
+int emocon_bridge_hotkey_status(void) {
+    return (int)InterlockedCompareExchange(&g_hotkey_status, 0, 0);
 }
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {

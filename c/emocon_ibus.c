@@ -794,6 +794,10 @@ bool emocon_bridge_paste_clipboard(void) {
     return ok ? true : false;
 }
 
+int emocon_bridge_hotkey_status(void) {
+    return 0;
+}
+
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {
     if (!getenv("WAYLAND_DISPLAY")) return false;
     GDBusConnection *conn = get_session_bus();

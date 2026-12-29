@@ -27,6 +27,7 @@ bool emocon_bridge_focus_last(void);
 bool emocon_bridge_paste_clipboard(void);
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token);
 bool emocon_bridge_is_legacy(void);
+int emocon_bridge_hotkey_status(void);
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh);
 
 #endif

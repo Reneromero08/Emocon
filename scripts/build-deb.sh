@@ -60,21 +60,33 @@ elif [ "$#" -eq 2 ] && [ "$1" = "--page" ]; then
     ACT_ARG="page:$2"
 fi
 if [ "$FAST_IPC" -eq 1 ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null 2>&1; then
-    if gdbus call --session --timeout 1 \
+    OUT=""
+    RC=0
+    OUT="$(gdbus call --session --timeout 1 \
         --dest io.github.reneromero08.Emocon.Instance \
         --object-path /io/github/reneromero08/Emocon/Instance \
-        --method io.github.reneromero08.Emocon.Instance.Activate "$ACT_ARG" >/dev/null 2>&1; then
+        --method io.github.reneromero08.Emocon.Instance.Activate "$ACT_ARG" 2>&1)" || RC=$?
+    if [ "$RC" -eq 0 ] && [ "$OUT" = "(true,)" ]; then
+        exit 0
+    fi
+    if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q "Timeout was reached"; then
         exit 0
     fi
 fi
 UID_NOW="$(id -u)"
-if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && { [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "--snips" ]; }; } && pgrep -u "$UID_NOW" -x emocon-blood >/dev/null 2>&1; then
-    if [ "$1" = "--snips" ]; then
-        pkill -u "$UID_NOW" -USR2 -x emocon-blood
-    else
-        pkill -u "$UID_NOW" -USR1 -x emocon-blood
-    fi
-    exit 0
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && { [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "--snips" ]; }; } && command -v pgrep >/dev/null 2>&1; then
+    SELF_BIN="$(readlink -f /usr/bin/emocon-blood 2>/dev/null || true)"
+    for P in $(pgrep -u "$UID_NOW" -x emocon-blood 2>/dev/null || true); do
+        PEXE="$(readlink -f "/proc/$P/exe" 2>/dev/null || true)"
+        if [ -n "$SELF_BIN" ] && [ "$PEXE" = "$SELF_BIN" ]; then
+            if [ "${1:-}" = "--snips" ]; then
+                kill -USR2 "$P" 2>/dev/null || true
+            else
+                kill -USR1 "$P" 2>/dev/null || true
+            fi
+            exit 0
+        fi
+    done
 fi
 exec /usr/bin/emocon-blood "$@"
 EOF

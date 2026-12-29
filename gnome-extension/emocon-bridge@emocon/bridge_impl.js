@@ -254,6 +254,10 @@ export class EmoconBridgeImpl {
         return [hasIm, hasSeat];
     }
 
+    ProtocolVersion() {
+        return 2;
+    }
+
     _activateVerifiedWindow(win) {
         if (!this._isWindowAlive(win))
             return false;

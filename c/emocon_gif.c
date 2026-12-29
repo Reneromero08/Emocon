@@ -10,6 +10,7 @@
 #include "emocon_internal.h"
 
 #include <glib/gstdio.h>
+#include <inttypes.h>
 #include <libsoup/soup.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1213,8 +1214,8 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
         uint64_t dl_req_id = stash_gif_dl_target(job->ctx, job->target_token, job->deliver_gen);
         /* Place mandatory dl_req_id FIRST and reject oversized commands before queuing so
          * transport truncation can NEVER strip dl_req_id and convert tracked delivery to untracked! */
-        char *cmd = g_strdup_printf("GIF_IMPORT_AND_PICK\t%lu\t%d\t1\t%s\t%s\t%s\t%s\t%s",
-            (unsigned long)dl_req_id, job->should_close ? 1 : 0, ep, et, ec, eg, eu);
+        char *cmd = g_strdup_printf("GIF_IMPORT_AND_PICK\t%" PRIu64 "\t%d\t1\t%s\t%s\t%s\t%s\t%s",
+            dl_req_id, job->should_close ? 1 : 0, ep, et, ec, eg, eu);
         if (strlen(cmd) >= 65000) {
             emocon_gif_take_dl_target(job->ctx, dl_req_id, NULL, NULL);
             if (job->tmp_path) g_unlink(job->tmp_path);
@@ -1228,8 +1229,8 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
             ep, et, ec, eg, eu);
     } else if (job->fallback_tex) {
         uint64_t fb_seq = emocon_stash_clip_fallback(job->ctx, job->fallback_tex);
-        emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1\t%lu",
-            ep, et, ec, eg, eu, (unsigned long)fb_seq);
+        emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1\t%" PRIu64,
+            ep, et, ec, eg, eu, fb_seq);
     } else {
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t%s\t%s\t%s\t%s\t1", ep, et, ec, eg, eu);
     }

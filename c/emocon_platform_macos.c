@@ -107,7 +107,10 @@ bool emocon_ibus_commit(const char *utf8_text) {
 }
 
 int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
-    (void)target_token;
+    if (target_token == EMOCON_TARGET_INVALID) return -1;
+    /* macOS lacks verified immutable destination tracking; prefer explicit clipboard (Cmd+V)
+     * delivery by default unless user explicitly opts into experimental CoreGraphics typing. */
+    if (!getenv("EMOCON_MACOS_EXPERIMENTAL_DIRECT")) return 0;
     return emocon_ibus_commit(utf8_text) ? 1 : 0;
 }
 
@@ -133,7 +136,8 @@ bool emocon_bridge_focus_last(void) {
 }
 
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
-    (void)target_token;
+    if (target_token == EMOCON_TARGET_INVALID) return false;
+    if (!getenv("EMOCON_MACOS_EXPERIMENTAL_DIRECT")) return false;
     return emocon_bridge_paste_clipboard();
 }
 
@@ -159,6 +163,10 @@ bool emocon_bridge_paste_clipboard(void) {
 
 bool emocon_bridge_is_legacy(void) {
     return false;
+}
+
+int emocon_bridge_hotkey_status(void) {
+    return 0;
 }
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {

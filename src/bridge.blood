@@ -18,6 +18,7 @@ extern service EmoconHost {
     fn try_activate_existing(arg: [u8]) -> u64 = "emocon_host_try_activate_existing";
     fn check_bridge_ready() -> u64 = "emocon_host_check_bridge_ready";
     fn check_ibus_ready() -> u64 = "emocon_host_check_ibus_ready";
+    fn hotkey_status() -> u64 = "emocon_host_hotkey_status";
     fn platform_id() -> u64 = "emocon_host_platform_id";
 }
 

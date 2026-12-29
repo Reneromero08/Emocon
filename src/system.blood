@@ -43,23 +43,32 @@ pub fn format_desktop_exec(path: str) -> str {
 }
 
 pub fn build_toggle_script(cwd: str) -> str {
-    let b = std.bytes.Bytes.with_capacity(cwd.len() + 640)
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 1024)
     b.push_str("#!/usr/bin/env bash\nset -e\n")
     b.push_str("FAST_IPC=0\nACT_ARG=\"\"\n")
     b.push_str("if [ \"$#\" -eq 0 ]; then\n    FAST_IPC=1\nelif [ \"$#\" -eq 1 ] && [ \"$1\" = \"--snips\" ]; then\n    FAST_IPC=1\n    ACT_ARG=\"snippets\"\nelif [ \"$#\" -eq 2 ] && [ \"$1\" = \"--page\" ]; then\n    FAST_IPC=1\n    ACT_ARG=\"page:$2\"\nfi\n")
     b.push_str("if [ \"$$FAST_IPC\" -eq 1 ] && [ -n \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && command -v gdbus >/dev/null 2>&1; then\n")
-    b.push_str("    if gdbus call --session --timeout 1 --dest io.github.reneromero08.Emocon.Instance --object-path /io/github/reneromero08/Emocon/Instance --method io.github.reneromero08.Emocon.Instance.Activate \"$$ACT_ARG\" >/dev/null 2>&1; then\n")
-    b.push_str("        exit 0\n")
-    b.push_str("    fi\n")
+    b.push_str("    OUT=\"\"\n    RC=0\n")
+    b.push_str("    OUT=\"$(gdbus call --session --timeout 1 --dest io.github.reneromero08.Emocon.Instance --object-path /io/github/reneromero08/Emocon/Instance --method io.github.reneromero08.Emocon.Instance.Activate \"$$ACT_ARG\" 2>&1)\" || RC=$?\n")
+    b.push_str("    if [ \"$$RC\" -eq 0 ] && [ \"$$OUT\" = \"(true,)\" ]; then\n        exit 0\n    fi\n")
+    b.push_str("    if [ \"$$RC\" -ne 0 ] && printf '%s' \"$$OUT\" | grep -q \"Timeout was reached\"; then\n        exit 0\n    fi\n")
     b.push_str("fi\n")
     b.push_str("UID_NOW=\"$(id -u)\"\n")
-    b.push_str("if [ -z \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && { [ \"$#\" -eq 0 ] || { [ \"$#\" -eq 1 ] && [ \"$1\" = \"--snips\" ]; }; } && pgrep -u \"$$UID_NOW\" -x emocon-blood >/dev/null 2>&1; then\n")
-    b.push_str("    if [ \"$1\" = \"--snips\" ]; then\n")
-    b.push_str("        pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood\n")
-    b.push_str("    else\n")
-    b.push_str("        pkill -u \"$$UID_NOW\" -USR1 -x emocon-blood\n")
-    b.push_str("    fi\n")
-    b.push_str("    exit 0\nfi\n")
+    b.push_str("if [ -z \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && { [ \"$#\" -eq 0 ] || { [ \"$#\" -eq 1 ] && [ \"$1\" = \"--snips\" ]; }; } && command -v pgrep >/dev/null 2>&1; then\n")
+    b.push_str("    SELF_BIN=\"$(readlink -f ")
+    b.push_str(shell_single_quote(std.path.join(cwd, "emocon-blood")))
+    b.push_str(" 2>/dev/null || true)\"\n")
+    b.push_str("    for P in $(pgrep -u \"$$UID_NOW\" -x emocon-blood 2>/dev/null || true); do\n")
+    b.push_str("        PEXE=\"$(readlink -f \"/proc/$$P/exe\" 2>/dev/null || true)\"\n")
+    b.push_str("        if [ -n \"$$SELF_BIN\" ] && [ \"$$PEXE\" = \"$$SELF_BIN\" ]; then\n")
+    b.push_str("            if [ \"$${1:-}\" = \"--snips\" ]; then\n")
+    b.push_str("                kill -USR2 \"$$P\" 2>/dev/null || true\n")
+    b.push_str("            else\n")
+    b.push_str("                kill -USR1 \"$$P\" 2>/dev/null || true\n")
+    b.push_str("            fi\n")
+    b.push_str("            exit 0\n")
+    b.push_str("        fi\n")
+    b.push_str("    done\nfi\n")
     b.push_str("cd ")
     b.push_str(shell_single_quote(cwd))
     b.push_str("\nexec ./emocon-blood \"$@\"\n")
@@ -524,12 +533,16 @@ fn is_stock_emocon_toggle_text(raw: str) -> bool {
     if !raw.starts_with("#!/usr/bin/env bash\nset -e\n") || !raw.ends_with("\nexec ./emocon-blood \"$@\"\n") {
         return false
     }
-    // Accept only exact stock v2.1.2 D-Bus/signal template or stock v2.1.1 pgrep template
-    let is_v212 = raw.contains("FAST_IPC=0\nACT_ARG=\"\"\n")
+    // Accept only exact stock v2.1.2 D-Bus/signal templates or stock v2.1.1 pgrep template
+    let is_v212_cur = raw.contains("FAST_IPC=0\nACT_ARG=\"\"\n")
+        && raw.contains("io.github.reneromero08.Emocon.Instance.Activate")
+        && raw.contains("\"(true,)\"")
+        && raw.contains("kill -USR2 \"$$P\"")
+    let is_v212_prev = raw.contains("FAST_IPC=0\nACT_ARG=\"\"\n")
         && raw.contains("io.github.reneromero08.Emocon.Instance.Activate")
         && raw.contains("pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood")
     let is_v211 = raw.starts_with("#!/usr/bin/env bash\nset -e\nif pgrep -x emocon-blood >/dev/null 2>&1; then\n    if [ \"$1\" = \"--snips\" ]; then\n        pkill -USR2 -x emocon-blood\n    else\n        pkill -USR1 -x emocon-blood\n    fi\n    exit 0\nfi\ncd '")
-    is_v212 || is_v211
+    is_v212_cur || is_v212_prev || is_v211
 }
 
 fn is_stock_emocon_desktop_text(raw: str) -> bool {
@@ -657,6 +670,7 @@ pub fn is_known_shipped_bridge_dir(dir: str) -> bool needs { std.sys.Fs } {
         if m == "310:328ed86ea522321f" && e == "7102:95a8cb1fce222682" && i == "15959:78ba90e0b463da82" { return true }
         if m == "310:328ed86ea522321f" && e == "7587:8a6dba0756a687a0" && i == "18566:679711efe6e7d15f" { return true }
         if m == "310:328ed86ea522321f" && e == "7587:8a6dba0756a687a0" && i == "19089:af8698bb2183b1ae" { return true }
+        if m == "310:328ed86ea522321f" && e == "7587:8a6dba0756a687a0" && i == "19424:4eb3eff5caea20b6" { return true }
     }
     false
 }

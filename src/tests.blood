@@ -2273,12 +2273,15 @@ test "snips_super_v_shortcut_default_and_gsettings_merge" {
         assert legacy_cfg.snips_hotkey_enabled
         assert !legacy_cfg.snips_hotkey_synced
 
-        // 2. Toggle script supports both --snips (SIGUSR2) and default (SIGUSR1) + cold-start passthrough
+        // 2. Toggle script supports strict (true,) D-Bus check, timeout guard, /proc/$P/exe verified PID signaling & cold-start passthrough
         let script = build_toggle_script("/dir with spaces/Emocon")
         assert script.contains("\"$1\" = \"--snips\"")
+        assert script.contains("\"(true,)\"")
+        assert script.contains("Timeout was reached")
         assert script.contains("pgrep -u \"$$UID_NOW\" -x emocon-blood")
-        assert script.contains("pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood")
-        assert script.contains("pkill -u \"$$UID_NOW\" -USR1 -x emocon-blood")
+        assert script.contains("/proc/$$P/exe")
+        assert script.contains("kill -USR2 \"$$P\"")
+        assert script.contains("kill -USR1 \"$$P\"")
         assert script.contains("cd '/dir with spaces/Emocon'")
         assert script.contains("exec ./emocon-blood \"$@\"")
         assert build_snips_gnome_command("/home/u/.local/bin/emocon-toggle") == "/home/u/.local/bin/emocon-toggle --snips"
@@ -2325,7 +2328,7 @@ test "snips_super_v_shortcut_default_and_gsettings_merge" {
         assert on_res.ok && on_res.msg.contains("Super+V") && on_res.msg.contains("enabled")
         let tog_p = std.path.join(std.path.join(std.path.join(fake_home, ".local"), "bin"), "emocon-toggle")
         let tog_txt = try { std.sys.Fs.read_text(tog_p)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-        assert tog_txt.contains("pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood")
+        assert tog_txt.contains("\"(true,)\"") && tog_txt.contains("kill -USR2 \"$$P\"")
         let off_res = install_snips_shortcut_checked(fake_home, fake_cfg_d, "/tmp", false, false, false)
         assert off_res.ok && off_res.msg.contains("Super+V") && off_res.msg.contains("disabled")
 

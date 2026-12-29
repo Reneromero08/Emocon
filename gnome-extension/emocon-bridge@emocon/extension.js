@@ -16,6 +16,9 @@ const DBUS_IFACE = `
       <arg type="b" direction="out" name="has_text_input"/>
       <arg type="b" direction="out" name="has_virtual_keyboard"/>
     </method>
+    <method name="ProtocolVersion">
+      <arg type="u" direction="out" name="version"/>
+    </method>
     <method name="Reload">
       <arg type="b" direction="out" name="ok"/>
     </method>
@@ -77,14 +80,20 @@ export default class EmoconBridgeExtension extends Extension {
         this._monitorId = 0;
         this._reloadTimerId = 0;
         this._reloadSeq = 0;
+        this._enabled = false;
     }
 
     async _loadImpl() {
+        if (!this._enabled)
+            return false;
         const seq = ++this._reloadSeq;
         const implPath = `${this.path}/bridge_impl.js`;
         const url = `file://${implPath}?v=${Date.now()}_${seq}`;
         try {
             const mod = await import(url);
+            /* Reject stale completions if disable() or a newer reload ran during await import()! */
+            if (!this._enabled || seq !== this._reloadSeq)
+                return false;
             if (!mod || !mod.EmoconBridgeImpl)
                 return false;
             const prev = this._impl;
@@ -121,6 +130,12 @@ export default class EmoconBridgeExtension extends Extension {
 
     Capabilities() {
         return this._impl ? this._impl.Capabilities() : [false, false];
+    }
+
+    ProtocolVersion() {
+        return (this._impl && typeof this._impl.ProtocolVersion === 'function')
+            ? this._impl.ProtocolVersion()
+            : 0;
     }
 
     Reload() {
@@ -178,6 +193,7 @@ export default class EmoconBridgeExtension extends Extension {
     }
 
     enable() {
+        this._enabled = true;
         this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(DBUS_IFACE, this);
         this._dbusImpl.export(Gio.DBus.session, DBUS_PATH);
         this._busNameId = Gio.bus_own_name(
@@ -210,6 +226,9 @@ export default class EmoconBridgeExtension extends Extension {
     }
 
     disable() {
+        /* Invalidate any in-flight async _loadImpl() BEFORE cleanup so it can never resurrect _impl! */
+        this._enabled = false;
+        this._reloadSeq++;
         if (this._reloadTimerId) {
             GLib.source_remove(this._reloadTimerId);
             this._reloadTimerId = 0;

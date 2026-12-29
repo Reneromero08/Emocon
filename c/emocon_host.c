@@ -3,9 +3,11 @@
  * cached RAM state; this file owns only GTK widgets, X11/IBus delivery, and window lifecycle. */
 #include "emocon_internal.h"
 
+#include <errno.h>
+#include <inttypes.h>
+
 #ifdef __linux__
 #include <dirent.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <gio/gunixfdlist.h>
 #include <glib-unix.h>
@@ -17,7 +19,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #elif defined(__APPLE__)
-#include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <sys/file.h>
@@ -3943,37 +3944,109 @@ static HANDLE g_inst_mutex = NULL;
 static HANDLE g_win32_wake_ev = NULL;
 static HANDLE g_win32_quit_ev = NULL;
 static HANDLE g_win32_stop_ev = NULL;
+static HANDLE g_win32_payload_map = NULL;
 static HANDLE g_win32_ipc_thread = NULL;
+
+static void win32_take_wake_payload(char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return;
+    out[0] = '\0';
+    if (!g_win32_payload_map) return;
+    char *view = (char *)MapViewOfFile(g_win32_payload_map, FILE_MAP_ALL_ACCESS, 0, 0, 1024);
+    if (!view) return;
+    view[511] = '\0';
+    snprintf(out, out_cap, "%s", view);
+    view[0] = '\0';
+    UnmapViewOfFile(view);
+}
 
 static gboolean win32_ipc_wake_idle(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
-    if (ctx && ctx->running && ctx->win) {
-        ctx->show_generation++;
-        ctx->clip_fallback_hold = false;
-        if (ctx->clip_fallback_timeout_id) {
-            g_source_remove(ctx->clip_fallback_timeout_id);
-            ctx->clip_fallback_timeout_id = 0;
+    if (!ctx || !ctx->running || !ctx->win) return G_SOURCE_REMOVE;
+    char arg[512];
+    win32_take_wake_payload(arg, sizeof(arg));
+
+    bool is_toggle = (arg[0] == '\0' || strcmp(arg, "__toggle__") == 0);
+    bool is_snips = (strcmp(arg, "snippets") == 0);
+    if (is_toggle && gtk_widget_get_visible(ctx->win)) {
+        hide_window_to_bg(ctx);
+        return G_SOURCE_REMOVE;
+    }
+    if (is_snips && gtk_widget_get_visible(ctx->win)
+        && strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
+        hide_window_to_bg(ctx);
+        return G_SOURCE_REMOVE;
+    }
+
+    const char *req_page = NULL;
+    const char *req_query = NULL;
+    char page_buf[32] = {0};
+    if (is_snips) {
+        req_page = "snippets";
+    } else if (strncmp(arg, "page:", 5) == 0) {
+        const char *p = arg + 5;
+        if (strcmp(p, "emoji") == 0 || strcmp(p, "kaomoji") == 0
+            || strcmp(p, "symbols") == 0 || strcmp(p, "gifs") == 0
+            || strcmp(p, "snippets") == 0) {
+            req_page = p;
         }
-        if (ctx->bg_trim_id) {
-            g_source_remove(ctx->bg_trim_id);
-            ctx->bg_trim_id = 0;
+    } else if (strncmp(arg, "query:", 6) == 0) {
+        const char *rest = arg + 6;
+        const char *tab = strchr(rest, '\t');
+        if (tab) {
+            size_t plen = (size_t)(tab - rest);
+            if (plen < sizeof(page_buf)) {
+                memcpy(page_buf, rest, plen);
+                page_buf[plen] = '\0';
+                if (strcmp(page_buf, "emoji") == 0 || strcmp(page_buf, "kaomoji") == 0
+                    || strcmp(page_buf, "symbols") == 0 || strcmp(page_buf, "gifs") == 0
+                    || strcmp(page_buf, "snippets") == 0) {
+                    req_page = page_buf;
+                }
+            }
+            req_query = tab + 1;
+        } else {
+            req_query = rest;
         }
-        ctx->search_active = true;
-        ctx->esc_cleared_search = false;
+    } else if (strcmp(arg, "emoji") == 0 || strcmp(arg, "kaomoji") == 0
+        || strcmp(arg, "symbols") == 0 || strcmp(arg, "gifs") == 0) {
+        req_page = arg;
+    }
+
+    ctx->show_generation++;
+    ctx->clip_fallback_hold = false;
+    if (ctx->clip_fallback_timeout_id) {
+        g_source_remove(ctx->clip_fallback_timeout_id);
+        ctx->clip_fallback_timeout_id = 0;
+    }
+    if (ctx->bg_trim_id) {
+        g_source_remove(ctx->bg_trim_id);
+        ctx->bg_trim_id = 0;
+    }
+    if (req_page && req_page[0]) {
+        switch_to_page(ctx, req_page);
+    }
+    ctx->search_active = true;
+    ctx->esc_cleared_search = false;
+    if (!gtk_widget_get_visible(ctx->win)) {
         emocon_prepare_show_pos(ctx);
         gtk_widget_set_visible(ctx->win, TRUE);
-        gtk_window_present(GTK_WINDOW(ctx->win));
-        if (ctx->search_entry) {
+    }
+    gtk_window_present(GTK_WINDOW(ctx->win));
+    if (ctx->search_entry) {
+        if (req_query && req_query[0]) {
+            gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), req_query);
+            gtk_editable_set_position(GTK_EDITABLE(ctx->search_entry), -1);
+        } else {
             gtk_widget_grab_focus(ctx->search_entry);
             gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
         }
-        if (!ctx->tick_id) {
-            ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
-        }
-        if (ctx->view_needs_reload && !ctx->in_settings && !ctx->in_shortcuts) {
-            ctx->view_needs_reload = false;
-            emocon_request_view(ctx, false);
-        }
+    }
+    if (!ctx->tick_id) {
+        ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
+    }
+    if (ctx->view_needs_reload && !ctx->in_settings && !ctx->in_shortcuts) {
+        ctx->view_needs_reload = false;
+        emocon_request_view(ctx, false);
     }
     return G_SOURCE_REMOVE;
 }
@@ -4011,6 +4084,7 @@ static void start_win32_ipc_listener(AppCtx *ctx) {
     g_win32_stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_win32_quit_ev = CreateEventW(NULL, FALSE, FALSE, L"Local\\EmoconQuitEvent");
     g_win32_wake_ev = CreateEventW(NULL, FALSE, FALSE, L"Local\\EmoconWakeEvent");
+    g_win32_payload_map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 1024, L"Local\\EmoconWakePayload");
     if (g_win32_stop_ev && g_win32_quit_ev && g_win32_wake_ev) {
         g_win32_ipc_thread = CreateThread(NULL, 0, win32_ipc_thread_proc, ctx, 0, NULL);
     }
@@ -4023,6 +4097,7 @@ static void stop_win32_ipc_listener(void) {
         CloseHandle(g_win32_ipc_thread);
         g_win32_ipc_thread = NULL;
     }
+    if (g_win32_payload_map) { CloseHandle(g_win32_payload_map); g_win32_payload_map = NULL; }
     if (g_win32_wake_ev) { CloseHandle(g_win32_wake_ev); g_win32_wake_ev = NULL; }
     if (g_win32_quit_ev) { CloseHandle(g_win32_quit_ev); g_win32_quit_ev = NULL; }
     if (g_win32_stop_ev) { CloseHandle(g_win32_stop_ev); g_win32_stop_ev = NULL; }
@@ -4376,7 +4451,7 @@ uint64_t emocon_host_acquire_instance_lock(const uint8_t *lock_path, size_t lock
         return 2;
     }
     g_free(parent);
-    int fd = open(p, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    int fd = open(p, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
     g_free(p);
     if (fd < 0) return 2;
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
@@ -4653,6 +4728,20 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
     }
     bool ok = false;
     if (ev) {
+        if (!is_quit) {
+            HANDLE fm = OpenFileMappingW(FILE_MAP_WRITE, FALSE, L"Local\\EmoconWakePayload");
+            if (fm) {
+                char *view = (char *)MapViewOfFile(fm, FILE_MAP_WRITE, 0, 0, 1024);
+                if (view) {
+                    size_t n = strlen(send_s);
+                    if (n >= 512) n = 511;
+                    if (n > 0) memcpy(view, send_s, n);
+                    view[n] = '\0';
+                    UnmapViewOfFile(view);
+                }
+                CloseHandle(fm);
+            }
+        }
         ok = SetEvent(ev) != 0;
         CloseHandle(ev);
     }
@@ -4665,7 +4754,9 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
 }
 
 /* Returns bitmask: bit 0 = text-input-v3 available, bit 1 = virtual keyboard paste available,
- * bit 2 = legacy bridge Ping() responded without Capabilities() (reload GNOME Shell to verify). */
+ * bit 2 = legacy bridge Ping() responded without Capabilities() (reload GNOME Shell to verify),
+ * bit 3 = ProtocolVersion() >= 2 verified (target-aware bridge),
+ * bit 4 = outdated v1 bridge (Capabilities() present but ProtocolVersion() < 2 / absent). */
 uint64_t emocon_host_check_bridge_ready(void) {
 #ifdef __linux__
     if (!getenv("WAYLAND_DISPLAY")) return 0;
@@ -4682,8 +4773,26 @@ uint64_t emocon_host_check_bridge_ready(void) {
         gboolean has_im = FALSE, has_seat = FALSE;
         g_variant_get(caps, "(bb)", &has_im, &has_seat);
         g_variant_unref(caps);
+        uint64_t bits = (has_im ? 1ULL : 0ULL) | (has_seat ? 2ULL : 0ULL);
+        GError *verr = NULL;
+        GVariant *pv = g_dbus_connection_call_sync(
+            bus, "io.github.reneromero08.Emocon.Bridge",
+            "/io/github/reneromero08/Emocon/Bridge",
+            "io.github.reneromero08.Emocon.Bridge",
+            "ProtocolVersion", NULL, G_VARIANT_TYPE("(u)"),
+            G_DBUS_CALL_FLAGS_NO_AUTO_START, 200, NULL, &verr);
+        if (!verr && pv) {
+            guint32 ver = 0;
+            g_variant_get(pv, "(u)", &ver);
+            g_variant_unref(pv);
+            if (ver >= 2) bits |= 8ULL;
+            else bits |= 16ULL;
+        } else {
+            if (verr) g_error_free(verr);
+            bits |= 16ULL;
+        }
         g_object_unref(bus);
-        return (has_im ? 1ULL : 0ULL) | (has_seat ? 2ULL : 0ULL);
+        return bits;
     }
     if (err) g_error_free(err);
     err = NULL;
@@ -4708,6 +4817,11 @@ uint64_t emocon_host_check_bridge_ready(void) {
 #else
     return 0;
 #endif
+}
+
+uint64_t emocon_host_hotkey_status(void) {
+    int st = emocon_bridge_hotkey_status();
+    return st > 0 ? (uint64_t)st : 0ULL;
 }
 
 uint64_t emocon_host_check_ibus_ready(void) {
@@ -5120,11 +5234,23 @@ uint64_t emocon_host_take_cmd(uint64_t handle, uint8_t *out, size_t cap) {
 }
 
 static uint64_t parse_strict_req_id(const char *s) {
-    if (!s || *s < '0' || *s > '9') return 0;
+    /* Canonical positive unsigned 64-bit decimal only: no sign, whitespace, leading zeros, or overflow. */
+    if (!s || *s < '1' || *s > '9') return 0;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+    }
+    errno = 0;
     char *endp = NULL;
     unsigned long long v = strtoull(s, &endp, 10);
-    if (!endp || *endp != '\0' || v == 0) return 0;
+    if (errno == ERANGE || !endp || *endp != '\0' || v == 0) return 0;
     return (uint64_t)v;
+}
+
+static bool parse_strict_bool01(const char *s, bool *out) {
+    if (!s || !out) return false;
+    if (s[0] == '0' && s[1] == '\0') { *out = false; return true; }
+    if (s[0] == '1' && s[1] == '\0') { *out = true; return true; }
+    return false;
 }
 
 void emocon_host_apply_response(
@@ -5189,20 +5315,29 @@ void emocon_host_apply_response(
         }
     }
     else if (strcmp(kind, "GIF_DELIVER_FILE_TRACKED") == 0) {
-        /* Format: <req_id>\t<close>\t<restore>\t<path> — req_id is ALWAYS field 0 so embedded tabs
-         * in <path> can NEVER lose target identity or fall back to untracked delivery! */
+        /* Format: <req_id>\t<close>\t<restore>\t<path> — validate ALL header fields BEFORE
+         * consuming req_id so malformed headers never silently drop or misroute a live request,
+         * and preserve literal tabs inside the final <path> payload! */
         char *t1 = strchr(buf, '\t');
-        if (t1) {
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+        if (t1 && t2 && t3) {
             *t1 = '\0';
+            *t2 = '\0';
+            *t3 = '\0';
             uint64_t req_id = parse_strict_req_id(buf);
-            uint64_t dl_tok = 0, dl_gen = 0;
-            bool had_req = (req_id > 0) && emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen);
-            char *t2 = strchr(t1 + 1, '\t');
-            char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
-            if (had_req && t2 && t3
-                && dl_gen == ctx->show_generation
-                && ctx->win && gtk_widget_get_visible(ctx->win)) {
-                emocon_deliver_gif_file_for_target(ctx, t3 + 1, t1[1] == '1', t2[1] == '1', true, dl_tok);
+            bool close_flag = false, restore_flag = false;
+            const char *path = t3 + 1;
+            if (req_id > 0
+                && parse_strict_bool01(t1 + 1, &close_flag)
+                && parse_strict_bool01(t2 + 1, &restore_flag)
+                && path[0] != '\0') {
+                uint64_t dl_tok = 0, dl_gen = 0;
+                if (emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen)
+                    && dl_gen == ctx->show_generation
+                    && ctx->win && gtk_widget_get_visible(ctx->win)) {
+                    emocon_deliver_gif_file_for_target(ctx, path, close_flag, restore_flag, true, dl_tok);
+                }
             }
         }
     }
@@ -5213,19 +5348,25 @@ void emocon_host_apply_response(
         }
     }
     else if (strcmp(kind, "GIF_DELIVER_URL_TRACKED") == 0) {
-        /* Format: <req_id>\t<close>\t<url> — req_id is ALWAYS field 0 so embedded tabs in <url>
-         * can NEVER lose target identity or fall back to untracked delivery! */
+        /* Format: <req_id>\t<close>\t<url> — validate ALL header fields BEFORE consuming req_id,
+         * preserving literal tabs in the final <url> payload! */
         char *t1 = strchr(buf, '\t');
-        if (t1) {
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        if (t1 && t2) {
             *t1 = '\0';
+            *t2 = '\0';
             uint64_t req_id = parse_strict_req_id(buf);
-            uint64_t dl_tok = 0, dl_gen = 0;
-            bool had_req = (req_id > 0) && emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen);
-            char *t2 = strchr(t1 + 1, '\t');
-            if (had_req && t2
-                && dl_gen == ctx->show_generation
-                && ctx->win && gtk_widget_get_visible(ctx->win)) {
-                emocon_deliver_text_for_target(ctx, t2 + 1, t1[1] == '1', true, dl_tok);
+            bool close_flag = false;
+            const char *url = t2 + 1;
+            if (req_id > 0
+                && parse_strict_bool01(t1 + 1, &close_flag)
+                && url[0] != '\0') {
+                uint64_t dl_tok = 0, dl_gen = 0;
+                if (emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen)
+                    && dl_gen == ctx->show_generation
+                    && ctx->win && gtk_widget_get_visible(ctx->win)) {
+                    emocon_deliver_text_for_target(ctx, url, close_flag, true, dl_tok);
+                }
             }
         }
     }
