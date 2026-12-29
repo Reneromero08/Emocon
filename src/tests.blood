@@ -3242,6 +3242,85 @@ test "transactional_snippet_persistence_and_tab_backup_paths" {
     }
 }
 
+test "gif_provider_credential_isolation_and_backup_stripping" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-gif-prov-"
+        tmp.push(pid)
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let _ = try { std.sys.Fs.make_dir_all(clip_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(gif_dir)? } catch { std.sys.IoError { .. } => () }
+
+        let cfg = sanitize_config(Config {})
+        let clip_idx = ClipIndex {}
+        let gif_idx = GifIndex {}
+        let undo_st = UndoState {}
+
+        // 1. Save synthetic GIPHY key via atomic SET_GIF_PROVIDER_KEY
+        let (k1, p1) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET_GIF_PROVIDER_KEY\tgiphy\tSYNTH_GIPHY_KEY_111"))
+        assert k1 == "GIF_PROVIDER_STATE" && p1.starts_with("giphy\t0\t1\t")
+        let (qk1, qp1) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t1\t0"))
+        assert qk1 == "GIF_HTTP_SEARCH" && qp1.contains("api.giphy.com") && qp1.contains("SYNTH_GIPHY_KEY_111")
+
+        // 2. Switch to KLIPY without a KLIPY key -> MUST NEVER transmit SYNTH_GIPHY_KEY_111 to KLIPY!
+        let (k2, p2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET_GIF_PROVIDER_ONLY\tklipy"))
+        assert k2 == "GIF_PROVIDER_STATE" && p2.starts_with("klipy\t0\t1\t")
+        let (qk2, qp2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t2\t0"))
+        assert qk2 == "STATUS" && !qp2.contains("SYNTH_GIPHY_KEY_111")
+        assert active_gif_api_key(cfg).is_empty()
+
+        // 3. Save a separate synthetic KLIPY key -> KLIPY uses ONLY KLIPY key, GIPHY retains ONLY GIPHY key!
+        let (k3, p3) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET_GIF_PROVIDER_KEY\tklipy\tSYNTH_KLIPY_KEY_222"))
+        assert k3 == "GIF_PROVIDER_STATE" && p3.starts_with("klipy\t1\t1\t")
+        let (qk3, qp3) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tdog\t\t3\t0"))
+        assert qk3 == "GIF_HTTP_SEARCH" && qp3.contains("api.klipy.com") && qp3.contains("SYNTH_KLIPY_KEY_222") && !qp3.contains("SYNTH_GIPHY_KEY_111")
+
+        // 4. Switch back to GIPHY -> uses ONLY GIPHY key (never KLIPY key!)
+        let (k4, p4) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET_GIF_PROVIDER_ONLY\tgiphy"))
+        assert k4 == "GIF_PROVIDER_STATE" && p4.starts_with("giphy\t1\t1\t")
+        let (qk4, qp4) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tdog\t\t4\t0"))
+        assert qk4 == "GIF_HTTP_SEARCH" && qp4.contains("api.giphy.com") && qp4.contains("SYNTH_GIPHY_KEY_111") && !qp4.contains("SYNTH_KLIPY_KEY_222")
+
+        // 5. Raw encode_config_kv never exposes plaintext API keys to C memory!
+        let kv_s = try { encode_config_kv(cfg).to_str()? } catch { std.Malformed { .. } => "" }
+        assert kv_s.contains("klipy_key_saved=1") && kv_s.contains("giphy_key_saved=1")
+        assert !kv_s.contains("SYNTH_GIPHY_KEY_111") && !kv_s.contains("SYNTH_KLIPY_KEY_222")
+
+        // 6. Exported backup strips ALL provider API keys!
+        let bak = std.path.join(tmp, "backup_stripped.json")
+        let _ = try { export_backup(cfg, bak)? } catch { std.sys.IoError { .. } => () }
+        let bak_raw = try { std.sys.Fs.read_text(bak)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        assert !bak_raw.contains("SYNTH_GIPHY_KEY_111") && !bak_raw.contains("SYNTH_KLIPY_KEY_222")
+
+        // 7. Re-importing stripped backup preserves BOTH local isolated keys without cross-contamination!
+        let reimp = try { import_backup_to(bak, cfg_path)? } catch {
+            std.sys.IoError { .. } => Config {},
+            std.Malformed { .. } => Config {},
+            std.json.Bad { .. } => Config {},
+        }
+        assert reimp.giphy_api_key == "SYNTH_GIPHY_KEY_111"
+        assert reimp.klipy_api_key == "SYNTH_KLIPY_KEY_222"
+
+        // 8. Removing GIPHY key leaves KLIPY key intact and disables GIPHY online queries!
+        let (k5, p5) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET_GIF_PROVIDER_KEY\tgiphy\t"))
+        assert k5 == "GIF_PROVIDER_STATE" && p5.starts_with("giphy\t1\t0\t")
+        let (qk5, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tdog\t\t5\t0"))
+        assert qk5 == "STATUS"
+        assert cfg.klipy_api_key == "SYNTH_KLIPY_KEY_222"
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

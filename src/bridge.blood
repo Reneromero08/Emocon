@@ -231,11 +231,15 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("clipboard_enabled="); b.push_str(if cfg.clipboard_enabled { "1\n" } else { "0\n" })
     b.push_str("clipboard_clear_on_startup="); b.push_str(if cfg.clipboard_clear_on_startup { "1\n" } else { "0\n" })
     b.push_str("clipboard_auto_gif_url="); b.push_str(if cfg.clipboard_auto_gif_url { "1\n" } else { "0\n" })
+    b.push_str("clipboard_notice_seen="); b.push_str(if cfg.clipboard_notice_seen { "1\n" } else { "0\n" })
     b.push_str("gif_paste_mode="); b.push_str(cfg.gif_paste_mode); b.push_str("\n")
     b.push_str("gif_animate_mode="); b.push_str(cfg.gif_animate_mode); b.push_str("\n")
     b.push_str("gif_restore_clipboard="); b.push_str(if cfg.gif_restore_clipboard { "1\n" } else { "0\n" })
     b.push_str("gif_provider="); b.push_str(cfg.gif_provider); b.push_str("\n")
-    b.push_str("gif_api_key="); b.push_str(escape_tsv(cfg.gif_api_key)); b.push_str("\n")
+    let k_saved = !cfg.klipy_api_key.trim().is_empty() || (cfg.gif_provider == "klipy" && !cfg.gif_api_key.trim().is_empty())
+    let g_saved = !cfg.giphy_api_key.trim().is_empty() || (cfg.gif_provider == "giphy" && !cfg.gif_api_key.trim().is_empty())
+    b.push_str("klipy_key_saved="); b.push_str(if k_saved { "1\n" } else { "0\n" })
+    b.push_str("giphy_key_saved="); b.push_str(if g_saved { "1\n" } else { "0\n" })
     b.push_str("gif_content_filter="); b.push_str(cfg.gif_content_filter); b.push_str("\n")
     b.push_str("tone_index="); b.push_u64(cfg.tone_index); b.push_str("\n")
     if cfg.window_w is .Some(w) { b.push_str("window_w="); b.push_u64(w); b.push_str("\n") }
@@ -259,7 +263,7 @@ pub fn build_chips_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, gif_i
         if !gif_idx.trash.is_empty() && seen.insert("Trash") {
             b.push_str("Trash\n")
         }
-        if !cfg.gif_api_key.trim().is_empty() && seen.insert("Online") {
+        if !active_gif_api_key(cfg).is_empty() && seen.insert("Online") {
             b.push_str("Online\n")
         }
         let gcats: Vec<str> = ["Reactions", "Hype", "Memes", "Code", "Custom"]
@@ -692,7 +696,7 @@ pub fn build_view_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, clip_d
         }
     } else if page == "gifs" {
         b.push_str("T\t0\n")
-        let has_api = !cfg.gif_api_key.trim().is_empty()
+        let has_api = !active_gif_api_key(cfg).is_empty()
         if !q.is_empty() {
             let ghits = search_gif_items(gif_idx, q)
             let want_online = has_api && (cat_name.is_empty() || cat_name == "All" || cat_name == "Online")
@@ -839,6 +843,8 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         cfg.clipboard_clear_on_startup = (val == "1" || val == "true")
     } else if key == "clipboard_auto_gif_url" {
         cfg.clipboard_auto_gif_url = (val == "1" || val == "true")
+    } else if key == "clipboard_notice_seen" {
+        cfg.clipboard_notice_seen = (val == "1" || val == "true")
     } else if key == "gif_paste_mode" {
         cfg.gif_paste_mode = val.clone()
     } else if key == "gif_animate_mode" {
@@ -846,9 +852,27 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
     } else if key == "gif_restore_clipboard" {
         cfg.gif_restore_clipboard = (val == "1" || val == "true")
     } else if key == "gif_provider" {
-        cfg.gif_provider = val.clone()
+        // Preserve any legacy gif_api_key into the OLD provider's isolated slot before switching
+        let old_key = cfg.gif_api_key.trim()
+        if !old_key.is_empty() {
+            if cfg.gif_provider == "giphy" && cfg.giphy_api_key.trim().is_empty() {
+                cfg.giphy_api_key = old_key
+            } else if cfg.gif_provider == "klipy" && cfg.klipy_api_key.trim().is_empty() {
+                cfg.klipy_api_key = old_key
+            }
+        }
+        let next_p = if val == "giphy" { "giphy" } else { "klipy" }
+        cfg.gif_provider = next_p
+        // NEVER carry the old provider's key onto the newly selected provider!
+        cfg.gif_api_key = if cfg.gif_provider == "giphy" { cfg.giphy_api_key.trim() } else { cfg.klipy_api_key.trim() }
     } else if key == "gif_api_key" {
-        cfg.gif_api_key = unescape_tsv(val).trim()
+        let k = unescape_tsv(val).trim()
+        if cfg.gif_provider == "giphy" {
+            cfg.giphy_api_key = k.clone()
+        } else {
+            cfg.klipy_api_key = k.clone()
+        }
+        cfg.gif_api_key = k
     } else if key == "gif_content_filter" {
         cfg.gif_content_filter = val.clone()
     } else if key == "recent_limit" {
@@ -1192,6 +1216,91 @@ pub fn handle_host_cmd(
             p
         }
         return reply_str("PIN", if pinned { "1" } else { "0" })
+    } else if op == "SET_GIF_PROVIDER_KEY" && parts.len() >= 3 {
+        if undo_st.config_read_only {
+            return reply_str("STATUS", "Read-only recovery mode: fix or reset config.json before saving settings")
+        }
+        let prev_prov = cfg.gif_provider.clone()
+        let prev_api = cfg.gif_api_key.clone()
+        let prev_k = cfg.klipy_api_key.clone()
+        let prev_g = cfg.giphy_api_key.clone()
+        // Preserve any legacy key into its original provider first
+        let old_k = cfg.gif_api_key.trim()
+        if !old_k.is_empty() {
+            if cfg.gif_provider == "giphy" && cfg.giphy_api_key.trim().is_empty() {
+                cfg.giphy_api_key = old_k
+            } else if cfg.gif_provider == "klipy" && cfg.klipy_api_key.trim().is_empty() {
+                cfg.klipy_api_key = old_k
+            }
+        }
+        let target_p = if parts[1] == "giphy" { "giphy" } else { "klipy" }
+        let new_key = unescape_tsv(parts[2]).trim()
+        cfg.gif_provider = target_p
+        if cfg.gif_provider == "giphy" {
+            cfg.giphy_api_key = new_key.clone()
+        } else {
+            cfg.klipy_api_key = new_key.clone()
+        }
+        cfg.gif_api_key = new_key.clone()
+        if !persist_config_ok(cfg, cfg_path, undo_st) {
+            cfg.gif_provider = move prev_prov
+            cfg.gif_api_key = move prev_api
+            cfg.klipy_api_key = move prev_k
+            cfg.giphy_api_key = move prev_g
+            return reply_str("STATUS", "Couldn't save GIF provider settings")
+        }
+        online_gif_cache_clear(mut undo_st.gif_online_cache)
+        undo_st.gif_cache_gen += 1
+        let k_s = if !cfg.klipy_api_key.trim().is_empty() { "1" } else { "0" }
+        let g_s = if !cfg.giphy_api_key.trim().is_empty() { "1" } else { "0" }
+        let is_giphy = (cfg.gif_provider == "giphy")
+        let msg = if !new_key.is_empty() {
+            let m = if is_giphy { "GIPHY" } else { "KLIPY" }
+            m.push(" online GIF search enabled ✓")
+            m
+        } else {
+            let m = if is_giphy { "GIPHY" } else { "KLIPY" }
+            m.push(" API key removed (local vault only)")
+            m
+        }
+        let resp = cfg.gif_provider.clone()
+        resp.push("\t"); resp.push(k_s); resp.push("\t"); resp.push(g_s); resp.push("\t"); resp.push(msg)
+        return reply_str("GIF_PROVIDER_STATE", resp)
+    } else if op == "SET_GIF_PROVIDER_ONLY" && parts.len() >= 2 {
+        if undo_st.config_read_only {
+            return reply_str("STATUS", "Read-only recovery mode: fix or reset config.json before saving settings")
+        }
+        let prev_prov = cfg.gif_provider.clone()
+        let prev_api = cfg.gif_api_key.clone()
+        let prev_k = cfg.klipy_api_key.clone()
+        let prev_g = cfg.giphy_api_key.clone()
+        apply_setting(mut cfg, "gif_provider", parts[1])
+        if !persist_config_ok(cfg, cfg_path, undo_st) {
+            cfg.gif_provider = move prev_prov
+            cfg.gif_api_key = move prev_api
+            cfg.klipy_api_key = move prev_k
+            cfg.giphy_api_key = move prev_g
+            return reply_str("STATUS", "Couldn't save GIF provider settings")
+        }
+        online_gif_cache_clear(mut undo_st.gif_online_cache)
+        undo_st.gif_cache_gen += 1
+        let k_s = if !cfg.klipy_api_key.trim().is_empty() { "1" } else { "0" }
+        let g_s = if !cfg.giphy_api_key.trim().is_empty() { "1" } else { "0" }
+        let pname = if cfg.gif_provider == "giphy" { "GIPHY" } else { "KLIPY" }
+        let msg = if !active_gif_api_key(cfg).is_empty() {
+            let m = "Switched online GIF search to "
+            m.push(pname)
+            m.push(" ✓")
+            m
+        } else {
+            let m = "Selected "
+            m.push(pname)
+            m.push(" (add an API key to enable online search)")
+            m
+        }
+        let resp = cfg.gif_provider.clone()
+        resp.push("\t"); resp.push(k_s); resp.push("\t"); resp.push(g_s); resp.push("\t"); resp.push(msg)
+        return reply_str("GIF_PROVIDER_STATE", resp)
     } else if op == "SET" && parts.len() >= 3 {
         if parts[1] == "clear_clipboard" {
             clear_clip_history(clip_dir, mut clip_idx)
@@ -2095,7 +2204,7 @@ pub fn handle_host_cmd(
         if online_gif_cache_lookup(mut undo_st.gif_online_cache, key, std.sys.Clock.now()) is .Some(hit) {
             return reply_bytes("GIF_ONLINE_RESULTS", format_online_gif_reply(seq, app, hit.next_cursor, hit.rows_tsv))
         }
-        let url = build_online_gif_url_page(cfg.gif_provider, cfg.gif_api_key, q, cfg.gif_content_filter, ONLINE_GIF_PAGE_LIMIT, cur)
+        let url = build_online_gif_url_page(cfg.gif_provider, active_gif_api_key(cfg), q, cfg.gif_content_filter, ONLINE_GIF_PAGE_LIMIT, cur)
         if url.is_empty() {
             return reply_str("STATUS", "Add a KLIPY or GIPHY key in Settings for online search (or + Add local/URL GIFs)")
         }
@@ -2136,7 +2245,7 @@ pub fn handle_host_cmd(
         }
         let page = if prov == "giphy" { parse_giphy_page(raw_json) } else { parse_klipy_page(raw_json) }
         let rows_tsv = format_online_gif_rows_tsv(page.hits.view_of())
-        if !rows_tsv.is_empty() && parts.len() >= 6 && prov == cfg.gif_provider && !cfg.gif_api_key.trim().is_empty() {
+        if !rows_tsv.is_empty() && parts.len() >= 6 && prov == cfg.gif_provider && !active_gif_api_key(cfg).is_empty() {
             let q = unescape_tsv(parts[5])
             let cur = if parts.len() >= 7 { unescape_tsv(parts[6]) } else { "" }
             let key = make_online_gif_cache_key(prov, cfg.gif_content_filter, q, cur)

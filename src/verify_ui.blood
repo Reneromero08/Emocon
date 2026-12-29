@@ -505,6 +505,7 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process,
     let cfg = sanitize_config(Config {
         gif_provider: "giphy",
         gif_api_key: "fixture-saved-key-not-rendered",
+        clipboard_notice_seen: true,
     })
     add_text_snippet(
         mut cfg,

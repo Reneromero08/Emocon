@@ -43,12 +43,15 @@ pub struct Config {
     pub clipboard_enabled: bool = true
     pub clipboard_clear_on_startup: bool = false
     pub clipboard_auto_gif_url: bool = false
+    pub clipboard_notice_seen: bool = false
     pub clipboard_limit: u64 = 25
     pub gif_paste_mode: str = "file"
     pub gif_animate_mode: str = "visible"
     pub gif_restore_clipboard: bool = true
     pub gif_provider: str = "klipy"
     pub gif_api_key: str = ""
+    pub klipy_api_key: str = ""
+    pub giphy_api_key: str = ""
     pub gif_content_filter: str = "medium"
     pub window_x: Option<i64> = .None
     pub window_y: Option<i64> = .None
@@ -121,7 +124,18 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     if cfg.gif_content_filter != "off" && cfg.gif_content_filter != "low" && cfg.gif_content_filter != "medium" && cfg.gif_content_filter != "high" {
         cfg.gif_content_filter = "medium"
     }
+    cfg.klipy_api_key = cfg.klipy_api_key.trim()
+    cfg.giphy_api_key = cfg.giphy_api_key.trim()
     cfg.gif_api_key = cfg.gif_api_key.trim()
+    // One-way migration of legacy single gif_api_key into the active provider's isolated slot
+    if !cfg.gif_api_key.is_empty() {
+        if cfg.gif_provider == "giphy" && cfg.giphy_api_key.is_empty() {
+            cfg.giphy_api_key = cfg.gif_api_key.clone()
+        } else if cfg.gif_provider == "klipy" && cfg.klipy_api_key.is_empty() {
+            cfg.klipy_api_key = cfg.gif_api_key.clone()
+        }
+    }
+    cfg.gif_api_key = active_gif_api_key(cfg)
     if cfg.window_w is .Some(w) {
         cfg.window_w = .Some(std.num.clamp(w, 320, 1200))
     }
@@ -374,10 +388,25 @@ pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { std.sy
     save_config_to(cfg, config_path())?
 }
 
+pub fn active_gif_api_key(cfg: Config) -> str {
+    if cfg.gif_provider == "giphy" {
+        let g = cfg.giphy_api_key.trim()
+        if !g.is_empty() { return g }
+        if cfg.klipy_api_key.trim().is_empty() { return cfg.gif_api_key.trim() }
+        return ""
+    }
+    let k = cfg.klipy_api_key.trim()
+    if !k.is_empty() { return k }
+    if cfg.giphy_api_key.trim().is_empty() { return cfg.gif_api_key.trim() }
+    ""
+}
+
 pub fn export_backup(cfg: Config, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    // Strip local GIF API key so shareable backups never leak personal credentials
+    // Strip ALL local GIF provider API keys so shareable backups never leak personal credentials
     let safe = cfg.clone()
     safe.gif_api_key = ""
+    safe.klipy_api_key = ""
+    safe.giphy_api_key = ""
     save_config_to(safe, path)?
 }
 
@@ -385,13 +414,22 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
     let raw = std.sys.Fs.read_text(src_path)?
     let decoded = std.json.decode<Config>(raw)?
     let clean = sanitize_config(move decoded)
-    if clean.gif_api_key.is_empty() {
+    if clean.gif_api_key.is_empty() && clean.klipy_api_key.is_empty() && clean.giphy_api_key.is_empty() {
         let existing = load_config_from(dst_cfg_path)
+        clean.klipy_api_key = existing.klipy_api_key.clone()
+        clean.giphy_api_key = existing.giphy_api_key.clone()
         if !existing.gif_api_key.is_empty() {
-            // Keep the local API key paired with its matching provider so a GIPHY key is never sent to KLIPY (or vice versa)
-            clean.gif_api_key = existing.gif_api_key
-            clean.gif_provider = existing.gif_provider
+            if existing.gif_provider == "giphy" && clean.giphy_api_key.is_empty() {
+                clean.giphy_api_key = existing.gif_api_key.clone()
+            } else if existing.gif_provider == "klipy" && clean.klipy_api_key.is_empty() {
+                clean.klipy_api_key = existing.gif_api_key.clone()
+            }
         }
+        // Keep the local active provider when the backup had no keys and the imported provider has no key
+        if active_gif_api_key(clean).is_empty() && !active_gif_api_key(existing).is_empty() {
+            clean.gif_provider = existing.gif_provider.clone()
+        }
+        clean.gif_api_key = active_gif_api_key(clean)
     }
     save_config_to(clean, dst_cfg_path)?
     clean

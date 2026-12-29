@@ -254,12 +254,14 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->clipboard_enabled = true;
     ctx->clipboard_clear_on_startup = false;
     ctx->clipboard_auto_gif_url = false;
+    ctx->clipboard_notice_seen = false;
     snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "file");
     snprintf(ctx->gif_animate_mode, sizeof(ctx->gif_animate_mode), "visible");
     ctx->gif_restore_clipboard = true;
     snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "klipy");
-    g_free(ctx->gif_api_key);
-    ctx->gif_api_key = g_strdup("");
+    snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "klipy");
+    ctx->klipy_key_saved = false;
+    ctx->giphy_key_saved = false;
     ctx->config_read_only = false;
     g_free(ctx->config_recovery_msg);
     ctx->config_recovery_msg = NULL;
@@ -303,14 +305,16 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "clipboard_enabled") == 0) ctx->clipboard_enabled = (strcmp(v, "1") == 0);
         else if (strcmp(k, "clipboard_clear_on_startup") == 0) ctx->clipboard_clear_on_startup = (strcmp(v, "1") == 0);
         else if (strcmp(k, "clipboard_auto_gif_url") == 0) ctx->clipboard_auto_gif_url = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "clipboard_notice_seen") == 0) ctx->clipboard_notice_seen = (strcmp(v, "1") == 0);
         else if (strcmp(k, "gif_paste_mode") == 0) snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "%s", v);
         else if (strcmp(k, "gif_animate_mode") == 0) snprintf(ctx->gif_animate_mode, sizeof(ctx->gif_animate_mode), "%s", v);
         else if (strcmp(k, "gif_restore_clipboard") == 0) ctx->gif_restore_clipboard = (strcmp(v, "1") == 0);
-        else if (strcmp(k, "gif_provider") == 0) snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "%s", v);
-        else if (strcmp(k, "gif_api_key") == 0) {
-            g_free(ctx->gif_api_key);
-            ctx->gif_api_key = emocon_unescape_tsv(v);
+        else if (strcmp(k, "gif_provider") == 0) {
+            snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "%s", v);
+            snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "%s", v);
         }
+        else if (strcmp(k, "klipy_key_saved") == 0) ctx->klipy_key_saved = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "giphy_key_saved") == 0) ctx->giphy_key_saved = (strcmp(v, "1") == 0);
         else if (strcmp(k, "gif_content_filter") == 0) snprintf(ctx->gif_content_filter, sizeof(ctx->gif_content_filter), "%s", v);
         else if (strcmp(k, "recent_limit") == 0) ctx->recent_limit = atoi(v);
         else if (strcmp(k, "tone_index") == 0) ctx->tone_index = atoi(v);
@@ -1762,6 +1766,34 @@ static void on_empty_gif_trash_pill(GtkButton *btn, gpointer data) {
     gtk_label_set_text(GTK_LABEL(ctx->footer_label), "GIF Trash emptied");
 }
 
+static void on_clip_notice_dismiss(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    ctx->clipboard_notice_seen = true;
+    emocon_set_setting(ctx, "clipboard_notice_seen", "1");
+    emocon_request_view(ctx, true);
+}
+
+static void on_clip_notice_turn_off(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    ctx->clipboard_enabled = false;
+    ctx->clipboard_notice_seen = true;
+    emocon_set_setting(ctx, "clipboard_enabled", "0");
+    emocon_set_setting(ctx, "clipboard_notice_seen", "1");
+    emocon_sync_settings_ui(ctx);
+    emocon_request_view(ctx, false);
+    if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard history turned off");
+}
+
+static void on_clip_notice_manage(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    ctx->clipboard_notice_seen = true;
+    emocon_set_setting(ctx, "clipboard_notice_seen", "1");
+    emocon_show_settings_tab(ctx, "media");
+}
+
 static void on_clear_clip_pill(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
@@ -2306,8 +2338,9 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 g_signal_connect(add_pill, "clicked", G_CALLBACK(on_add_text_snippet_pill), ctx);
                 gtk_box_append(GTK_BOX(hdr), add_pill);
             } else if (strcmp(skind, "clip") == 0) {
-                GtkWidget *clr_pill = gtk_button_new_with_label("Clear");
+                GtkWidget *clr_pill = gtk_button_new_with_label("Clear unpinned");
                 gtk_widget_add_css_class(clr_pill, "emocon-action-pill");
+                gtk_widget_set_tooltip_text(clr_pill, "Clear unpinned clipboard history (pinned items & Trash kept)");
                 gtk_widget_set_valign(clr_pill, GTK_ALIGN_CENTER);
                 gtk_widget_set_can_focus(clr_pill, FALSE);
                 g_signal_connect(clr_pill, "clicked", G_CALLBACK(on_clear_clip_pill), ctx);
@@ -2321,6 +2354,36 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 gtk_box_append(GTK_BOX(hdr), emp_pill);
             }
             gtk_box_append(GTK_BOX(dest), hdr);
+            if (strcmp(skind, "clip") == 0 && ctx->clipboard_enabled && !ctx->clipboard_notice_seen) {
+                GtkWidget *ncard = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+                gtk_widget_add_css_class(ncard, "emocon-settings-card");
+                gtk_widget_set_margin_start(ncard, 14);
+                gtk_widget_set_margin_end(ncard, 14);
+                gtk_widget_set_margin_bottom(ncard, 6);
+                GtkWidget *nlbl = gtk_label_new("Clipboard history is on. Copies are stored locally while Emocon runs.");
+                gtk_widget_add_css_class(nlbl, "emocon-setting-desc");
+                gtk_label_set_xalign(GTK_LABEL(nlbl), 0.0f);
+                gtk_label_set_wrap(GTK_LABEL(nlbl), TRUE);
+                gtk_box_append(GTK_BOX(ncard), nlbl);
+                GtkWidget *nrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+                GtkWidget *bok = gtk_button_new_with_label("Got it");
+                gtk_widget_add_css_class(bok, "emocon-action-pill");
+                gtk_widget_set_can_focus(bok, FALSE);
+                g_signal_connect(bok, "clicked", G_CALLBACK(on_clip_notice_dismiss), ctx);
+                GtkWidget *boff = gtk_button_new_with_label("Turn off");
+                gtk_widget_add_css_class(boff, "emocon-action-pill");
+                gtk_widget_set_can_focus(boff, FALSE);
+                g_signal_connect(boff, "clicked", G_CALLBACK(on_clip_notice_turn_off), ctx);
+                GtkWidget *bmng = gtk_button_new_with_label("Manage");
+                gtk_widget_add_css_class(bmng, "emocon-action-pill");
+                gtk_widget_set_can_focus(bmng, FALSE);
+                g_signal_connect(bmng, "clicked", G_CALLBACK(on_clip_notice_manage), ctx);
+                gtk_box_append(GTK_BOX(nrow), bok);
+                gtk_box_append(GTK_BOX(nrow), boff);
+                gtk_box_append(GTK_BOX(nrow), bmng);
+                gtk_box_append(GTK_BOX(ncard), nrow);
+                gtk_box_append(GTK_BOX(dest), ncard);
+            }
             if (main_target && ctx->section_widgets && cur_sec_in_main) {
                 g_hash_table_insert(ctx->section_widgets, g_strdup(title), hdr);
             }
@@ -3214,7 +3277,7 @@ static void switch_to_page(AppCtx *ctx, const char *name) {
     if (strcmp(name, "snippets") == 0 || strcmp(name, "gifs") == 0) snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
     else if (strcmp(name, "emoji") == 0) snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", EMOJI_CATS[0]);
     if (ctx->in_settings) {
-        emocon_commit_pending_gif_api_draft(ctx);
+        emocon_discard_pending_gif_api_draft(ctx);
         ctx->gif_api_editing = false;
     }
     ctx->in_settings = false;
@@ -3347,7 +3410,7 @@ static void reset_to_default_on_hide(AppCtx *ctx) {
     }
 
     if (was_overlay) {
-        emocon_commit_pending_gif_api_draft(ctx);
+        emocon_discard_pending_gif_api_draft(ctx);
         ctx->gif_api_editing = false;
         if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
         ctx->in_settings = false;
@@ -5309,6 +5372,31 @@ void emocon_host_apply_response(
             emocon_apply_hotkey_state(ctx, buf[0] == '1', ctx->snips_hotkey_enabled, t1 + 1);
         } else {
             emocon_apply_hotkey_state(ctx, buf[0] == '1', ctx->snips_hotkey_enabled, NULL);
+        }
+    }
+    else if (strcmp(kind, "GIF_PROVIDER_STATE") == 0) {
+        char *t1 = strchr(buf, '\t');
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+        if (t1 && t2 && t3) {
+            *t1 = '\0';
+            *t2 = '\0';
+            *t3 = '\0';
+            snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "%s", buf);
+            snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "%s", buf);
+            ctx->klipy_key_saved = (t1[1] == '1');
+            ctx->giphy_key_saved = (t2[1] == '1');
+            ctx->gif_api_editing = false;
+            ctx->view_needs_reload = true;
+            /* Cancel any in-flight online search from the previous provider immediately */
+            emocon_gif_reset_online_view(ctx);
+            emocon_sync_settings_ui(ctx);
+            if (strcmp(ctx->page, "gifs") == 0) {
+                emocon_request_chips(ctx, "gifs");
+            }
+            if (ctx->footer_label && t3[1]) {
+                gtk_label_set_text(GTK_LABEL(ctx->footer_label), t3 + 1);
+            }
         }
     }
     else if (strcmp(kind, "CONFIG") == 0) {

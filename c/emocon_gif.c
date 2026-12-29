@@ -2005,6 +2005,5 @@ void emocon_gif_cleanup(AppCtx *ctx) {
         g_ptr_array_free(ctx->gif_slots, TRUE);
         ctx->gif_slots = NULL;
     }
-    g_clear_pointer(&ctx->gif_api_key, g_free);
     g_clear_pointer(&ctx->sheet_gif_url, g_free);
 }
