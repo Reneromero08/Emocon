@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install system dependencies
         run: |
@@ -64,6 +66,7 @@ jobs:
         run: |
           mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+          echo "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  /tmp/blood.tar.gz" | sha256sum -c -
           tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
           BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name blood | head -n1)"
           ln -sf "$BLOOD_BIN" "$HOME/.blood/bin/blood"
@@ -135,6 +138,31 @@ jobs:
           test -f "$T_HOME/.local/share/gnome-shell/extensions/emocon-bridge@emocon/metadata.json"
           (cd "$T_RUN" && HOME="$T_HOME" EMOCON_SELFTEST=1 "$T_HOME/.local/bin/emocon" --selftest --query laugh | grep -q '"result_count":[1-9]')
           HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 "$T_HOME/.local/bin/emocon" --doctor --json | grep -q '"catalog_ok":true'
+          HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 "$T_HOME/.local/bin/emocon" --doctor --json | grep -q '"config_status":'
+          # Same-profile portable upgrade -> doctor -> clean uninstall (preserving user data) -> reinstall!
+          HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 XDG_CURRENT_DESKTOP=GNOME bash ./install.sh --local
+          HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 "$T_HOME/.local/bin/emocon" --doctor --json | grep -q '"catalog_ok":true'
+          HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 bash "$T_HOME/.local/share/emocon-app/install.sh" --uninstall
+          test ! -e "$T_HOME/.local/share/emocon-app/current"
+          test ! -e "$T_HOME/.local/bin/emocon"
+          test ! -e "$T_HOME/.local/bin/emocon-toggle"
+          # Reinstall for mixed-XDG purge & explicit --local bootstrap checks
+          HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 XDG_CURRENT_DESKTOP=GNOME bash ./install.sh --local
+          # Extracted release tarball works from an unrelated working directory
+          mkdir -p "$T_RUN/tarball_stage/emocon"
+          cp emocon-blood install.sh README.md DESIGN.md PRIVACY.md LICENSE Makefile "$T_RUN/tarball_stage/emocon/"
+          cp -r assets data gnome-extension "$T_RUN/tarball_stage/emocon/"
+          tar -czf "$T_RUN/emocon-linux-x86_64.tar.gz" -C "$T_RUN/tarball_stage" emocon
+          mkdir -p "$T_RUN/extracted"
+          tar -xzf "$T_RUN/emocon-linux-x86_64.tar.gz" -C "$T_RUN/extracted"
+          (cd /tmp && HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 "$T_RUN/extracted/emocon/emocon-blood" --doctor --json | grep -q '"catalog_ok":true')
+          (cd /tmp && HOME="$T_HOME" EMOCON_SELFTEST=1 "$T_RUN/extracted/emocon/emocon-blood" --selftest --query laugh | grep -q '"result_count":[1-9]')
+          # Without explicit --local, installer MUST NEVER silently select adjacent local payload!
+          if HOME="$T_HOME" EMOCON_APP_DIR="$T_RUN/no_auto_local" EMOCON_NO_GSETTINGS=1 \
+              EMOCON_REPO="invalid/nonexistent-emocon-test-repo" bash "$T_RUN/extracted/emocon/install.sh" --no-shortcuts >/dev/null 2>&1; then
+            echo "FAIL: installer selected local payload without explicit --local" >&2; exit 1
+          fi
+          test ! -e "$T_RUN/no_auto_local/current"
           # Refuse to overwrite an unrelated non-empty directory or a Git repo (fail closed!)
           mkdir -p "$T_RUN/unrelated" && echo "important" > "$T_RUN/unrelated/file.txt"
           if HOME="$T_HOME" EMOCON_APP_DIR="$T_RUN/unrelated" EMOCON_NO_GSETTINGS=1 bash ./install.sh --local --no-shortcuts; then
@@ -211,6 +239,11 @@ jobs:
           (cd "$T_RUN" && HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 /usr/bin/emocon --doctor --json | grep -q '"install_kind":"package"')
           (cd "$T_RUN" && HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 /usr/bin/emocon --doctor --json | grep -q '"catalog_ok":true')
           (cd "$T_RUN" && HOME="$T_HOME" EMOCON_SELFTEST=1 /usr/bin/emocon --selftest --query laugh | grep -q '"result_count":[1-9]')
+          # Per-user setup & per-user uninstall on .deb package install
+          (cd "$T_RUN" && HOME="$T_HOME" XDG_CURRENT_DESKTOP=GNOME EMOCON_NO_GSETTINGS=1 /usr/bin/emocon --setup)
+          test -f "$T_HOME/.local/share/gnome-shell/extensions/emocon-bridge@emocon/metadata.json"
+          (cd "$T_RUN" && HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 /usr/bin/emocon --uninstall-user)
+          test ! -e "$T_HOME/.local/share/gnome-shell/extensions/emocon-bridge@emocon"
           # Upgrade 2.1.2~rc1 -> 2.1.2, then test remove, reinstall & purge lifecycle
           bash scripts/build-deb.sh 2.1.2 "$T_RUN/emocon-upgrade.deb"
           chmod 0644 "$T_RUN/emocon-upgrade.deb"
@@ -271,13 +304,21 @@ jobs:
           static char g_last_async[128] = {0}, g_last_sync[128] = {0}, g_last_commit[256] = {0}, g_last_fail[256] = {0};
           static GAsyncReadyCallback g_cb = NULL; static gpointer g_ud = NULL; static gboolean g_ok = TRUE;
           static const char *g_eng_name = "xkb:us::eng";
-          static GObject *g_bus_obj = NULL, *g_conn_obj = NULL;
+          static IBusBus *g_bus_obj = NULL;
+          static GObject *g_conn_obj = NULL;
           static IBusEngine *(*g_create_cb)(IBusFactory *, const gchar *, gpointer) = NULL;
           static void (*g_enable_cb)(IBusEngine *) = NULL;
           static GSourceFunc g_expire_cb = NULL, g_restore_cb = NULL;
           static void on_fail(const char *t, void *u) { (void)u; g_fails++; snprintf(g_last_fail, sizeof(g_last_fail), "%s", t ? t : ""); }
+          static IBusBus *make_fake_bus(void) {
+            if (!g_bus_obj) {
+              g_type_class_unref(g_type_class_ref(IBUS_TYPE_BUS));
+              g_bus_obj = (IBusBus *)g_type_create_instance(IBUS_TYPE_BUS);
+            }
+            return g_bus_obj;
+          }
           void __wrap_ibus_init(void) {}
-          IBusBus *__wrap_ibus_bus_new(void) { if (!g_bus_obj) g_bus_obj = g_object_new(G_TYPE_OBJECT, NULL); return (IBusBus *)g_object_ref(g_bus_obj); }
+          IBusBus *__wrap_ibus_bus_new(void) { return g_object_ref(make_fake_bus()); }
           gboolean __wrap_ibus_bus_is_connected(IBusBus *b) { return b != NULL; }
           GDBusConnection *__wrap_ibus_bus_get_connection(IBusBus *b) { (void)b; if (!g_conn_obj) g_conn_obj = g_object_new(G_TYPE_OBJECT, NULL); return (GDBusConnection *)g_conn_obj; }
           IBusFactory *__wrap_ibus_factory_new(GDBusConnection *c) { (void)c; return (IBusFactory *)g_object_new(G_TYPE_OBJECT, NULL); }
@@ -370,16 +411,16 @@ jobs:
             assert(emocon_ibus_has_pending());
             /* Simulate async restore failure -> automatic synchronous fallback retry STILL recovers xkb:us::eng! */
             g_ok = FALSE;
-            g_cb(g_bus_obj, NULL, g_ud);
+            g_cb(G_OBJECT(g_bus_obj), NULL, g_ud);
             assert(g_set_sync == 1 && strcmp(g_last_sync, "xkb:us::eng") == 0);
             assert(!emocon_ibus_has_pending());
             g_ok = TRUE;
             /* 2. Engine-switch failure escalates & acknowledges restore */
             assert(emocon_ibus_commit("fail-case"));
-            g_ok = FALSE; g_cb(g_bus_obj, NULL, g_ud);
+            g_ok = FALSE; g_cb(G_OBJECT(g_bus_obj), NULL, g_ud);
             assert(g_fails == 1 && strcmp(g_last_fail, "fail-case") == 0 && strcmp(g_last_async, "xkb:us::eng") == 0);
             assert(g_cb != NULL && emocon_ibus_has_pending());
-            g_ok = TRUE; g_cb(g_bus_obj, NULL, g_ud);
+            g_ok = TRUE; g_cb(G_OBJECT(g_bus_obj), NULL, g_ud);
             assert(!emocon_ibus_has_pending());
             /* 3. Queue expiry escalates & restores; late enable after expiry/restore is ignored */
             assert(emocon_ibus_commit("expire-case"));
@@ -387,7 +428,7 @@ jobs:
             assert(g_fails == 2 && strcmp(g_last_fail, "expire-case") == 0);
             g_enable_cb(eng);
             assert(g_commits == 1);
-            if (g_cb && emocon_ibus_has_pending()) { g_ok = TRUE; g_cb(g_bus_obj, NULL, g_ud); }
+            if (g_cb && emocon_ibus_has_pending()) { g_ok = TRUE; g_cb(G_OBJECT(g_bus_obj), NULL, g_ud); }
             /* 4. Shutdown drain escalates & synchronously restores */
             assert(emocon_ibus_commit("shutdown-case"));
             emocon_ibus_restore_sync();
@@ -449,7 +490,85 @@ jobs:
             "$T_ACC/test_ibus.c" c/emocon_ibus.c -o "$T_ACC/test_ibus" \
             $(pkg-config --libs ibus-1.0 gio-2.0) \
             -Wl,--wrap=ibus_init,--wrap=ibus_bus_new,--wrap=ibus_bus_is_connected,--wrap=ibus_bus_get_connection,--wrap=ibus_factory_new,--wrap=ibus_engine_new,--wrap=ibus_bus_register_component,--wrap=ibus_bus_request_name,--wrap=g_signal_connect_data,--wrap=g_timeout_add,--wrap=g_source_remove,--wrap=ibus_bus_set_global_engine_async,--wrap=ibus_bus_set_global_engine_async_finish,--wrap=ibus_bus_set_global_engine,--wrap=ibus_engine_commit_text,--wrap=g_dbus_connection_call_sync,--wrap=g_bus_get_sync,--wrap=g_dbus_connection_is_closed
-          "$T_ACC/test_ibus"
+          G_DEBUG=fatal-warnings "$T_ACC/test_ibus"
+          # Production-C 10-case tracked-response + lossless command transport suite (G_DEBUG=fatal-warnings)
+          clang -DG_DISABLE_CAST_CHECKS -Wall -Wextra -Wno-unused-parameter -I c \
+            $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0 libsoup-3.0) \
+            tests/test_c_protocol.c c/emocon_host.c c/emocon_gif.c c/emocon_draw.c c/emocon_sheet.c \
+            c/emocon_settings.c c/emocon_placement.c c/emocon_x11.c c/emocon_ibus.c \
+            -o "$T_ACC/test_c_protocol" \
+            $(pkg-config --libs gtk4 libadwaita-1 ibus-1.0 libsoup-3.0) -lX11 -lm \
+            -Wl,--wrap=gtk_widget_get_visible,--wrap=gtk_window_is_active,--wrap=gdk_display_get_default,--wrap=emocon_deliver_gif_file_for_target,--wrap=emocon_ibus_commit_for_target
+          G_DEBUG=fatal-warnings "$T_ACC/test_c_protocol"
+          # Historical Git tag bridge & legacy SHA-256 allowlist verification + 1-byte mutation guard
+          node - <<'EOF'
+          const { execFileSync } = require('node:child_process');
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          function fnv(buf) {
+            let h = 0xcbf29ce484222325n;
+            for (const x of buf) { h ^= BigInt(x); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; }
+            return `${buf.length}:${h.toString(16).padStart(16, '0')}`;
+          }
+          function sha(buf) { return crypto.createHash('sha256').update(buf).digest('hex'); }
+          function gitShowMaybe(spec) {
+            try { return execFileSync('git', ['show', spec], { stdio: ['ignore', 'pipe', 'ignore'] }); }
+            catch { return null; }
+          }
+          const sysSrc = fs.readFileSync('src/system.blood', 'utf8');
+          const instSrc = fs.readFileSync('install.sh', 'utf8');
+          for (const tag of ['v2.0.0', 'v2.1.0', 'v2.1.1']) {
+            const m = execFileSync('git', ['show', `${tag}:gnome-extension/emocon-bridge@emocon/metadata.json`]);
+            const e = execFileSync('git', ['show', `${tag}:gnome-extension/emocon-bridge@emocon/extension.js`]);
+            const i = execFileSync('git', ['show', `${tag}:gnome-extension/emocon-bridge@emocon/bridge_impl.js`]);
+            assert.ok(sysSrc.includes(`m == "${fnv(m)}" && e == "${fnv(e)}" && i == "${fnv(i)}"`), `Missing tuple for ${tag}`);
+            for (const buf of [m, e, i]) {
+              const mut = Buffer.from(buf); mut[0] ^= 0x01;
+              assert.ok(!sysSrc.includes(`"${fnv(mut)}"`), `1-byte mutation matched in system.blood for ${tag}`);
+            }
+            for (const [kind, p] of [['svg','assets/emocon.svg'],['css','assets/style.css'],['ulic','data/UNICODE-LICENSE.txt'],['meta','gnome-extension/emocon-bridge@emocon/metadata.json'],['ext','gnome-extension/emocon-bridge@emocon/extension.js'],['impl','gnome-extension/emocon-bridge@emocon/bridge_impl.js']]) {
+              const b = gitShowMaybe(`${tag}:${p}`);
+              if (!b) continue;
+              assert.ok(instSrc.includes(`${kind}:${sha(b)}`), `Missing ${kind} sha for ${tag}:${p}`);
+              const mut = Buffer.from(b); mut[0] ^= 0x01;
+              assert.ok(!instSrc.includes(`${kind}:${sha(mut)}`), `1-byte mutation matched in install.sh for ${tag}:${p}`);
+            }
+          }
+          console.log('ok: historical Git tags (v2.0.0, v2.1.0, v2.1.1) bridge & legacy SHA-256 fixtures verified');
+          EOF
+          # GNOME extension.js async reload / disable / re-enable race regression test
+          node --input-type=module - <<'EOF'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          const raw = fs.readFileSync('gnome-extension/emocon-bridge@emocon/extension.js', 'utf8');
+          const stripped = raw
+            .replace(/^import .*$/gm, '')
+            .replace('export default class EmoconBridgeExtension extends Extension', 'class EmoconBridgeExtension extends Extension')
+            .replaceAll('await import(url)', 'await __mockImport(url)');
+          const pending = [], constructed = [];
+          const mockImport = (url) => new Promise((resolve) => pending.push({ url, resolve }));
+          class Extension { constructor(m) { this.path = m.path; } }
+          const Gio = { DBus: { session: {} }, DBusExportedObject: { wrapJSObject: () => ({ export: () => {}, unexport: () => {} }) }, BusType: { SESSION: 1 }, BusNameOwnerFlags: { NONE: 0 }, bus_own_name: () => 1, bus_unown_name: () => {}, File: { new_for_path: () => ({ monitor_file: () => ({ connect: () => 1, disconnect: () => {}, cancel: () => {} }) }) }, FileMonitorFlags: { NONE: 0 }, FileMonitorEvent: { CHANGED: 0, CHANGES_DONE_HINT: 1, CREATED: 2, MOVED_IN: 3 } };
+          const GLib = { PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, timeout_add: () => 1, source_remove: () => {} };
+          const Cls = new Function('Gio', 'GLib', 'Extension', '__mockImport', 'logError', stripped + '\nreturn EmoconBridgeExtension;')(Gio, GLib, Extension, mockImport, () => {});
+          const mkMod = (tag) => ({ EmoconBridgeImpl: class { constructor(seq) { this.tag = tag; this.seq = seq; constructed.push(tag); } ProtocolVersion() { return 2; } destroy() {} } });
+          const ext = new Cls({ path: '/tmp/ext' });
+          ext.enable(); ext.Reload();
+          pending[1].resolve(mkMod('second')); await Promise.resolve(); await Promise.resolve();
+          assert.equal(ext._impl?.tag, 'second'); assert.equal(ext.ProtocolVersion(), 2);
+          pending[0].resolve(mkMod('first')); await Promise.resolve(); await Promise.resolve();
+          assert.equal(ext._impl?.tag, 'second'); assert.ok(!constructed.includes('first'));
+          pending.length = 0; ext.Reload(); ext.disable();
+          pending[0].resolve(mkMod('zombie')); await Promise.resolve(); await Promise.resolve();
+          assert.equal(ext._impl, null); assert.ok(!constructed.includes('zombie'));
+          pending.length = 0; ext.enable(); ext.disable(); ext.enable();
+          pending[0].resolve(mkMod('stale')); await Promise.resolve(); await Promise.resolve();
+          assert.equal(ext._impl, null);
+          pending[1].resolve(mkMod('fresh')); await Promise.resolve(); await Promise.resolve();
+          assert.equal(ext._impl?.tag, 'fresh');
+          console.log('ok: GNOME extension.js async reload/disable/re-enable race tests verified');
+          EOF
           node --input-type=module - <<'EOF'
           import assert from 'node:assert/strict';
           import fs from 'node:fs';
@@ -586,6 +705,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install GTK4, libadwaita & libsoup via Homebrew
         run: brew install gtk4 libadwaita libsoup pkg-config
@@ -602,6 +723,7 @@ jobs:
         run: |
           mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-macos-arm64.tar.gz" -o /tmp/blood.tar.gz
+          echo "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566  /tmp/blood.tar.gz" | shasum -a 256 -c -
           tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
           BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name blood | head -n1)"
           ln -sf "$BLOOD_BIN" "$HOME/.blood/bin/blood"
@@ -647,6 +769,8 @@ jobs:
         shell: msys2 {0}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: ilammy/msvc-dev-cmd@v1
 
@@ -662,11 +786,13 @@ jobs:
             mingw-w64-ucrt-x86_64-libadwaita
             mingw-w64-ucrt-x86_64-libsoup3
             unzip
+            zip
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
           mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-windows-x86_64.zip" -o /tmp/blood.zip
+          echo "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914  /tmp/blood.zip" | sha256sum -c -
           unzip -q -o /tmp/blood.zip -d "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
           BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name 'blood.exe' | head -n1)"
           echo "BLOOD_BIN=$BLOOD_BIN" >> "$GITHUB_ENV"
@@ -697,7 +823,56 @@ jobs:
           name: ci-canonical-emoji-catalog
           path: data
 
-      - name: Verify Windows doctor & selftest against canonical catalog
+      - name: Package self-contained Windows ZIP
         run: |
-          ./emocon-blood.exe --doctor --json | grep -q '"catalog_ok":true'
-          EMOCON_SELFTEST=1 ./emocon-blood.exe --selftest --query laugh | grep -q '"result_count":[1-9]'
+          mkdir -p dist/emocon/share/glib-2.0/schemas
+          cp emocon-blood.exe README.md DESIGN.md PRIVACY.md LICENSE dist/emocon/
+          cp -r assets data dist/emocon/
+          test -f /ucrt64/share/glib-2.0/schemas/gschemas.compiled
+          cp /ucrt64/share/glib-2.0/schemas/gschemas.compiled dist/emocon/share/glib-2.0/schemas/
+          ldd emocon-blood.exe | awk '/\/ucrt64\/bin\// {print $3}' | sort -u | while read -r dll; do
+            cp "$dll" dist/emocon/
+          done
+          (cd dist && zip -9 -r ../emocon-windows-x86_64.zip emocon)
+          ls -lh emocon-windows-x86_64.zip
+
+      - name: Smoke-test extracted Windows ZIP in clean native PowerShell (no MSYS2 PATH, spaces + non-ASCII dir)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zipPath = (Resolve-Path "emocon-windows-x86_64.zip").Path
+          $dest = "C:\Temp\Emocon Test Café"
+          $destV2 = "C:\Temp\Emocon Upgrade Café"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dest, $destV2
+          Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+          $exe = Join-Path $dest "emocon\emocon-blood.exe"
+          # Strip MSYS2/UCRT64/MinGW build paths from PATH and unset Unix-style HOME
+          $cleanPath = ($env:PATH -split ';' | Where-Object { $_ -and $_ -notmatch '(?i)(msys|ucrt64|mingw)' }) -join ';'
+          $env:PATH = $cleanPath
+          Remove-Item Env:HOME, Env:XDG_CONFIG_HOME, Env:XDG_CACHE_HOME, Env:XDG_DATA_HOME -ErrorAction SilentlyContinue
+          # Preserve existing user data in %APPDATA%\emocon across install, upgrade, and folder removal
+          $cfgDir = Join-Path $env:APPDATA "emocon"
+          New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+          '{"theme":"dark","text_snippets":[{"title":"WinKeep","text":"Saved before upgrade","category":"Work"}]}' | Set-Content -Encoding UTF8 (Join-Path $cfgDir "config.json")
+          Push-Location "C:\Windows\Temp"
+          try {
+            $ver = & $exe --version
+            if ($LASTEXITCODE -ne 0 -or $ver -notmatch '^Emocon ') { throw "Bad version: $ver" }
+            $doc = & $exe --doctor --json
+            if ($LASTEXITCODE -ne 0 -or $doc -notmatch '"catalog_ok":true' -or $doc -notmatch '"config_status":"healthy"') { throw "Bad doctor output: $doc" }
+            $env:EMOCON_SELFTEST = "1"
+            $st = & $exe --selftest --query laugh
+            if ($LASTEXITCODE -ne 0 -or $st -notmatch '"result_count":[1-9]') { throw "Bad selftest output: $st" }
+            # Simulate clean upgrade into fresh folder + uninstall of old folder
+            Expand-Archive -Path $zipPath -DestinationPath $destV2 -Force
+            Remove-Item -Recurse -Force $dest
+            $exe2 = Join-Path $destV2 "emocon\emocon-blood.exe"
+            $doc2 = & $exe2 --doctor --json
+            if ($LASTEXITCODE -ne 0 -or $doc2 -notmatch '"catalog_ok":true') { throw "Bad upgraded doctor: $doc2" }
+            $savedCfg = Get-Content -Raw (Join-Path $cfgDir "config.json")
+            if ($savedCfg -notmatch 'WinKeep') { throw "User config lost during upgrade/removal!" }
+          } finally {
+            Pop-Location
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dest, $destV2
+          }
+          Write-Host "ok: clean-PATH Windows ZIP extraction, non-ASCII dir, upgrade & user-data preservation verified!"

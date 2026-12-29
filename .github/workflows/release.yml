@@ -6,7 +6,7 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   BLOOD_VERSION: "0.0.25"
@@ -48,6 +48,7 @@ jobs:
         run: |
           mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+          echo "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  /tmp/blood.tar.gz" | sha256sum -c -
           tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
           BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name blood | head -n1)"
           ln -sf "$BLOOD_BIN" "$HOME/.blood/bin/blood"
@@ -101,6 +102,7 @@ jobs:
           path: |
             emocon-linux-x86_64.tar.gz
             emocon-linux-x86_64.deb
+            install.sh
 
   macos:
     name: macOS arm64
@@ -116,6 +118,7 @@ jobs:
         run: |
           mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-macos-arm64.tar.gz" -o /tmp/blood.tar.gz
+          echo "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566  /tmp/blood.tar.gz" | shasum -a 256 -c -
           tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
           BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name blood | head -n1)"
           ln -sf "$BLOOD_BIN" "$HOME/.blood/bin/blood"
@@ -178,6 +181,7 @@ jobs:
         run: |
           mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-windows-x86_64.zip" -o /tmp/blood.zip
+          echo "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914  /tmp/blood.zip" | sha256sum -c -
           unzip -q -o /tmp/blood.zip -d "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
           BLOOD_BIN="$(find "$HOME/.blood/toolchains/v${BLOOD_VERSION}" -maxdepth 2 -type f -name 'blood.exe' | head -n1)"
           echo "BLOOD_BIN=$BLOOD_BIN" >> "$GITHUB_ENV"
@@ -207,17 +211,40 @@ jobs:
           mkdir -p dist/emocon/share/glib-2.0/schemas
           cp emocon-blood.exe README.md DESIGN.md PRIVACY.md LICENSE dist/emocon/
           cp -r assets data dist/emocon/
-          cp /ucrt64/share/glib-2.0/schemas/gschemas.compiled dist/emocon/share/glib-2.0/schemas/ || true
+          test -f /ucrt64/share/glib-2.0/schemas/gschemas.compiled
+          cp /ucrt64/share/glib-2.0/schemas/gschemas.compiled dist/emocon/share/glib-2.0/schemas/
           # Copy only the exact UCRT64 DLLs linked by emocon-blood.exe and strip them
           ldd emocon-blood.exe | awk '/\/ucrt64\/bin\// {print $3}' | sort -u | while read -r dll; do
             cp "$dll" dist/emocon/
           done
           strip --strip-unneeded dist/emocon/*.dll 2>/dev/null || true
-          dist/emocon/emocon-blood.exe --version
-          dist/emocon/emocon-blood.exe --doctor --json | grep -q '"catalog_ok":true'
-          EMOCON_SELFTEST=1 dist/emocon/emocon-blood.exe --selftest --query laugh | grep -q '"result_count":[1-9]'
           (cd dist && zip -9 -r ../emocon-windows-x86_64.zip emocon)
           ls -lh emocon-windows-x86_64.zip
+
+      - name: Smoke-test extracted Windows ZIP in clean native PowerShell
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zipPath = (Resolve-Path "emocon-windows-x86_64.zip").Path
+          $dest = "C:\Temp\Emocon Release Café"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dest
+          Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+          $exe = Join-Path $dest "emocon\emocon-blood.exe"
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and $_ -notmatch '(?i)(msys|ucrt64|mingw)' }) -join ';'
+          Remove-Item Env:HOME, Env:XDG_CONFIG_HOME, Env:XDG_CACHE_HOME, Env:XDG_DATA_HOME -ErrorAction SilentlyContinue
+          Push-Location "C:\Windows\Temp"
+          try {
+            $ver = & $exe --version
+            if ($LASTEXITCODE -ne 0 -or $ver -notmatch '^Emocon ') { throw "Bad version: $ver" }
+            $doc = & $exe --doctor --json
+            if ($LASTEXITCODE -ne 0 -or $doc -notmatch '"catalog_ok":true') { throw "Bad doctor: $doc" }
+            $env:EMOCON_SELFTEST = "1"
+            $st = & $exe --selftest --query laugh
+            if ($LASTEXITCODE -ne 0 -or $st -notmatch '"result_count":[1-9]') { throw "Bad selftest: $st" }
+          } finally {
+            Pop-Location
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dest
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -226,6 +253,8 @@ jobs:
 
   publish:
     name: Publish GitHub Release
+    permissions:
+      contents: write
     needs: [linux, macos, windows]
     if: always() && needs.linux.result == 'success' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
@@ -242,7 +271,8 @@ jobs:
           test -f emocon-linux-x86_64.tar.gz
           test -f emocon-linux-x86_64.deb
           test -f emocon-windows-x86_64.zip
-          sha256sum emocon-* > SHA256SUMS.txt
+          test -f install.sh
+          sha256sum emocon-* install.sh > SHA256SUMS.txt
           ls -lh
 
       - name: Publish Release
@@ -252,4 +282,5 @@ jobs:
           generate_release_notes: true
           files: |
             artifacts/emocon-*
+            artifacts/install.sh
             artifacts/SHA256SUMS.txt
