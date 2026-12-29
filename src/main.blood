@@ -796,7 +796,12 @@ pub fn main() -> u8 {
                     let h_s = resolve_home_dir()
                     let tog_p = std.path.join(std.path.join(std.path.join(h_s, ".local"), "bin"), "emocon-toggle")
                     let desk_p = std.path.join(std.path.join(xdg_data_root(), "applications"), "emocon.desktop")
-                    let has_tog = try { std.sys.Fs.exists(tog_p)? } catch { std.sys.IoError { .. } => false }
+                    let tog_st = try { Option.Some(std.sys.Fs.lstat(tog_p)?) } catch { std.sys.IoError { .. } => .None }
+                    let has_tog = if tog_st is .Some(st) {
+                        (st.kind is std.sys.FileKind.File) && (st.mode == 0 || (st.mode & 64u16) != 0)
+                    } else {
+                        false
+                    }
                     let has_desk = try { std.sys.Fs.exists(desk_p)? } catch { std.sys.IoError { .. } => false }
                     if !has_tog || !has_desk {
                         if !had_launcher_optin {
@@ -885,6 +890,9 @@ pub fn main() -> u8 {
                     }
                     if fix_ok && need_bridge_fix {
                         let rb = install_gnome_bridge_for_exe_checked(exe_dir)
+                        if !rb.written_integration_bytes.is_empty() {
+                            gen_int_b = move rb.written_integration_bytes
+                        }
                         write_stdout_line(rb.msg)
                         if !rb.ok { fix_ok = false }
                     }
@@ -1336,7 +1344,7 @@ pub fn main() -> u8 {
 
         let clip_dir = clip_cache_dir()
         let clip_load = load_clip_index_checked(clip_dir, true)
-        let clip_trusted = (clip_load.state is .Valid || clip_load.state is .EmptyNew)
+        let clip_trusted = is_clip_startup_trusted(clip_dir, clip_load.state, clip_load.index)
         let clip_idx = move clip_load.index
         let gif_dir = gif_vault_dir()
         let gif_cache_d = gif_cache_dir()
@@ -1356,6 +1364,11 @@ pub fn main() -> u8 {
                 let wm = "emocon: warning: startup clipboard clear incomplete: "
                 wm.push(clr_r.msg)
                 write_stderr_line(wm)
+                let cs_st = inspect_clip_index(clip_dir)
+                if clr_r.unaccounted_files > 0 || !(cs_st is .Valid || cs_st is .EmptyNew) {
+                    clip_trusted = false
+                    undo_st.clip_index_trusted = false
+                }
             }
         }
 
@@ -1376,7 +1389,7 @@ pub fn main() -> u8 {
                 let b_caps = EmoconHost.check_bridge_ready()
                 let b_disk = gnome_bridge_disk_state()
                 let b_st = classify_gnome_bridge_status(true, "wayland", b_caps, b_disk)
-                tip_ok = (b_st == "pending_login" || b_st == "outdated")
+                tip_ok = should_show_gnome_login_tip(b_st, gnome_bridge_disk_is_v2())
             }
             kv.push_str("gnome_login_tip_ok="); kv.push_str(if tip_ok { "1\n" } else { "0\n" })
             if cfg_read_only {

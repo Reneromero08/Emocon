@@ -628,6 +628,49 @@ pub fn gnome_bridge_doctor_recommendation(bridge_st: str, bridge_disk_v2: bool, 
     ""
 }
 
+/// True ONLY when logging out & back in can actually activate a v2 bridge already on disk (P2-7).
+pub fn should_show_gnome_login_tip(bridge_st: str, bridge_disk_v2: bool) -> bool {
+    (bridge_st == "pending_login" || bridge_st == "outdated") && bridge_disk_v2
+}
+
+/// Atomically stage, `chmod`, and rename a launcher artifact so a failed `chmod` NEVER leaves a
+/// non-executable or wrong-mode file published at `path` (P2-2).
+fn write_file_with_mode_staged(path: str, data: Vec<u8>, mode_str: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let parent = try { std.path.parent(path)? } catch { std.NotFound { .. } => return false }
+    let leaf = try { std.path.file_name(path)? } catch { std.NotFound { .. } => return false }
+    let stage_p = ""
+    for n in 0..64 {
+        let nm = ".emocon-stage-"
+        nm.push(leaf)
+        nm.push("-")
+        nm.push(std.json.encode(n))
+        let cand = std.path.join(parent, nm)
+        let ex = try { std.sys.Fs.exists(cand)? } catch { std.sys.IoError { .. } => true }
+        if !ex {
+            stage_p = move cand
+            break
+        }
+    }
+    if stage_p.is_empty() {
+        return false
+    }
+    let wr_ok = try { std.sys.Fs.write(stage_p, data)?; true } catch { std.sys.IoError { .. } => false }
+    if !wr_ok {
+        let _ = try { std.sys.Fs.remove(stage_p)? } catch { std.sys.IoError { .. } => () }
+        return false
+    }
+    if !run_prog_checked2("chmod", mode_str, stage_p).ok {
+        let _ = try { std.sys.Fs.remove(stage_p)? } catch { std.sys.IoError { .. } => () }
+        return false
+    }
+    let ren_ok = try { std.sys.Fs.rename(stage_p, path)?; true } catch { std.sys.IoError { .. } => false }
+    if !ren_ok {
+        let _ = try { std.sys.Fs.remove(stage_p)? } catch { std.sys.IoError { .. } => () }
+        return false
+    }
+    true
+}
+
 @derive(std.Json)
 struct BridgeMeta {
     uuid: str = ""
@@ -1273,32 +1316,31 @@ pub fn install_launcher_and_shortcut_checked(
                 return SysResult { ok: false, msg: "Failed to create launcher directories" }
             }
             let tog_txt = build_toggle_script(app_dir)
-            let wt_ok = try { std.sys.write_text(user_toggle, tog_txt)?; true } catch { std.sys.IoError { .. } => false }
-            if !wt_ok || !run_prog_checked2("chmod", "0755", user_toggle).ok {
+            let tog_bytes = std.bytes.of_str(tog_txt)
+            if !write_file_with_mode_staged(user_toggle, tog_bytes, "0755") {
                 return SysResult { ok: false, msg: "Failed to write emocon-toggle launcher" }
             }
             st.created_toggle = true
-            st.toggle_hash = content_digest(std.bytes.of_str(tog_txt))
+            st.toggle_hash = content_digest(tog_bytes.view_of())
 
             if !logo_path.is_empty() {
                 let svg = try { std.sys.Fs.read(logo_path)? } catch { std.sys.IoError { .. } => [] }
                 if svg.is_empty() {
                     return SysResult { ok: false, msg: "Failed to read Emocon SVG icon asset" }
                 }
-                let wi_ok = try { std.sys.Fs.write(icon_dst, svg)?; true } catch { std.sys.IoError { .. } => false }
-                if !wi_ok || !run_prog_checked2("chmod", "0644", icon_dst).ok {
+                if !write_file_with_mode_staged(icon_dst, svg, "0644") {
                     return SysResult { ok: false, msg: "Failed to install emocon.svg icon" }
                 }
                 st.created_icon = true
                 st.icon_hash = content_digest(svg.view_of())
             }
             let desk_txt = build_desktop_entry(user_toggle)
-            let wd_ok = try { std.sys.write_text(desk_path, desk_txt)?; true } catch { std.sys.IoError { .. } => false }
-            if !wd_ok || !run_prog_checked2("chmod", "0644", desk_path).ok {
+            let desk_bytes = std.bytes.of_str(desk_txt)
+            if !write_file_with_mode_staged(desk_path, desk_bytes, "0644") {
                 return SysResult { ok: false, msg: "Failed to write emocon.desktop launcher" }
             }
             st.created_desktop = true
-            st.desktop_hash = content_digest(std.bytes.of_str(desk_txt))
+            st.desktop_hash = content_digest(desk_bytes.view_of())
         }
 
         if run_gsettings {
@@ -1739,13 +1781,29 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
     st.bridge_meta_hash = src_mh
     st.bridge_ext_hash = src_eh
     st.bridge_impl_hash = src_ih
-    if !save_integration_state_to(st, st_path) {
-        // Roll back bridge directory swap if integration.json could not be durably written!
-        let _ = try { std.sys.Fs.remove_tree(dst_dir)? } catch { std.sys.IoError { .. } => () }
-        if had_old {
-            let _ = try { std.sys.Fs.rename(old_dir, dst_dir)? } catch { std.sys.IoError { .. } => () }
-        }
-        return SysResult { ok: false, msg: "Failed to persist Emocon integration state for GNOME Shell bridge" }
+    let bridge_int_bytes = encode_integration_state_bytes(st)
+    match save_integration_state_staged(st, st_path) {
+        .Committed => (),
+        .PublishedSyncDirFailed => {
+            // Roll back bridge directory swap AND return published manifest bytes so `--doctor --fix`
+            // can safely restore the previous `integration.json` snapshot too (P2-1)!
+            let _ = try { std.sys.Fs.remove_tree(dst_dir)? } catch { std.sys.IoError { .. } => () }
+            if had_old {
+                let _ = try { std.sys.Fs.rename(old_dir, dst_dir)? } catch { std.sys.IoError { .. } => () }
+            }
+            return SysResult {
+                ok: false,
+                msg: "Failed to durably sync Emocon integration state for GNOME Shell bridge",
+                written_integration_bytes: move bridge_int_bytes,
+            }
+        },
+        .FailedBeforePublish => {
+            let _ = try { std.sys.Fs.remove_tree(dst_dir)? } catch { std.sys.IoError { .. } => () }
+            if had_old {
+                let _ = try { std.sys.Fs.rename(old_dir, dst_dir)? } catch { std.sys.IoError { .. } => () }
+            }
+            return SysResult { ok: false, msg: "Failed to persist Emocon integration state for GNOME Shell bridge" }
+        },
     }
     if had_old && is_strictly_emocon_bridge_dir(old_dir) {
         for fname in allow {
@@ -1755,31 +1813,31 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
     }
 
     if !enable_ext {
-        return SysResult { ok: true, msg: "GNOME Shell bridge installed ✓" }
+        return SysResult { ok: true, msg: "GNOME Shell bridge installed ✓", written_integration_bytes: move bridge_int_bytes }
     }
     // Respect deliberate disablement in GNOME Shell's disabled-extensions list
     let dis_list = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "disabled-extensions")
     if dis_list.ok && gsettings_list_contains(dis_list.out, BRIDGE_UUID, false) {
-        return SysResult { ok: true, msg: "GNOME Shell bridge updated (currently disabled by user; run: gnome-extensions enable emocon-bridge@emocon)" }
+        return SysResult { ok: true, msg: "GNOME Shell bridge updated (currently disabled by user; run: gnome-extensions enable emocon-bridge@emocon)", written_integration_bytes: move bridge_int_bytes }
     }
     if run_prog_checked2("gnome-extensions", "enable", BRIDGE_UUID).ok {
-        return SysResult { ok: true, msg: "GNOME Shell bridge enabled ✓" }
+        return SysResult { ok: true, msg: "GNOME Shell bridge enabled ✓", written_integration_bytes: move bridge_int_bytes }
     }
     // GNOME Shell has not yet discovered the newly copied extension UUID in this session.
     // Merge it into org.gnome.shell enabled-extensions (unless user extensions are disabled)
     // so logging out and back in once activates it automatically.
     let dis = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "disable-user-extensions")
     if dis.ok && ascii_lower(dis.out) == "true" {
-        return SysResult { ok: true, msg: "GNOME Shell bridge installed (enable user extensions in GNOME Extensions app)" }
+        return SysResult { ok: true, msg: "GNOME Shell bridge installed (enable user extensions in GNOME Extensions app)", written_integration_bytes: move bridge_int_bytes }
     }
     let cur = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "enabled-extensions")
     if cur.ok && !cur.out.is_empty() {
         let next = gsettings_list_add(cur.out, BRIDGE_UUID, false)
         if run_prog_checked4("gsettings", "set", GNOME_SHELL_SCHEMA, "enabled-extensions", next).ok {
-            return SysResult { ok: true, msg: "GNOME Shell bridge installed (log out & back in once to activate)" }
+            return SysResult { ok: true, msg: "GNOME Shell bridge installed (log out & back in once to activate)", written_integration_bytes: move bridge_int_bytes }
         }
     }
-    SysResult { ok: true, msg: "GNOME Shell bridge installed (enable after next login with: gnome-extensions enable emocon-bridge@emocon)" }
+    SysResult { ok: true, msg: "GNOME Shell bridge installed (enable after next login with: gnome-extensions enable emocon-bridge@emocon)", written_integration_bytes: move bridge_int_bytes }
 }
 
 fn remove_file_if_present(path: str) -> bool needs { std.sys.Fs } {

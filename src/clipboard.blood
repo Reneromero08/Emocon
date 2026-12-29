@@ -493,19 +493,30 @@ pub fn check_unindexed_clip_payloads(dir: str, idx: ClipIndex) -> Option<bool> n
     .Some(false)
 }
 
+pub fn is_clip_startup_trusted(clip_dir: str, st: IndexLoadState, idx: ClipIndex) -> bool needs { std.sys.Fs } {
+    if st is .EmptyNew {
+        return true
+    }
+    if st is .Valid {
+        return check_unindexed_clip_payloads(clip_dir, idx) is .Some(false)
+    }
+    false
+}
+
 /// Safely recover a damaged/missing-with-payloads clipboard index, OR reconcile unindexed
 /// on-disk payloads into an existing `.Valid` index while preserving all existing pins & Trash!
 /// - Refuses completely healthy indexes (`.Valid` with verified zero unindexed payloads, or `.EmptyNew`).
+/// - Performs a single directory enumeration for `.Valid` reconciliation so a transient `Fs.list`
+///   failure ALWAYS aborts without touching the existing valid index, pins, Trash, or pending evictions.
 /// - Inspects EVERY unindexed/recovered `<16hex>.txt`/`.png` payload BEFORE replacing `index.json`;
-///   if ANY payload is unreadable or invalid, aborts without replacing `index.json`.
+///   if ANY payload is unreadable, invalid, or collides with an existing item/trash ID, aborts
+///   without replacing `index.json`.
 /// - Requires collision-safe backup of any malformed `index.json` BEFORE replacement.
 pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys.Fs, EmoconHost } {
     let idx_p = clip_index_path(dir)
     let loaded = read_clip_index_checked(dir)
     let st = loaded.state
-    let unidx = if st is .Valid { check_unindexed_clip_payloads(dir, loaded.index) } else { Option.Some(false) }
-    let reconciling_valid = (st is .Valid) && (unidx is .Some(true))
-    if ((st is .Valid) && (unidx is .Some(false))) || (st is .EmptyNew) {
+    if st is .EmptyNew {
         return ClipRecoverResult {
             ok: false,
             msg: "Clipboard index is healthy — no rebuild needed",
@@ -524,21 +535,41 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
         },
     }
     let already_tracked: Set<str> = Set.new()
+    let seen_item_ids: Set<str> = Set.new()
+    let seen_trash_ids: Set<str> = Set.new()
     let items: Vec<ClipItem> = []
     let kept_trash: Vec<ClipItem> = []
     let kept_pending: Vec<str> = []
+    let reconciling_valid = (st is .Valid)
     if reconciling_valid {
         for it in loaded.index.items {
             let _ = already_tracked.insert(clip_item_filename(it.id, it.is_image))
+            let _ = seen_item_ids.insert(it.id.clone())
             items.push(it.clone())
         }
         for t in loaded.index.trash {
             let _ = already_tracked.insert(clip_item_filename(t.id, t.is_image))
+            let _ = seen_trash_ids.insert(t.id.clone())
             kept_trash.push(t.clone())
         }
         for pe in loaded.index.pending_evictions {
             let _ = already_tracked.insert(pe.clone())
             kept_pending.push(pe.clone())
+        }
+        let has_unindexed = for ent in entries {
+            if ent.kind == std.sys.FileKind.File
+                && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png"))
+                && !already_tracked.contains(ent.name) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !has_unindexed {
+            return ClipRecoverResult {
+                ok: false,
+                msg: "Clipboard index is healthy — no rebuild needed",
+            }
         }
     }
     let added_count: u64 = 0
@@ -560,6 +591,10 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
         let stem = std.bytes.Bytes.with_capacity(16)
         for i in 0..16 { stem.push_byte(ent.name.byte(i)) }
         let cid = try { stem.to_str()? } catch { std.Malformed { .. } => { skipped_invalid += 1; continue } }
+        if seen_item_ids.contains(cid) || seen_trash_ids.contains(cid) {
+            skipped_invalid += 1
+            continue
+        }
         if is_txt {
             let txt_opt: Option<str> = try { Option.Some(std.sys.Fs.read_text(full)?) } catch {
                 std.sys.IoError { .. } => { skipped_unreadable += 1; .None },
@@ -570,6 +605,7 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
                     skipped_invalid += 1
                     continue
                 }
+                let _ = seen_item_ids.insert(cid.clone())
                 items.push(ClipItem {
                     id: cid,
                     preview: make_clip_preview(txt),
@@ -596,6 +632,7 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
                     | (raw[21].to_u64() << 16)
                     | (raw[22].to_u64() << 8)
                     | raw[23].to_u64()
+                let _ = seen_item_ids.insert(cid.clone())
                 items.push(ClipItem {
                     id: cid,
                     preview: "Recovered image",
