@@ -2676,9 +2676,14 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
         let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), "{\"schema\":2,\"app\":\"emocon\",\"install_mode\":\"portable\",\"active\":\"v2.1.2-1\"}")? } catch { std.sys.IoError { .. } => () }
         assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
+        let missing_owned_mf = "{\"schema\":2,\"app\":\"emocon\",\"install_mode\":\"portable\",\"app_dir\":\""
+        missing_owned_mf.push(ver_app)
+        missing_owned_mf.push("\",\"active\":\"v2.1.2-1\"}")
+        let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), missing_owned_mf)? } catch { std.sys.IoError { .. } => () }
+        assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
         let valid_mf = "{\"schema\":2,\"app\":\"emocon\",\"install_mode\":\"portable\",\"app_dir\":\""
         valid_mf.push(ver_app)
-        valid_mf.push("\",\"active\":\"v2.1.2-1\"}")
+        valid_mf.push("\",\"active\":\"v2.1.2-1\",\"owned_versions\":[\"v2.1.2-1\"]}")
         let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), valid_mf)? } catch { std.sys.IoError { .. } => () }
         assert resolve_app_dir_in(fake_cwd, ver_slug) == cur_dir
 
@@ -2864,20 +2869,40 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert !(try { std.sys.Fs.exists(std.path.join(fake_data_r, std.path.join("applications", "emocon.desktop")))? } catch { std.sys.IoError { .. } => true })
         assert !(try { std.sys.Fs.exists(ext_dst)? } catch { std.sys.IoError { .. } => true })
 
-        // 7. Missing integration.json must NOT delete unrelated user scripts (even ones referencing emocon-blood!)
+        // 7. Missing integration.json AND post-install user edits MUST protect customized launcher/desktop/icon files!
         let un_home = std.path.join(tmp, "unowned_home")
         let un_data = std.path.join(tmp, "unowned_data")
         let un_cfg = std.path.join(tmp, "unowned_cfg")
         let un_tog = std.path.join(std.path.join(un_home, ".local"), std.path.join("bin", "emocon-toggle"))
         let un_desk = std.path.join(un_data, std.path.join("applications", "emocon.desktop"))
+        let un_icon = std.path.join(std.path.join(std.path.join(un_data, "icons"), "hicolor"), std.path.join("scalable", std.path.join("apps", "emocon.svg")))
         let _ = try { std.sys.Fs.make_dir_all(std.path.join(std.path.join(un_home, ".local"), "bin"))? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.make_dir_all(std.path.join(un_data, "applications"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(std.path.join(std.path.join(un_data, "icons"), "hicolor"), std.path.join("scalable", "apps")))? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(un_tog, "#!/bin/sh\n# custom wrapper calling emocon-blood\nexec /opt/emocon-blood\n")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(un_desk, "[Desktop Entry]\nName=Custom\nExec=/usr/local/bin/other\n")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(un_icon, "<svg>user-custom-icon</svg>\n")? } catch { std.sys.IoError { .. } => () }
+        // Setup MUST refuse to overwrite customized user launcher files before mutating anything!
+        let ref_u = install_launcher_and_shortcut_checked(un_home, un_data, un_cfg, fake_exe, std.path.join(fake_exe, "assets/only_exe.css"), false, true, false)
+        assert !ref_u.ok && ref_u.msg.contains("Refusing to overwrite")
         let keep_res = uninstall_user_setup_checked(un_home, un_data, un_cfg, false)
-        assert keep_res.ok
+        assert keep_res.ok && keep_res.msg.contains("preserved customized")
         assert (try { std.sys.Fs.exists(un_tog)? } catch { std.sys.IoError { .. } => false })
         assert (try { std.sys.Fs.exists(un_desk)? } catch { std.sys.IoError { .. } => false })
+        assert (try { std.sys.Fs.exists(un_icon)? } catch { std.sys.IoError { .. } => false })
+
+        // 7b. Post-install user customization of emocon-toggle MUST be preserved across both upgrade AND uninstall!
+        let pm_home = std.path.join(tmp, "postmod_home")
+        let pm_data = std.path.join(tmp, "postmod_data")
+        let pm_cfg = std.path.join(tmp, "postmod_cfg")
+        assert install_launcher_and_shortcut_checked(pm_home, pm_data, pm_cfg, fake_exe, "", false, true, false).ok
+        let pm_tog = std.path.join(std.path.join(pm_home, ".local"), std.path.join("bin", "emocon-toggle"))
+        let _ = try { std.sys.write_text(pm_tog, "#!/usr/bin/env bash\n# user custom tweak\nexec /opt/emocon\n")? } catch { std.sys.IoError { .. } => () }
+        let pm_re = install_launcher_and_shortcut_checked(pm_home, pm_data, pm_cfg, fake_exe, "", false, true, false)
+        assert !pm_re.ok && pm_re.msg.contains("Refusing to overwrite")
+        let pm_un = uninstall_user_setup_checked(pm_home, pm_data, pm_cfg, false)
+        assert pm_un.ok && pm_un.msg.contains("preserved customized")
+        assert (try { std.sys.Fs.read_text(pm_tog)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }).contains("user custom tweak")
 
         // 8. inspect_integration_state_from distinguishes Absent, Valid, and Malformed state!
         let st_chk = std.path.join(tmp, "int_state_check.json")

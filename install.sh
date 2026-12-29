@@ -96,43 +96,78 @@ _emocon_restore_desktop_item() {
 }
 
 _emocon_cleanup() {
+    local cur_restored=1 rb_err=0
     if [ "${_EMOCON_ROLLBACK_NEEDED:-0}" -eq 1 ] && [ -n "${_EMOCON_APP_DIR:-}" ]; then
         if [ "${_EMOCON_ROLLBACK_SETUP:-0}" -eq 1 ] && [ -n "${_EMOCON_PREV_DESKTOP_DIR:-}" ] && [ -d "${_EMOCON_PREV_DESKTOP_DIR}" ]; then
             # emocon-blood --setup is the SOLE authoritative in-lock rollback owner for GNOME
             # shortcuts, config.json, and integration.json (preventing any stale pre-lock shell
             # snapshot from clobbering snippets saved right before lock acquisition). Restore only
             # our exact desktop launcher file/symlink/mode snapshots here!
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon-toggle" "${_EMOCON_DESKTOP_TOGGLE:-}" 0755 || true
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.desktop" "${_EMOCON_DESKTOP_ENTRY:-}" || true
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.svg" "${_EMOCON_DESKTOP_ICON:-}" || true
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon-toggle" "${_EMOCON_DESKTOP_TOGGLE:-}" 0755 || rb_err=1
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.desktop" "${_EMOCON_DESKTOP_ENTRY:-}" || rb_err=1
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.svg" "${_EMOCON_DESKTOP_ICON:-}" || rb_err=1
         fi
         # Restore each artifact independently (so pre-versioned upgrades without `current` still restore `install.sh`!)
         if [ -n "${_EMOCON_PREV_TARGET:-}" ]; then
             local rb_link="${_EMOCON_APP_DIR}/.current.rb.$$"
-            ln -sfn "${_EMOCON_PREV_TARGET}" "$rb_link" 2>/dev/null || true
-            mv -Tf "$rb_link" "${_EMOCON_APP_DIR}/current" 2>/dev/null || true
+            if ! { ln -sfn "${_EMOCON_PREV_TARGET}" "$rb_link" 2>/dev/null && mv -Tf "$rb_link" "${_EMOCON_APP_DIR}/current" 2>/dev/null; }; then
+                rm -f "$rb_link" 2>/dev/null || true
+                printf '[ warn ] Failed to restore "%s/current" -> "%s" during rollback.\n' "${_EMOCON_APP_DIR}" "${_EMOCON_PREV_TARGET}" >&2
+                cur_restored=0
+                rb_err=1
+            fi
         else
-            rm -f "${_EMOCON_APP_DIR}/current" 2>/dev/null || true
+            if [ -e "${_EMOCON_APP_DIR}/current" ] || [ -L "${_EMOCON_APP_DIR}/current" ]; then
+                if ! rm -f "${_EMOCON_APP_DIR}/current" 2>/dev/null; then
+                    printf '[ warn ] Failed to remove "%s/current" during rollback.\n' "${_EMOCON_APP_DIR}" >&2
+                    cur_restored=0
+                    rb_err=1
+                fi
+            fi
         fi
         if [ -n "${_EMOCON_PREV_MANIFEST:-}" ] && [ -f "${_EMOCON_PREV_MANIFEST}" ]; then
-            cp "${_EMOCON_PREV_MANIFEST}" "${_EMOCON_APP_DIR}/install.json" 2>/dev/null || true
-        else
-            rm -f "${_EMOCON_APP_DIR}/install.json" 2>/dev/null || true
+            if ! cp "${_EMOCON_PREV_MANIFEST}" "${_EMOCON_APP_DIR}/install.json" 2>/dev/null; then
+                printf '[ warn ] Failed to restore "%s/install.json" during rollback.\n' "${_EMOCON_APP_DIR}" >&2
+                rb_err=1
+            fi
+        elif [ -e "${_EMOCON_APP_DIR}/install.json" ] || [ -L "${_EMOCON_APP_DIR}/install.json" ]; then
+            if ! rm -f "${_EMOCON_APP_DIR}/install.json" 2>/dev/null; then
+                printf '[ warn ] Failed to remove "%s/install.json" during rollback.\n' "${_EMOCON_APP_DIR}" >&2
+                rb_err=1
+            fi
         fi
         if [ -n "${_EMOCON_PREV_INSTALLER:-}" ] && [ -f "${_EMOCON_PREV_INSTALLER}" ]; then
-            cp "${_EMOCON_PREV_INSTALLER}" "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null || true
-            chmod 0755 "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null || true
-        else
-            rm -f "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null || true
+            if ! { cp "${_EMOCON_PREV_INSTALLER}" "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null && chmod 0755 "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null; }; then
+                printf '[ warn ] Failed to restore "%s/install.sh" during rollback.\n' "${_EMOCON_APP_DIR}" >&2
+                rb_err=1
+            fi
+        elif [ -e "${_EMOCON_APP_DIR}/install.sh" ] || [ -L "${_EMOCON_APP_DIR}/install.sh" ]; then
+            if ! rm -f "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null; then
+                printf '[ warn ] Failed to remove "%s/install.sh" during rollback.\n' "${_EMOCON_APP_DIR}" >&2
+                rb_err=1
+            fi
         fi
         if [ "${_EMOCON_CREATED_BIN_LINK:-0}" -eq 1 ] && [ -n "${_EMOCON_BIN_LINK:-}" ]; then
-            rm -f "${_EMOCON_BIN_LINK}" 2>/dev/null || true
+            if ! rm -f "${_EMOCON_BIN_LINK}" 2>/dev/null; then
+                printf '[ warn ] Failed to remove "%s" during rollback.\n' "${_EMOCON_BIN_LINK}" >&2
+                rb_err=1
+            fi
         elif [ -n "${_EMOCON_PREV_BIN_TARGET:-}" ] && [ -n "${_EMOCON_BIN_LINK:-}" ]; then
-            ln -sfn "${_EMOCON_PREV_BIN_TARGET}" "${_EMOCON_BIN_LINK}" 2>/dev/null || true
+            if ! ln -sfn "${_EMOCON_PREV_BIN_TARGET}" "${_EMOCON_BIN_LINK}" 2>/dev/null; then
+                printf '[ warn ] Failed to restore "%s" -> "%s" during rollback.\n' "${_EMOCON_BIN_LINK}" "${_EMOCON_PREV_BIN_TARGET}" >&2
+                rb_err=1
+            fi
+        fi
+        if [ "$rb_err" -ne 0 ]; then
+            printf '[ warn ] Rollback encountered errors; inspect "%s" and run emocon --doctor to verify state.\n' "${_EMOCON_APP_DIR}" >&2
         fi
     fi
     if [ -n "${_EMOCON_CAND_DIR:-}" ] && [ -d "${_EMOCON_CAND_DIR}" ]; then
-        rm -rf "${_EMOCON_CAND_DIR}"
+        if [ "$cur_restored" -eq 1 ]; then
+            rm -rf "${_EMOCON_CAND_DIR}"
+        else
+            printf '[ warn ] Preserved staged directory "%s" because restoring current symlink failed.\n' "${_EMOCON_CAND_DIR}" >&2
+        fi
     fi
     if [ -n "${_EMOCON_TMP_DIR:-}" ] && [ -d "${_EMOCON_TMP_DIR}" ]; then
         rm -rf "${_EMOCON_TMP_DIR}"
@@ -203,12 +238,12 @@ main() {
 Emocon Linux Installer
 
 Usage:
-  curl -fsSL https://raw.githubusercontent.com/Reneromero08/Emocon/main/install.sh -o /tmp/emocon-install.sh && bash /tmp/emocon-install.sh
+  tmp="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/Reneromero08/Emocon/main/install.sh -o "$tmp" && bash "$tmp"; rm -f "$tmp"
   ./install.sh [OPTIONS]
 
 Options:
   --version <tag>   Install a specific release tag (e.g. v2.1.2; default: latest)
-  --local           Install from the local directory (auto-detected inside a tarball/repo)
+  --local           Install from the local checkout/tarball directory (required for offline installs)
   --no-shortcuts    Skip desktop launcher, GNOME Super+./Super+V, and Shell bridge setup
   --uninstall       Stop Emocon and remove app, launcher, shortcuts & GNOME bridge (keeps Snips/GIFs)
   --purge           With --uninstall, also delete Emocon config, cache, and GIF/snippet data
@@ -309,179 +344,180 @@ EOF
         [ -n "$s" ] && [ "$s" != "." ] && [ "$s" != ".." ] && [[ "$s" =~ ^[0-9A-Za-z._-]+$ ]]
     }
 
-    # Strict structural RFC-8259 JSON parser for install.json (rejects malformed JSON, duplicate keys,
-    # unquoted array tokens, invalid slugs, wrong schema, trailing garbage, or mismatched app_dir).
-    parse_install_manifest() {
-        local mf="$1" mode="$2" expected_dir="${3:-}"
-        [ -f "$mf" ] && [ ! -L "$mf" ] || return 1
-        EMOCON_EXP_DIR="$expected_dir" LC_ALL=C awk -v mode="$mode" '
-            function fail() { exit 1 }
-            function ch() { return (pos <= len) ? substr(src, pos, 1) : "" }
-            function skip_ws(    c) {
-                while (pos <= len) {
+    # Shared strict RFC-8259 JSON core tokenizer (single source of truth across manifest, index, and
+    # config parsers; normalizes all BMP \uXXXX escapes to canonical UTF-8 bytes and rejects duplicate
+    # keys at every object depth under both GNU awk and mawk).
+    local AWK_JSON_CORE='
+        function fail() { exit 1 }
+        function ch() { return (pos <= len) ? substr(src, pos, 1) : "" }
+        function skip_ws(    c) {
+            while (pos <= len) {
+                c = substr(src, pos, 1)
+                if (c == " " || c == "\t" || c == "\r" || c == "\n") pos++
+                else break
+            }
+        }
+        function hex_val(c1) { return index("0123456789abcdef", tolower(c1)) - 1 }
+        function parse_hex4(h4,    v, i, d) {
+            if (length(h4) != 4) return -1
+            v = 0
+            for (i = 1; i <= 4; i++) {
+                d = hex_val(substr(h4, i, 1))
+                if (d < 0) return -1
+                v = v * 16 + d
+            }
+            return v
+        }
+        function encode_utf8_bmp(cp,    b1, b2, b3) {
+            if (cp < 128) return sprintf("%c", cp)
+            if (cp < 2048) {
+                b1 = 192 + int(cp / 64)
+                b2 = 128 + (cp % 64)
+                return sprintf("%c%c", b1, b2)
+            }
+            b1 = 224 + int(cp / 4096)
+            b2 = 128 + (int(cp / 64) % 64)
+            b3 = 128 + (cp % 64)
+            return sprintf("%c%c%c", b1, b2, b3)
+        }
+        function parse_string(    c, out, h4, cp) {
+            if (ch() != "\"") fail()
+            pos++
+            out = ""
+            while (pos <= len) {
+                c = substr(src, pos, 1)
+                if (c == "\"") { pos++; str_val = out; return 1 }
+                if (c == "\\") {
+                    pos++
+                    if (pos > len) fail()
                     c = substr(src, pos, 1)
-                    if (c == " " || c == "\t" || c == "\r" || c == "\n") pos++
-                    else break
+                    if (c == "\"" || c == "\\" || c == "/") { out = out c; pos++ }
+                    else if (c == "b") { out = out "\b"; pos++ }
+                    else if (c == "f") { out = out "\f"; pos++ }
+                    else if (c == "n") { out = out "\n"; pos++ }
+                    else if (c == "r") { out = out "\r"; pos++ }
+                    else if (c == "t") { out = out "\t"; pos++ }
+                    else if (c == "u") {
+                        h4 = substr(src, pos + 1, 4)
+                        cp = parse_hex4(h4)
+                        if (cp < 0) fail()
+                        if (reject_ctrl_u && (cp < 32 || cp == 127)) fail()
+                        pos += 5
+                        if (cp == 0) out = out "\\u0000"
+                        else out = out encode_utf8_bmp(cp)
+                    } else fail()
+                } else {
+                    if (index(ctrl, c) > 0) fail()
+                    out = out c
+                    pos++
                 }
             }
-            function hex_val(c1,    idx) {
-                idx = index("0123456789abcdef", tolower(c1))
-                return idx - 1
-            }
-            function parse_hex4(h4,    v, i, d) {
-                if (length(h4) != 4) return -1
-                v = 0
-                for (i = 1; i <= 4; i++) {
-                    d = hex_val(substr(h4, i, 1))
-                    if (d < 0) return -1
-                    v = v * 16 + d
-                }
-                return v
-            }
-            function parse_string(    c, out, h4, cp) {
-                if (ch() != "\"") fail()
+            fail()
+        }
+        function parse_number(    start) {
+            start = pos
+            if (ch() == "-") pos++
+            if (ch() == "0") pos++
+            else if (ch() ~ /^[1-9]$/) { while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++ }
+            else fail()
+            if (ch() == ".") {
                 pos++
-                out = ""
-                while (pos <= len) {
-                    c = substr(src, pos, 1)
-                    if (c == "\"") {
-                        pos++
-                        str_val = out
-                        return 1
-                    }
-                    if (c == "\\") {
-                        pos++
-                        if (pos > len) fail()
-                        c = substr(src, pos, 1)
-                        if (c == "\"" || c == "\\" || c == "/") { out = out c; pos++ }
-                        else if (c == "b") { out = out "\b"; pos++ }
-                        else if (c == "f") { out = out "\f"; pos++ }
-                        else if (c == "n") { out = out "\n"; pos++ }
-                        else if (c == "r") { out = out "\r"; pos++ }
-                        else if (c == "t") { out = out "\t"; pos++ }
-                        else if (c == "u") {
-                            h4 = substr(src, pos + 1, 4)
-                            cp = parse_hex4(h4)
-                            if (cp < 0 || cp < 32 || cp == 127) fail()
-                            pos += 5
-                            if (cp < 128) out = out sprintf("%c", cp)
-                            else out = out "\\u" tolower(h4)
-                        } else fail()
-                    } else {
-                        if (index(ctrl, c) > 0) fail()
-                        out = out c
-                        pos++
-                    }
-                }
-                fail()
+                if (ch() !~ /^[0-9]$/) fail()
+                while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++
             }
-            function parse_number(    start) {
-                start = pos
-                if (ch() == "-") pos++
-                if (ch() == "0") {
-                    pos++
-                } else if (ch() ~ /^[1-9]$/) {
-                    while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++
-                } else fail()
-                if (ch() == ".") {
-                    pos++
-                    if (ch() !~ /^[0-9]$/) fail()
-                    while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++
-                }
-                if (ch() == "e" || ch() == "E") {
-                    pos++
-                    if (ch() == "+" || ch() == "-") pos++
-                    if (ch() !~ /^[0-9]$/) fail()
-                    while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++
-                }
-                num_val = substr(src, start, pos - start)
-                return 1
-            }
-            function parse_any(depth,    c) {
-                if (depth > 16) fail()
-                skip_ws()
-                c = ch()
-                if (c == "\"") { parse_string(); return 1 }
-                if (c == "{") {
-                    pos++; skip_ws()
-                    if (ch() == "}") { pos++; return 1 }
-                    while (1) {
-                        skip_ws(); parse_string(); skip_ws()
-                        if (ch() != ":") fail()
-                        pos++; parse_any(depth + 1); skip_ws()
-                        c = ch()
-                        if (c == ",") { pos++; continue }
-                        if (c == "}") { pos++; return 1 }
-                        fail()
-                    }
-                }
-                if (c == "[") {
-                    pos++; skip_ws()
-                    if (ch() == "]") { pos++; return 1 }
-                    while (1) {
-                        parse_any(depth + 1); skip_ws()
-                        c = ch()
-                        if (c == ",") { pos++; continue }
-                        if (c == "]") { pos++; return 1 }
-                        fail()
-                    }
-                }
-                if (substr(src, pos, 4) == "true") { pos += 4; return 1 }
-                if (substr(src, pos, 5) == "false") { pos += 5; return 1 }
-                if (substr(src, pos, 4) == "null") { pos += 4; return 1 }
-                if (c == "-" || c ~ /^[0-9]$/) { parse_number(); return 1 }
-                fail()
-            }
-            function valid_slug(s) {
-                return (s != "" && s != "." && s != ".." && s ~ /^[0-9A-Za-z._-]+$/)
-            }
-            function parse_owned_array(    c) {
-                skip_ws()
-                if (ch() != "[") fail()
+            if (ch() == "e" || ch() == "E") {
                 pos++
-                skip_ws()
+                if (ch() == "+" || ch() == "-") pos++
+                if (ch() !~ /^[0-9]$/) fail()
+                while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++
+            }
+            num_val = substr(src, start, pos - start)
+            return 1
+        }
+        function parse_any(depth,    c, oid, k) {
+            if (depth > 24) fail()
+            skip_ws()
+            c = ch()
+            if (c == "\"") { parse_string(); return 1 }
+            if (c == "{") {
+                pos++; skip_ws()
+                if (ch() == "}") { pos++; return 1 }
+                oid = ++next_obj_id
+                while (1) {
+                    skip_ws(); parse_string(); k = str_val; skip_ws()
+                    if ((oid SUBSEP k) in seen_any) fail()
+                    seen_any[oid SUBSEP k] = 1
+                    if (ch() != ":") fail()
+                    pos++; parse_any(depth + 1); skip_ws()
+                    c = ch()
+                    if (c == ",") { pos++; continue }
+                    if (c == "}") { pos++; return 1 }
+                    fail()
+                }
+            }
+            if (c == "[") {
+                pos++; skip_ws()
                 if (ch() == "]") { pos++; return 1 }
                 while (1) {
-                    skip_ws()
-                    parse_string()
-                    if (!valid_slug(str_val)) fail()
-                    owned[++owned_n] = str_val
-                    skip_ws()
+                    parse_any(depth + 1); skip_ws()
                     c = ch()
                     if (c == ",") { pos++; continue }
                     if (c == "]") { pos++; return 1 }
                     fail()
                 }
             }
-            BEGIN {
-                src = ""; first = 1; ctrl = ""
-                for (i = 1; i < 32; i++) ctrl = ctrl sprintf("%c", i)
+            if (substr(src, pos, 4) == "true") { pos += 4; return 1 }
+            if (substr(src, pos, 5) == "false") { pos += 5; return 1 }
+            if (substr(src, pos, 4) == "null") { pos += 4; return 1 }
+            if (c == "-" || c ~ /^[0-9]$/) { parse_number(); return 1 }
+            fail()
+        }
+        function init_json_core(strict_ctrl_u,    i) {
+            src = ""; first = 1; ctrl = ""; next_obj_id = 0; reject_ctrl_u = strict_ctrl_u
+            for (i = 1; i < 32; i++) ctrl = ctrl sprintf("%c", i)
+        }
+    '
+
+    # Strict structural RFC-8259 JSON parser for install.json (rejects malformed JSON, duplicate keys,
+    # unquoted array tokens, invalid slugs, wrong schema, trailing garbage, or mismatched app_dir).
+    parse_install_manifest() {
+        local mf="$1" mode="$2" expected_dir="${3:-}"
+        [ -f "$mf" ] && [ ! -L "$mf" ] || return 1
+        EMOCON_EXP_DIR="$expected_dir" LC_ALL=C awk -v mode="$mode" "${AWK_JSON_CORE}"'
+            function valid_slug(s) {
+                return (s != "" && s != "." && s != ".." && s ~ /^[0-9A-Za-z._-]+$/)
             }
-            {
-                if (!first) src = src "\n"
-                src = src $0
-                first = 0
+            function parse_owned_array(    c) {
+                skip_ws()
+                if (ch() != "[") fail()
+                pos++; skip_ws()
+                if (ch() == "]") { pos++; return 1 }
+                while (1) {
+                    skip_ws(); parse_string()
+                    if (!valid_slug(str_val)) fail()
+                    owned[++owned_n] = str_val
+                    skip_ws(); c = ch()
+                    if (c == ",") { pos++; continue }
+                    if (c == "]") { pos++; return 1 }
+                    fail()
+                }
             }
+            BEGIN { init_json_core(1); owned_n = 0 }
+            { if (!first) src = src "\n"; src = src $0; first = 0 }
             END {
                 if (first) fail()
-                len = length(src)
-                pos = 1
-                owned_n = 0
+                len = length(src); pos = 1
                 skip_ws()
                 if (ch() != "{") fail()
-                pos++
-                skip_ws()
+                pos++; skip_ws()
                 if (ch() == "}") fail()
                 while (1) {
-                    skip_ws()
-                    parse_string()
-                    k = str_val
+                    skip_ws(); parse_string(); k = str_val
                     if (k in seen) fail()
                     seen[k] = 1
                     skip_ws()
                     if (ch() != ":") fail()
-                    pos++
-                    skip_ws()
+                    pos++; skip_ws()
                     if (k == "schema") {
                         parse_number()
                         if (num_val != "1" && num_val != "2") fail()
@@ -503,8 +539,7 @@ EOF
                     } else {
                         parse_any(0)
                     }
-                    skip_ws()
-                    c = ch()
+                    skip_ws(); c = ch()
                     if (c == ",") { pos++; continue }
                     if (c == "}") { pos++; break }
                     fail()
@@ -647,6 +682,11 @@ EOF
     is_known_shipped_legacy_sha256() {
         local kind="$1" h="$2"
         case "${kind}:${h}" in
+            svg:4414df6fc31ccd35e91a182a18ad6415f9272f61b8b5394e2e1ceac3e70ea03d|\
+            css:7d2fd1f8ed510ab9a3ff0fb6920c67b095790bd25463b43e986189c0009da280|\
+            css:a4d3af4254bedb9c5943dbf2fd2bd4086eee0377d6b5a80c06a7c229c3aaabf3|\
+            css:7b98a358744582d183bcc016bcffd22562a871312b58ef3c86875696bce17eeb|\
+            ulic:52628a63ba16da848503b8b1d2463064cb1a88f1d50c5cd840efda0d8ff2ed4d|\
             readme:a85c1a5ecc0abd7ea8ea1207f9843718c736bbc6d9bfc93ba375955d6bbe4d83|\
             readme:ba283fe2581844d9783963e65e475f5c615d579e2fc512cd77bb6125f91b2256|\
             meta:31b8df4f6dbabdb977293e44829c34cb19185ee35048f277a5bc4fb87da0285e|\
@@ -662,11 +702,17 @@ EOF
     remove_legacy_emocon_files() {
         local d="$1" f h
         if [ -d "$d/assets" ] && [ ! -L "$d/assets" ] && [ -f "$d/assets/emocon.svg" ] && [ ! -e "$d/assets/.git" ]; then
-            if [ -f "$d/assets/style.css" ] && [ ! -L "$d/assets/style.css" ] && grep -q 'window\.emocon-root' "$d/assets/style.css" 2>/dev/null; then
-                rm -f "$d/assets/style.css" 2>/dev/null || true
+            if [ -f "$d/assets/style.css" ] && [ ! -L "$d/assets/style.css" ]; then
+                h="$(file_sha256 "$d/assets/style.css" || true)"
+                if is_known_shipped_legacy_sha256 css "$h"; then
+                    rm -f "$d/assets/style.css" 2>/dev/null || true
+                fi
             fi
-            if [ -f "$d/assets/emocon.svg" ] && [ ! -L "$d/assets/emocon.svg" ] && grep -q '<svg' "$d/assets/emocon.svg" 2>/dev/null; then
-                rm -f "$d/assets/emocon.svg" 2>/dev/null || true
+            if [ -f "$d/assets/emocon.svg" ] && [ ! -L "$d/assets/emocon.svg" ]; then
+                h="$(file_sha256 "$d/assets/emocon.svg" || true)"
+                if is_known_shipped_legacy_sha256 svg "$h"; then
+                    rm -f "$d/assets/emocon.svg" 2>/dev/null || true
+                fi
             fi
             rmdir "$d/assets" 2>/dev/null || true
         fi
@@ -682,8 +728,11 @@ EOF
                     rm -f "$d/data/README.md" 2>/dev/null || true
                 fi
             fi
-            if [ -f "$d/data/UNICODE-LICENSE.txt" ] && [ ! -L "$d/data/UNICODE-LICENSE.txt" ] && grep -q 'UNICODE LICENSE' "$d/data/UNICODE-LICENSE.txt" 2>/dev/null; then
-                rm -f "$d/data/UNICODE-LICENSE.txt" 2>/dev/null || true
+            if [ -f "$d/data/UNICODE-LICENSE.txt" ] && [ ! -L "$d/data/UNICODE-LICENSE.txt" ]; then
+                h="$(file_sha256 "$d/data/UNICODE-LICENSE.txt" || true)"
+                if is_known_shipped_legacy_sha256 ulic "$h"; then
+                    rm -f "$d/data/UNICODE-LICENSE.txt" 2>/dev/null || true
+                fi
             fi
             rmdir "$d/data" 2>/dev/null || true
         fi
@@ -748,124 +797,12 @@ EOF
         return 0
     }
 
-    # Strict structural RFC-8259 JSON parser for clip/index.json & gifs/index.json:
-    # Rejects truncated/malformed JSON and duplicate keys anywhere in the document; emits typed
-    # ownership keys (`txt:<id>` / `img:<id>` for clip, `gif:<id>` for gif) ONLY from objects
-    # inside top-level "items" or "trash" arrays, and exits non-zero with ZERO output on error!
+    # Strict structural RFC-8259 JSON parser for clip/index.json & gifs/index.json (shared AWK core):
     extract_index_ids() {
         local idx_file="$1" kind="${2:-clip}"
         [ -e "$idx_file" ] || [ -L "$idx_file" ] || return 0
         [ -f "$idx_file" ] && [ ! -L "$idx_file" ] || return 1
-        EMOCON_INDEX_KIND="$kind" LC_ALL=C awk '
-            function fail() { exit 1 }
-            function ch() { return (pos <= len) ? substr(src, pos, 1) : "" }
-            function skip_ws(    c) {
-                while (pos <= len) {
-                    c = substr(src, pos, 1)
-                    if (c == " " || c == "\t" || c == "\r" || c == "\n") pos++
-                    else break
-                }
-            }
-            function hex_val(c1,    idx) { return index("0123456789abcdef", tolower(c1)) - 1 }
-            function parse_hex4(h4,    v, i, d) {
-                if (length(h4) != 4) return -1
-                v = 0
-                for (i = 1; i <= 4; i++) {
-                    d = hex_val(substr(h4, i, 1))
-                    if (d < 0) return -1
-                    v = v * 16 + d
-                }
-                return v
-            }
-            function parse_string(    c, out, h4, cp) {
-                if (ch() != "\"") fail()
-                pos++
-                out = ""
-                while (pos <= len) {
-                    c = substr(src, pos, 1)
-                    if (c == "\"") { pos++; str_val = out; return 1 }
-                    if (c == "\\") {
-                        pos++
-                        if (pos > len) fail()
-                        c = substr(src, pos, 1)
-                        if (c == "\"" || c == "\\" || c == "/") { out = out c; pos++ }
-                        else if (c == "b") { out = out "\b"; pos++ }
-                        else if (c == "f") { out = out "\f"; pos++ }
-                        else if (c == "n") { out = out "\n"; pos++ }
-                        else if (c == "r") { out = out "\r"; pos++ }
-                        else if (c == "t") { out = out "\t"; pos++ }
-                        else if (c == "u") {
-                            h4 = substr(src, pos + 1, 4)
-                            cp = parse_hex4(h4)
-                            if (cp < 0) fail()
-                            pos += 5
-                            if (cp >= 32 && cp < 127) out = out sprintf("%c", cp)
-                            else out = out "\\u" tolower(h4)
-                        } else fail()
-                    } else {
-                        if (index(ctrl, c) > 0) fail()
-                        out = out c
-                        pos++
-                    }
-                }
-                fail()
-            }
-            function parse_number() {
-                if (ch() == "-") pos++
-                if (ch() == "0") pos++
-                else if (ch() ~ /^[1-9]$/) { while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++ }
-                else fail()
-                if (ch() == ".") {
-                    pos++
-                    if (ch() !~ /^[0-9]$/) fail()
-                    while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++
-                }
-                if (ch() == "e" || ch() == "E") {
-                    pos++
-                    if (ch() == "+" || ch() == "-") pos++
-                    if (ch() !~ /^[0-9]$/) fail()
-                    while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++
-                }
-                return 1
-            }
-            function parse_any(depth,    c, oid, k) {
-                if (depth > 24) fail()
-                skip_ws()
-                c = ch()
-                if (c == "\"") { parse_string(); return 1 }
-                if (c == "{") {
-                    pos++; skip_ws()
-                    if (ch() == "}") { pos++; return 1 }
-                    oid = ++next_obj_id
-                    while (1) {
-                        skip_ws(); parse_string(); k = str_val; skip_ws()
-                        if ((oid SUBSEP k) in seen_any) fail()
-                        seen_any[oid SUBSEP k] = 1
-                        if (ch() != ":") fail()
-                        pos++; parse_any(depth + 1); skip_ws()
-                        c = ch()
-                        if (c == ",") { pos++; continue }
-                        if (c == "}") { pos++; return 1 }
-                        fail()
-                    }
-                }
-                if (c == "[") {
-                    pos++; skip_ws()
-                    if (ch() == "]") { pos++; return 1 }
-                    while (1) {
-                        parse_any(depth + 1); skip_ws()
-                        c = ch()
-                        if (c == ",") { pos++; continue }
-                        if (c == "]") { pos++; return 1 }
-                        fail()
-                    }
-                }
-                if (substr(src, pos, 4) == "true") { pos += 4; return 1 }
-                if (substr(src, pos, 5) == "false") { pos += 5; return 1 }
-                if (substr(src, pos, 4) == "null") { pos += 4; return 1 }
-                if (c == "-" || c ~ /^[0-9]$/) { parse_number(); return 1 }
-                fail()
-            }
+        EMOCON_INDEX_KIND="$kind" LC_ALL=C awk "${AWK_JSON_CORE}"'
             function parse_item_obj(    c, k, oid, item_id, has_id, item_is_img, has_is_img, tok) {
                 skip_ws()
                 if (ch() != "{") fail()
@@ -890,8 +827,7 @@ EOF
                     } else {
                         parse_any(1)
                     }
-                    skip_ws()
-                    c = ch()
+                    skip_ws(); c = ch()
                     if (c == ",") { pos++; continue }
                     if (c == "}") { pos++; break }
                     fail()
@@ -910,18 +846,16 @@ EOF
                 if (ch() == "]") { pos++; return 1 }
                 while (1) {
                     parse_item_obj()
-                    skip_ws()
-                    c = ch()
+                    skip_ws(); c = ch()
                     if (c == ",") { pos++; continue }
                     if (c == "]") { pos++; return 1 }
                     fail()
                 }
             }
             BEGIN {
-                src = ""; first = 1; ctrl = ""; id_n = 0; next_obj_id = 0
+                init_json_core(0); id_n = 0
                 kind = ENVIRON["EMOCON_INDEX_KIND"]
                 if (kind != "clip" && kind != "gif") fail()
-                for (i = 1; i < 32; i++) ctrl = ctrl sprintf("%c", i)
             }
             { if (!first) src = src "\n"; src = src $0; first = 0 }
             END {
@@ -942,8 +876,7 @@ EOF
                         } else {
                             parse_any(0)
                         }
-                        skip_ws()
-                        c = ch()
+                        skip_ws(); c = ch()
                         if (c == ",") { pos++; continue }
                         if (c == "}") { pos++; break }
                         fail()
@@ -964,124 +897,12 @@ EOF
         ' "$idx_file"
     }
 
-    # Strict structural RFC-8259 JSON parser for config.json snippet image ownership:
-    # Rejects duplicate keys anywhere in the document, handles pretty-printed JSON, requires top-level
-    # text_snippets/snippet_trash objects with boolean `"is_image": true`, and matches ONLY direct
-    # children of the exact canonical target_dir!
+    # Strict structural RFC-8259 JSON parser for config.json snippet image ownership (shared AWK core):
     extract_config_snippet_pngs() {
         local cfg_file="$1" target_dir_canon="$2"
         [ -e "$cfg_file" ] || [ -L "$cfg_file" ] || return 0
         [ -f "$cfg_file" ] && [ ! -L "$cfg_file" ] || return 1
-        EMOCON_SNIP_DIR="$target_dir_canon" LC_ALL=C awk '
-            function fail() { exit 1 }
-            function ch() { return (pos <= len) ? substr(src, pos, 1) : "" }
-            function skip_ws(    c) {
-                while (pos <= len) {
-                    c = substr(src, pos, 1)
-                    if (c == " " || c == "\t" || c == "\r" || c == "\n") pos++
-                    else break
-                }
-            }
-            function hex_val(c1,    idx) { return index("0123456789abcdef", tolower(c1)) - 1 }
-            function parse_hex4(h4,    v, i, d) {
-                if (length(h4) != 4) return -1
-                v = 0
-                for (i = 1; i <= 4; i++) {
-                    d = hex_val(substr(h4, i, 1))
-                    if (d < 0) return -1
-                    v = v * 16 + d
-                }
-                return v
-            }
-            function parse_string(    c, out, h4, cp) {
-                if (ch() != "\"") fail()
-                pos++
-                out = ""
-                while (pos <= len) {
-                    c = substr(src, pos, 1)
-                    if (c == "\"") { pos++; str_val = out; return 1 }
-                    if (c == "\\") {
-                        pos++
-                        if (pos > len) fail()
-                        c = substr(src, pos, 1)
-                        if (c == "\"" || c == "\\" || c == "/") { out = out c; pos++ }
-                        else if (c == "b") { out = out "\b"; pos++ }
-                        else if (c == "f") { out = out "\f"; pos++ }
-                        else if (c == "n") { out = out "\n"; pos++ }
-                        else if (c == "r") { out = out "\r"; pos++ }
-                        else if (c == "t") { out = out "\t"; pos++ }
-                        else if (c == "u") {
-                            h4 = substr(src, pos + 1, 4)
-                            cp = parse_hex4(h4)
-                            if (cp < 0) fail()
-                            pos += 5
-                            if (cp >= 32 && cp < 127) out = out sprintf("%c", cp)
-                            else out = out "\\u" tolower(h4)
-                        } else fail()
-                    } else {
-                        if (index(ctrl, c) > 0) fail()
-                        out = out c
-                        pos++
-                    }
-                }
-                fail()
-            }
-            function parse_number() {
-                if (ch() == "-") pos++
-                if (ch() == "0") pos++
-                else if (ch() ~ /^[1-9]$/) { while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++ }
-                else fail()
-                if (ch() == ".") {
-                    pos++
-                    if (ch() !~ /^[0-9]$/) fail()
-                    while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++
-                }
-                if (ch() == "e" || ch() == "E") {
-                    pos++
-                    if (ch() == "+" || ch() == "-") pos++
-                    if (ch() !~ /^[0-9]$/) fail()
-                    while (pos <= len && substr(src, pos, 1) ~ /^[0-9]$/) pos++
-                }
-                return 1
-            }
-            function parse_any(depth,    c, oid, k) {
-                if (depth > 24) fail()
-                skip_ws()
-                c = ch()
-                if (c == "\"") { parse_string(); return 1 }
-                if (c == "{") {
-                    pos++; skip_ws()
-                    if (ch() == "}") { pos++; return 1 }
-                    oid = ++next_obj_id
-                    while (1) {
-                        skip_ws(); parse_string(); k = str_val; skip_ws()
-                        if ((oid SUBSEP k) in seen_any) fail()
-                        seen_any[oid SUBSEP k] = 1
-                        if (ch() != ":") fail()
-                        pos++; parse_any(depth + 1); skip_ws()
-                        c = ch()
-                        if (c == ",") { pos++; continue }
-                        if (c == "}") { pos++; return 1 }
-                        fail()
-                    }
-                }
-                if (c == "[") {
-                    pos++; skip_ws()
-                    if (ch() == "]") { pos++; return 1 }
-                    while (1) {
-                        parse_any(depth + 1); skip_ws()
-                        c = ch()
-                        if (c == ",") { pos++; continue }
-                        if (c == "]") { pos++; return 1 }
-                        fail()
-                    }
-                }
-                if (substr(src, pos, 4) == "true") { pos += 4; return 1 }
-                if (substr(src, pos, 5) == "false") { pos += 5; return 1 }
-                if (substr(src, pos, 4) == "null") { pos += 4; return 1 }
-                if (c == "-" || c ~ /^[0-9]$/) { parse_number(); return 1 }
-                fail()
-            }
+        EMOCON_SNIP_DIR="$target_dir_canon" LC_ALL=C awk "${AWK_JSON_CORE}"'
             function parse_snippet_obj(    c, k, oid, sn_text, sn_is_img, pfx, base) {
                 skip_ws()
                 if (ch() != "{") fail()
@@ -1104,8 +925,7 @@ EOF
                     } else {
                         parse_any(1)
                     }
-                    skip_ws()
-                    c = ch()
+                    skip_ws(); c = ch()
                     if (c == ",") { pos++; continue }
                     if (c == "}") { pos++; break }
                     fail()
@@ -1128,18 +948,16 @@ EOF
                 if (ch() == "]") { pos++; return 1 }
                 while (1) {
                     parse_snippet_obj()
-                    skip_ws()
-                    c = ch()
+                    skip_ws(); c = ch()
                     if (c == ",") { pos++; continue }
                     if (c == "]") { pos++; return 1 }
                     fail()
                 }
             }
             BEGIN {
-                src = ""; first = 1; ctrl = ""; png_n = 0; next_obj_id = 0
+                init_json_core(0); png_n = 0
                 snip_dir = ENVIRON["EMOCON_SNIP_DIR"]
                 sub(/\/+$/, "", snip_dir)
-                for (i = 1; i < 32; i++) ctrl = ctrl sprintf("%c", i)
             }
             { if (!first) src = src "\n"; src = src $0; first = 0 }
             END {
@@ -1160,8 +978,7 @@ EOF
                         } else {
                             parse_any(0)
                         }
-                        skip_ws()
-                        c = ch()
+                        skip_ws(); c = ch()
                         if (c == ",") { pos++; continue }
                         if (c == "}") { pos++; break }
                         fail()
@@ -1881,6 +1698,8 @@ EOF
         fi
     fi
 
+    # Require explicit --local for offline/local installation so an online bootstrap can NEVER be
+    # silently redirected to unverified adjacent files (e.g. in /tmp) bypassing SHA-256 verification!
     local LOCAL_SRC=""
     if [ "$FORCE_LOCAL" -eq 1 ]; then
         if [ -f "./emocon-blood" ] && [ -f "./data/emoji.json" ] && [ -f "./data/windows_panels.json" ] && [ -f "./assets/style.css" ]; then
@@ -1890,8 +1709,6 @@ EOF
         else
             die "--local requested, but emocon-blood, data/emoji.json, data/windows_panels.json, and assets/style.css were not found (run 'make build-data' first in a fresh checkout)."
         fi
-    elif [ -z "$VERSION" ] && [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/emocon-blood" ] && [ -f "$SCRIPT_DIR/data/emoji.json" ] && [ -f "$SCRIPT_DIR/data/windows_panels.json" ] && [ -f "$SCRIPT_DIR/assets/style.css" ]; then
-        LOCAL_SRC="$SCRIPT_DIR"
     fi
 
     _EMOCON_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/emocon-install.XXXXXX")"
@@ -2056,12 +1873,12 @@ EOF
     local APP_DIR_CANON
     APP_DIR_CANON="$(canon_dir_path "$APP_DIR")"
 
-    # Stage immutable version directory on the SAME filesystem as APP_DIR
+    # Stage immutable version directory exclusively on the SAME filesystem as APP_DIR
     local VER_SLUG CAND_DIR
     VER_SLUG="$(printf '%s-%s-%s' "$RESOLVED_TAG" "$(date -u +%Y%m%d%H%M%S)" "$$" | tr -cd '0-9A-Za-z._-')"
     CAND_DIR="$APP_DIR/versions/$VER_SLUG"
+    mkdir "$CAND_DIR" || die "Failed to create exclusive staging directory: '$CAND_DIR'"
     _EMOCON_CAND_DIR="$CAND_DIR"
-    mkdir -p "$CAND_DIR"
     cp "$SRC_ROOT/emocon-blood" "$CAND_DIR/emocon-blood"
     chmod 0755 "$CAND_DIR/emocon-blood"
     cp -R "$SRC_ROOT/assets" "$CAND_DIR/assets"
@@ -2194,7 +2011,10 @@ EOF
             continue
         fi
         if [ -d "$APP_DIR/versions/$old_slug" ] && [ ! -L "$APP_DIR/versions/$old_slug" ]; then
-            rm -rf "$APP_DIR/versions/$old_slug" 2>/dev/null || true
+            if ! rm -rf "$APP_DIR/versions/$old_slug" 2>/dev/null || [ -e "$APP_DIR/versions/$old_slug" ]; then
+                warn "Could not prune old version '$old_slug'; keeping tracked in manifest for future cleanup."
+                KEPT_LIVE_SLUGS+=("$old_slug")
+            fi
         fi
     done
     # Rewrite final manifest keeping any live old version tracked so future cleanup removes it
@@ -2240,7 +2060,7 @@ EOF
     if [ -x "$APP_DIR/install.sh" ]; then
         printf '  • Uninstall anytime: %s%s/install.sh --uninstall%s\n' "${DIM}" "$APP_DIR" "${RESET}"
     else
-        printf '  • Uninstall anytime: %scurl -fsSL https://raw.githubusercontent.com/%s/main/install.sh -o /tmp/emocon-install.sh && bash /tmp/emocon-install.sh --uninstall%s\n' "${DIM}" "$REPO" "${RESET}"
+        printf '  • Uninstall anytime: %stmp="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh -o "$tmp" && bash "$tmp" --uninstall; rm -f "$tmp"%s\n' "${DIM}" "$REPO" "${RESET}"
     fi
 }
 

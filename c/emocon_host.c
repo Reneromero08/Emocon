@@ -3785,14 +3785,18 @@ static void on_css_changed(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEven
     }
 }
 
-/* Tighten ~/.config/emocon (0700) and config.json (0600) on POSIX so API keys stay owner-only */
+/* Tighten ~/.config/emocon (0700) and config.json (0600) on POSIX without following symlinks */
 static void tighten_config_dir_perms(void) {
 #ifndef _WIN32
     char *dir = host_storage_subdir("XDG_CONFIG_HOME", NULL, ".config", NULL, NULL);
-    g_mkdir_with_parents(dir, 0700);
-    g_chmod(dir, 0700);
+    if (!g_file_test(dir, G_FILE_TEST_IS_SYMLINK)) {
+        g_mkdir_with_parents(dir, 0700);
+        if (g_file_test(dir, G_FILE_TEST_IS_DIR) && !g_file_test(dir, G_FILE_TEST_IS_SYMLINK)) {
+            g_chmod(dir, 0700);
+        }
+    }
     char *cfg = g_build_filename(dir, "config.json", NULL);
-    if (g_file_test(cfg, G_FILE_TEST_EXISTS)) {
+    if (g_file_test(cfg, G_FILE_TEST_IS_REGULAR) && !g_file_test(cfg, G_FILE_TEST_IS_SYMLINK)) {
         g_chmod(cfg, 0600);
     }
     g_free(cfg);

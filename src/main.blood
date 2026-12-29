@@ -395,6 +395,11 @@ pub fn main() -> u8 {
                 exit_code = if r1.ok && r2.ok { 0 } else { 1 }
             } else if install_shortcuts || run_setup {
                 let cfg_p_setup = config_path()
+                if is_path_symlink(cfg_p_setup) {
+                    write_stderr_line("emocon: existing config.json is a symlink; refusing to replace symlink during setup")
+                    provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                    return 75
+                }
                 let prev_cfg_exists = false
                 let prev_cfg_raw: Vec<u8> = []
                 let cfg_sc = sanitize_config(Config {})
@@ -434,6 +439,11 @@ pub fn main() -> u8 {
                 let prev_int_exists = false
                 let prev_int_raw: Vec<u8> = []
                 if !(run_setup && !install_shortcuts && !is_gnome_session() && pkg_mode) {
+                    if is_path_symlink(st_p_setup) {
+                        write_stderr_line("emocon: existing integration.json is a symlink; refusing to replace symlink during setup")
+                        provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                        return 75
+                    }
                     match inspect_integration_state_from(st_p_setup) {
                         .Absent => { prev_int_exists = false },
                         .Valid(_) => {
@@ -458,6 +468,13 @@ pub fn main() -> u8 {
                             return 75
                         },
                     }
+                    // Preflight user launcher/desktop/icon ownership BEFORE any mutation (exit 75)!
+                    let pre_l = preflight_user_launchers_for_exe(exe_dir, logo_p)
+                    if !pre_l.ok {
+                        write_stderr_line(pre_l.msg)
+                        provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                        return 75
+                    }
                 }
                 if run_setup && !install_shortcuts && !is_gnome_session() {
                     if pkg_mode {
@@ -480,7 +497,10 @@ pub fn main() -> u8 {
                             } else {
                                 let int_now = try { std.sys.Fs.exists(st_p_setup)? } catch { std.sys.IoError { .. } => true }
                                 if int_now {
-                                    let _ = try { std.sys.Fs.remove(st_p_setup)? } catch { std.sys.IoError { .. } => () }
+                                    let rm_i_ok = try { std.sys.Fs.remove(st_p_setup)?; true } catch { std.sys.IoError { .. } => false }
+                                    if !rm_i_ok {
+                                        write_stderr_line("emocon: warning: failed to remove newly created integration.json during rollback")
+                                    }
                                 }
                             }
                             exit_code = 1
@@ -569,7 +589,13 @@ pub fn main() -> u8 {
                                 write_stderr_line("emocon: warning: failed to restore prior integration.json during rollback")
                             }
                         } else {
-                            let _ = try { std.sys.Fs.remove(st_p_setup)? } catch { std.sys.IoError { .. } => () }
+                            let int_now = try { std.sys.Fs.exists(st_p_setup)? } catch { std.sys.IoError { .. } => true }
+                            if int_now {
+                                let rm_i_ok = try { std.sys.Fs.remove(st_p_setup)?; true } catch { std.sys.IoError { .. } => false }
+                                if !rm_i_ok {
+                                    write_stderr_line("emocon: warning: failed to remove newly created integration.json during rollback")
+                                }
+                            }
                         }
                     }
                     exit_code = if ok_all { 0 } else { 1 }

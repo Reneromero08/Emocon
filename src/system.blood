@@ -311,6 +311,9 @@ pub struct IntegrationState {
     pub installed_gnome_bridge: bool = false
     pub installed_main_cmd: str = ""
     pub installed_snips_cmd: str = ""
+    pub toggle_hash: str = ""
+    pub desktop_hash: str = ""
+    pub icon_hash: str = ""
     pub bridge_meta_hash: str = ""
     pub bridge_ext_hash: str = ""
     pub bridge_impl_hash: str = ""
@@ -405,17 +408,47 @@ struct PortableManifest {
     install_mode: str = ""
     app_dir: str = ""
     active: str = ""
+    owned_versions: Vec<str> = []
+}
+
+fn is_safe_version_slug(s: str) -> bool {
+    if s.is_empty() || s == "." || s == ".." {
+        return false
+    }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 45
+        if !ok { return false }
+    }
+    true
 }
 
 fn is_valid_portable_manifest_json(raw: str) -> bool {
     let parsed = try { std.json.decode<PortableManifest>(raw)? } catch {
         std.json.Bad { .. } => return false,
     }
-    (parsed.schema == 1 || parsed.schema == 2)
+    if !((parsed.schema == 1 || parsed.schema == 2)
         && parsed.app == "emocon"
         && parsed.install_mode == "portable"
         && !parsed.app_dir.is_empty()
-        && !parsed.active.is_empty()
+        && is_safe_version_slug(parsed.active)) {
+        return false
+    }
+    if parsed.schema == 2 {
+        let found_active = false
+        for s in parsed.owned_versions {
+            if !is_safe_version_slug(s) {
+                return false
+            }
+            if s == parsed.active {
+                found_active = true
+            }
+        }
+        if !found_active {
+            return false
+        }
+    }
+    true
 }
 
 fn is_valid_bridge_meta_json(raw: str) -> bool {
@@ -458,9 +491,136 @@ fn content_digest(bytes: [u8]) -> str {
     out
 }
 
-fn file_digest_in(dir: str, fname: str) -> Option<str> needs { std.sys.Fs } {
-    let raw = try { std.sys.Fs.read(std.path.join(dir, fname))? } catch { std.sys.IoError { .. } => return .None }
+fn file_digest_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
     .Some(content_digest(raw.view_of()))
+}
+
+fn file_digest_in(dir: str, fname: str) -> Option<str> needs { std.sys.Fs } {
+    file_digest_path(std.path.join(dir, fname))
+}
+
+pub fn is_path_symlink(path: str) -> bool needs { std.sys.Process } {
+    run_prog_checked2("test", "-L", path).ok
+}
+
+fn path_exists_or_symlink(path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if is_path_symlink(path) {
+        return true
+    }
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
+}
+
+fn is_regular_non_symlink(path: str) -> bool needs { std.sys.Process } {
+    !is_path_symlink(path) && run_prog_checked2("test", "-f", path).ok
+}
+
+fn is_known_shipped_icon_digest(d: str) -> bool {
+    // Shipped assets/emocon.svg across v2.0.0, v2.1.0, v2.1.1, and v2.1.2
+    d == "878:ca0b463ecacdd47b"
+}
+
+fn is_stock_emocon_toggle_text(raw: str) -> bool {
+    if !raw.starts_with("#!/usr/bin/env bash\nset -e\n") || !raw.ends_with("\nexec ./emocon-blood \"$@\"\n") {
+        return false
+    }
+    // Accept only exact stock v2.1.2 D-Bus/signal template or stock v2.1.1 pgrep template
+    let is_v212 = raw.contains("FAST_IPC=0\nACT_ARG=\"\"\n")
+        && raw.contains("io.github.reneromero08.Emocon.Instance.Activate")
+        && raw.contains("pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood")
+    let is_v211 = raw.starts_with("#!/usr/bin/env bash\nset -e\nif pgrep -x emocon-blood >/dev/null 2>&1; then\n    if [ \"$1\" = \"--snips\" ]; then\n        pkill -USR2 -x emocon-blood\n    else\n        pkill -USR1 -x emocon-blood\n    fi\n    exit 0\nfi\ncd '")
+    is_v212 || is_v211
+}
+
+fn is_stock_emocon_desktop_text(raw: str) -> bool {
+    if !raw.starts_with("[Desktop Entry]\nType=Application\nName=Emocon\nComment=Instant Emoji, GIFs, Snippets & Clipboard Picker\nExec=") {
+        return false
+    }
+    raw.ends_with("\nIcon=emocon\nTerminal=false\nCategories=Utility;\nStartupWMClass=io.github.reneromero08.Emocon\n")
+        || raw.ends_with("\nIcon=emocon\nTerminal=false\nCategories=Utility;\nStartupWMClass=Emocon\n")
+}
+
+fn is_owned_toggle_file(path: str, recorded_hash: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !is_regular_non_symlink(path) {
+        return false
+    }
+    if !recorded_hash.is_empty() {
+        return file_digest_path(path) is .Some(d) && d == recorded_hash
+    }
+    let raw = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+    is_stock_emocon_toggle_text(raw)
+}
+
+fn is_owned_desktop_file(path: str, recorded_hash: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !is_regular_non_symlink(path) {
+        return false
+    }
+    if !recorded_hash.is_empty() {
+        return file_digest_path(path) is .Some(d) && d == recorded_hash
+    }
+    let raw = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+    is_stock_emocon_desktop_text(raw)
+}
+
+fn is_owned_icon_file(path: str, recorded_hash: str, src_logo_path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !is_regular_non_symlink(path) {
+        return false
+    }
+    let cur_opt = file_digest_path(path)
+    if cur_opt is .Some(cur_d) {
+        if !recorded_hash.is_empty() {
+            return cur_d == recorded_hash
+        }
+        if is_known_shipped_icon_digest(cur_d) {
+            return true
+        }
+        if !src_logo_path.is_empty() {
+            if file_digest_path(src_logo_path) is .Some(src_d) {
+                return cur_d == src_d
+            }
+        }
+    }
+    false
+}
+
+pub fn preflight_user_launchers_checked(
+    home: str,
+    data_root: str,
+    cfg_dir: str,
+    logo_path: str,
+    pkg_mode: bool,
+) -> SysResult needs { std.sys.Fs, std.sys.Process } {
+    if pkg_mode {
+        return SysResult { ok: true, msg: "ok" }
+    }
+    let st = load_integration_state_from(integration_state_path(cfg_dir)) ?? IntegrationState {}
+    let user_toggle = std.path.join(std.path.join(std.path.join(home, ".local"), "bin"), "emocon-toggle")
+    let desk_path = std.path.join(std.path.join(data_root, "applications"), "emocon.desktop")
+    let icon_dst = std.path.join(
+        std.path.join(std.path.join(data_root, "icons"), "hicolor"),
+        std.path.join("scalable", std.path.join("apps", "emocon.svg")),
+    )
+    if path_exists_or_symlink(user_toggle) && !is_owned_toggle_file(user_toggle, st.toggle_hash) {
+        let m = "Refusing to overwrite customized or non-Emocon launcher at "
+        m.push(user_toggle)
+        return SysResult { ok: false, msg: m }
+    }
+    if path_exists_or_symlink(desk_path) && !is_owned_desktop_file(desk_path, st.desktop_hash) {
+        let m = "Refusing to overwrite customized or non-Emocon desktop entry at "
+        m.push(desk_path)
+        return SysResult { ok: false, msg: m }
+    }
+    if !logo_path.is_empty() && path_exists_or_symlink(icon_dst) && !is_owned_icon_file(icon_dst, st.icon_hash, logo_path) {
+        let m = "Refusing to overwrite customized or non-Emocon icon at "
+        m.push(icon_dst)
+        return SysResult { ok: false, msg: m }
+    }
+    SysResult { ok: true, msg: "ok" }
+}
+
+pub fn preflight_user_launchers_for_exe(exe_dir: str, logo_path: str) -> SysResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let pkg_mode = is_package_install_in(exe_dir, SYSTEM_TOGGLE_BIN, SYSTEM_SHARE_DIR)
+    preflight_user_launchers_checked(resolve_home_dir(), xdg_data_root(), config_dir(), logo_path, pkg_mode)
 }
 
 fn bridge_dir_matches_digests(dir: str, mh: str, eh: str, ih: str) -> bool needs { std.sys.Fs } {
@@ -769,6 +929,10 @@ pub fn install_launcher_and_shortcut_checked(
     if enable {
         st.install_kind = if pkg_mode { "package" } else { "user" }
         if !pkg_mode {
+            let pre_l = preflight_user_launchers_checked(home, data_root, cfg_dir, logo_path, false)
+            if !pre_l.ok {
+                return pre_l
+            }
             let mk_ok = try {
                 std.sys.Fs.make_dir_all(bin_dir)?
                 std.sys.Fs.make_dir_all(icon_dir)?
@@ -778,25 +942,33 @@ pub fn install_launcher_and_shortcut_checked(
             if !mk_ok {
                 return SysResult { ok: false, msg: "Failed to create launcher directories" }
             }
-            let wt_ok = try { std.sys.write_text(user_toggle, build_toggle_script(app_dir))?; true } catch { std.sys.IoError { .. } => false }
+            let tog_txt = build_toggle_script(app_dir)
+            let wt_ok = try { std.sys.write_text(user_toggle, tog_txt)?; true } catch { std.sys.IoError { .. } => false }
             if !wt_ok || !run_prog_checked2("chmod", "0755", user_toggle).ok {
                 return SysResult { ok: false, msg: "Failed to write emocon-toggle launcher" }
             }
             st.created_toggle = true
+            st.toggle_hash = content_digest(std.bytes.of_str(tog_txt))
 
             if !logo_path.is_empty() {
                 let svg = try { std.sys.Fs.read(logo_path)? } catch { std.sys.IoError { .. } => [] }
-                if !svg.is_empty() {
-                    if try { std.sys.Fs.write(icon_dst, svg)?; true } catch { std.sys.IoError { .. } => false } {
-                        st.created_icon = true
-                    }
+                if svg.is_empty() {
+                    return SysResult { ok: false, msg: "Failed to read Emocon SVG icon asset" }
                 }
+                let wi_ok = try { std.sys.Fs.write(icon_dst, svg)?; true } catch { std.sys.IoError { .. } => false }
+                if !wi_ok {
+                    return SysResult { ok: false, msg: "Failed to install emocon.svg icon" }
+                }
+                st.created_icon = true
+                st.icon_hash = content_digest(svg.view_of())
             }
-            let wd_ok = try { std.sys.write_text(desk_path, build_desktop_entry(user_toggle))?; true } catch { std.sys.IoError { .. } => false }
+            let desk_txt = build_desktop_entry(user_toggle)
+            let wd_ok = try { std.sys.write_text(desk_path, desk_txt)?; true } catch { std.sys.IoError { .. } => false }
             if !wd_ok {
                 return SysResult { ok: false, msg: "Failed to write emocon.desktop launcher" }
             }
             st.created_desktop = true
+            st.desktop_hash = content_digest(std.bytes.of_str(desk_txt))
         }
 
         if run_gsettings {
@@ -883,12 +1055,19 @@ pub fn install_snips_shortcut_checked(
 
     if enable {
         if !pkg_mode {
+            if path_exists_or_symlink(user_toggle) && !is_owned_toggle_file(user_toggle, st.toggle_hash) {
+                let m = "Refusing to overwrite customized or non-Emocon launcher at "
+                m.push(user_toggle)
+                return SysResult { ok: false, msg: m }
+            }
             let mk_ok = try { std.sys.Fs.make_dir_all(bin_dir)?; true } catch { std.sys.IoError { .. } => false }
-            let wt_ok = mk_ok && (try { std.sys.write_text(user_toggle, build_toggle_script(app_dir))?; true } catch { std.sys.IoError { .. } => false })
+            let tog_txt = build_toggle_script(app_dir)
+            let wt_ok = mk_ok && (try { std.sys.write_text(user_toggle, tog_txt)?; true } catch { std.sys.IoError { .. } => false })
             if !wt_ok || !run_prog_checked2("chmod", "0755", user_toggle).ok {
                 return SysResult { ok: false, msg: "Failed to write emocon-toggle launcher" }
             }
             st.created_toggle = true
+            st.toggle_hash = content_digest(std.bytes.of_str(tog_txt))
         }
 
         if run_gsettings {
@@ -1286,23 +1465,19 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
         std.path.join("extensions", BRIDGE_UUID),
     )
 
-    // When integration.json is missing, never assume maximum ownership: require strong Emocon signatures!
-    let rm_toggle = if has_state {
-        st.created_toggle
-    } else {
-        let raw_t = try { std.sys.Fs.read_text(toggle_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-        raw_t.starts_with("#!/usr/bin/env bash\n")
-            && raw_t.contains("io.github.reneromero08.Emocon.Instance")
-            && raw_t.contains("exec ./emocon-blood \"$@\"")
-    }
-    let rm_desk = if has_state {
-        st.created_desktop
-    } else {
-        let raw_d = try { std.sys.Fs.read_text(desk_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-        (raw_d.contains("StartupWMClass=io.github.reneromero08.Emocon")
-            || raw_d.contains("StartupWMClass=Emocon")) && raw_d.contains("emocon-toggle")
-    }
-    let rm_icon = if has_state { st.created_icon } else { rm_desk }
+    // Verify ownership by exact digest (or exact stock Emocon template / shipped SVG hash when
+    // upgrading from pre-hash integration.json or missing state). Customized files & symlinks are
+    // ALWAYS preserved and explicitly reported!
+    let toggle_present = path_exists_or_symlink(toggle_path)
+    let desk_present = path_exists_or_symlink(desk_path)
+    let icon_present = path_exists_or_symlink(icon_path)
+    let rm_toggle = toggle_present && (!has_state || st.created_toggle) && is_owned_toggle_file(toggle_path, st.toggle_hash)
+    let rm_desk = desk_present && (!has_state || st.created_desktop) && is_owned_desktop_file(desk_path, st.desktop_hash)
+    let rm_icon = icon_present && (!has_state || st.created_icon) && is_owned_icon_file(icon_path, st.icon_hash, "")
+    let preserved_paths: Vec<str> = []
+    if toggle_present && !rm_toggle { preserved_paths.push(toggle_path.clone()) }
+    if desk_present && !rm_desk { preserved_paths.push(desk_path.clone()) }
+    if icon_present && !rm_icon { preserved_paths.push(icon_path.clone()) }
     let bridge_dir_exists = try { std.sys.Fs.exists(ext_dir)? } catch { std.sys.IoError { .. } => false }
     let bridge_dir_strict = bridge_dir_exists && is_strictly_emocon_bridge_dir(ext_dir)
     // Only remove bridge files when verified against recorded digests in integration.json
@@ -1379,10 +1554,21 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
         }
     }
 
-    SysResult {
-        ok: ok_all,
-        msg: if ok_all { "Removed Emocon user launcher, shortcuts & GNOME bridge ✓" } else { "Failed to remove some Emocon user files or GNOME settings" },
+    let msg_out = if ok_all {
+        let m = "Removed Emocon user launcher, shortcuts & GNOME bridge ✓"
+        if !preserved_paths.is_empty() {
+            m.push(" (preserved customized files: ")
+            for i in 0..preserved_paths.len() {
+                if i > 0 { m.push(", ") }
+                m.push(preserved_paths[i])
+            }
+            m.push(")")
+        }
+        m
+    } else {
+        "Failed to remove some Emocon user files or GNOME settings"
     }
+    SysResult { ok: ok_all, msg: msg_out }
 }
 
 pub fn uninstall_user_setup_checked_env() -> SysResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
