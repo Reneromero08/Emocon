@@ -771,7 +771,31 @@ static void finish_snapshot_and_deliver(GifDeliverReq *req, char *txt, GdkTextur
     AppCtx *ctx = req->ctx;
     if (ctx && ctx->running) {
         ctx->gif_snap_in_flight = false;
-        /* If user clicked a second GIF while snapshot was in flight, deliver the latest one */
+        /* Validate the snapshot's OWN picker generation FIRST so a newly opened picker cycle
+         * NEVER inherits stale clipboard contents from a previous cycle! */
+        if (req->show_gen != ctx->show_generation) {
+            g_free(txt);
+            if (tex) g_object_unref(tex);
+            if (ctx->gif_pending_path && ctx->win && gtk_widget_get_visible(ctx->win)
+                && ctx->gif_pending_show_gen == ctx->show_generation) {
+                char *next_path = ctx->gif_pending_path;
+                bool next_close = ctx->gif_pending_close;
+                uint64_t next_tok = ctx->gif_pending_target_token;
+                bool next_restore = req->restore_clipboard;
+                ctx->gif_pending_path = NULL;
+                g_free(req->path);
+                g_free(req);
+                /* Take a fresh clipboard snapshot for the new picker cycle's pending selection! */
+                emocon_deliver_gif_file_for_target(ctx, next_path, next_close, next_restore, next_tok);
+                g_free(next_path);
+                return;
+            }
+            g_clear_pointer(&ctx->gif_pending_path, g_free);
+            g_free(req->path);
+            g_free(req);
+            return;
+        }
+        /* Same picker generation: if user clicked a second GIF while snapshot was in flight, deliver latest */
         char *deliver_path = req->path;
         bool deliver_close = req->should_close;
         uint64_t deliver_tok = req->target_token;
@@ -782,7 +806,7 @@ static void finish_snapshot_and_deliver(GifDeliverReq *req, char *txt, GdkTextur
             deliver_tok = ctx->gif_pending_target_token;
             deliver_gen = ctx->gif_pending_show_gen;
         }
-        /* Abort stale deliveries if the picker was hidden, dismissed, or reopened while snapshot ran! */
+        /* Abort stale deliveries if the picker was hidden/dismissed while snapshot ran! */
         if (!ctx->win || !gtk_widget_get_visible(ctx->win) || deliver_gen != ctx->show_generation) {
             g_free(txt);
             if (tex) g_object_unref(tex);
@@ -843,12 +867,14 @@ static void on_saved_clip_tex_ready(GObject *src, GAsyncResult *res, gpointer da
     finish_snapshot_and_deliver(req, NULL, tex);
 }
 
-void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard) {
+void emocon_deliver_gif_file_for_target(
+    AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard, uint64_t preset_token)
+{
     if (!ctx || !path || !*path || getenv("EMOCON_SELFTEST")) return;
     if (!ctx->win || !gtk_widget_get_visible(ctx->win)) return;
 
-    /* Capture immutable target token & picker generation right at selection time (BEFORE async snapshot). */
-    uint64_t target_token = emocon_bridge_peek_target();
+    /* Use the pick-time target token when captured before an async online download, otherwise capture now. */
+    uint64_t target_token = (preset_token != 0) ? preset_token : emocon_bridge_peek_target();
     uint64_t show_gen = ctx->show_generation;
 
     if (!restore_clipboard) {
@@ -919,6 +945,10 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, b
     }
     clear_saved_clipboard(ctx);
     gif_deliver_now(ctx, path, should_close, false, target_token);
+}
+
+void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard) {
+    emocon_deliver_gif_file_for_target(ctx, path, should_close, restore_clipboard, 0);
 }
 
 /* ---- Native Local GIF Multi-File Chooser ---- */
@@ -1044,7 +1074,39 @@ typedef struct {
     bool should_close;
     bool pin_on_save;
     uint64_t deliver_gen;
+    uint64_t target_token;
 } GifDownloadJob;
+
+typedef struct {
+    uint64_t target_token;
+    uint64_t show_gen;
+} GifDlTarget;
+
+static uint64_t stash_gif_dl_target(AppCtx *ctx, uint64_t target_token, uint64_t show_gen) {
+    if (!ctx) return 0;
+    if (!ctx->gif_dl_targets) {
+        ctx->gif_dl_targets = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+    }
+    uint64_t id = ++ctx->gif_dl_seq;
+    guint64 *k = g_new(guint64, 1);
+    *k = id;
+    GifDlTarget *v = g_new(GifDlTarget, 1);
+    v->target_token = target_token;
+    v->show_gen = show_gen;
+    g_hash_table_replace(ctx->gif_dl_targets, k, v);
+    return id;
+}
+
+bool emocon_gif_take_dl_target(AppCtx *ctx, uint64_t req_id, uint64_t *out_token, uint64_t *out_gen) {
+    if (!ctx || !ctx->gif_dl_targets || req_id == 0) return false;
+    guint64 key = req_id;
+    GifDlTarget *v = (GifDlTarget *)g_hash_table_lookup(ctx->gif_dl_targets, &key);
+    if (!v) return false;
+    if (out_token) *out_token = v->target_token;
+    if (out_gen) *out_gen = v->show_gen;
+    g_hash_table_remove(ctx->gif_dl_targets, &key);
+    return true;
+}
 
 static void gif_download_job_free(GifDownloadJob *j) {
     if (!j) return;
@@ -1118,8 +1180,9 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
         && job->ctx->win && gtk_widget_get_visible(job->ctx->win)
         && job->deliver_gen == job->ctx->show_generation;
     if (can_deliver) {
-        emocon_queue_cmdf(job->ctx, "GIF_IMPORT_AND_PICK\t%s\t%s\t%s\t%s\t%s\t1\t%d",
-            ep, et, ec, eg, eu, job->should_close ? 1 : 0);
+        uint64_t dl_req_id = stash_gif_dl_target(job->ctx, job->target_token, job->deliver_gen);
+        emocon_queue_cmdf(job->ctx, "GIF_IMPORT_AND_PICK\t%s\t%s\t%s\t%s\t%s\t1\t%d\t%lu",
+            ep, et, ec, eg, eu, job->should_close ? 1 : 0, (unsigned long)dl_req_id);
     } else if (job->pin_on_save) {
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT_PIN\t%s\t%s\t%s\t%s\t%s\t1",
             ep, et, ec, eg, eu);
@@ -1224,6 +1287,8 @@ static void gif_download_start(
     job->should_close = should_close;
     job->pin_on_save = pin_on_save;
     job->deliver_gen = ctx->show_generation;
+    /* Capture immutable destination RIGHT when the user picks an online GIF (BEFORE network download!). */
+    job->target_token = auto_deliver ? emocon_bridge_peek_target() : 0;
     if (ctx->footer_label) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label),
             auto_deliver ? "Saving to vault & placing GIF…"
@@ -1867,6 +1932,10 @@ void emocon_gif_cleanup(AppCtx *ctx) {
     if (ctx->gif_online_seen_ids) {
         g_hash_table_destroy(ctx->gif_online_seen_ids);
         ctx->gif_online_seen_ids = NULL;
+    }
+    if (ctx->gif_dl_targets) {
+        g_hash_table_destroy(ctx->gif_dl_targets);
+        ctx->gif_dl_targets = NULL;
     }
     if (ctx->gif_search_cancellable) {
         g_cancellable_cancel(ctx->gif_search_cancellable);

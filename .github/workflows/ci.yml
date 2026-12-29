@@ -159,12 +159,16 @@ jobs:
           echo "user-notes" > "$X_CACHE/emocon/clip/notes.txt"
           echo "clip-edit" > "$X_CACHE/emocon/clip/edit/clip-0123456789abcdef.txt"
           echo "user-draft" > "$X_CACHE/emocon/clip/edit/draft.txt"
+          echo "user-draft-png" > "$X_CACHE/emocon/clip/draft.png"
+          echo "gen-draft-txt" > "$X_CACHE/emocon/clip/draft.txt"
+          printf '{"items":[{"id":"draft","preview":"genuine text","bytes":5,"is_image":false}]}\n' > "$X_CACHE/emocon/clip/index.json"
           echo "thumb" > "$X_CACHE/emocon/gif-cache/thumbs/emocon_thumb_abc123.gif"
           echo "search" > "$X_CACHE/emocon/gif-cache/.search-42-1.json"
           echo "gif" > "$X_DATA/emocon/gifs/0123456789abcdef.gif"
           echo "dl" > "$X_DATA/emocon/gifs/.dl-42-1.tmp"
           echo "user-gif" > "$X_DATA/emocon/gifs/personal.gif"
           echo "user-webp" > "$X_DATA/emocon/gifs/reference.webp"
+          printf '{"items":[{"id":"personal"}],"items":[]}\n' > "$X_DATA/emocon/gifs/index.json"
           echo "snip" > "$X_DATA/emocon/snippets/deadbeef00112233.png"
           echo "family-photo" > "$X_DATA/emocon/snippets/family.png"
           HOME="$T_HOME" XDG_CONFIG_HOME="$X_CFG" XDG_CACHE_HOME="$X_CACHE" XDG_DATA_HOME="$X_DATA" EMOCON_NO_GSETTINGS=1 bash "$T_HOME/.local/share/emocon-app/install.sh" --uninstall --purge
@@ -178,12 +182,15 @@ jobs:
           test ! -e "$X_CACHE/emocon/clip/0123456789abcdef.txt"
           test ! -e "$X_CACHE/emocon/clip/.incoming-42-1.tmp"
           test -f "$X_CACHE/emocon/clip/notes.txt"
+          test ! -e "$X_CACHE/emocon/clip/draft.txt"
+          test -f "$X_CACHE/emocon/clip/draft.png"
           test ! -e "$X_CACHE/emocon/clip/edit/clip-0123456789abcdef.txt"
           test -f "$X_CACHE/emocon/clip/edit/draft.txt"
           test ! -e "$X_CACHE/emocon/gif-cache"
           test ! -e "$X_DATA/emocon/gifs/0123456789abcdef.gif"
           test ! -e "$X_DATA/emocon/gifs/.dl-42-1.tmp"
           test -f "$X_DATA/emocon/gifs/personal.gif"
+          test -f "$X_DATA/emocon/gifs/index.json"
           test -f "$X_DATA/emocon/gifs/reference.webp"
           test ! -e "$X_DATA/emocon/snippets/deadbeef00112233.png"
           test -f "$X_DATA/emocon/snippets/family.png"
@@ -292,8 +299,9 @@ jobs:
           gboolean __wrap_ibus_bus_set_global_engine(IBusBus *b, const gchar *e) { (void)b; g_set_sync++; snprintf(g_last_sync, sizeof(g_last_sync), "%s", e ? e : ""); return TRUE; }
           void __wrap_ibus_engine_commit_text(IBusEngine *e, IBusText *t) { (void)e; g_commits++; snprintf(g_last_commit, sizeof(g_last_commit), "%s", ibus_text_get_text(t)); }
           static int g_bridge_rc = 0;
-          static int g_bridge_mode = 0; /* 0=normal, 1=timeout, 2=legacy_false */
+          static int g_bridge_mode = 0; /* 0=normal, 1=timeout, 2=legacy_true */
           static gboolean g_verify_active = TRUE;
+          static gboolean g_bus_fail = FALSE;
           GVariant *__wrap_g_dbus_connection_call_sync(GDBusConnection *c, const gchar *b, const gchar *p, const gchar *i, const gchar *m, GVariant *pa, const GVariantType *rt, GDBusCallFlags f, gint t, GCancellable *ca, GError **e) {
             (void)c;(void)b;(void)p;(void)i;(void)pa;(void)rt;(void)f;(void)t;(void)ca;
             if (m && strcmp(m, "InsertTextForTarget") == 0) {
@@ -302,11 +310,23 @@ jobs:
               return g_variant_new("(i)", (gint32)g_bridge_rc);
             }
             if (m && strcmp(m, "InsertTextV2") == 0) {
-              return g_variant_new("(b)", FALSE);
+              /* Even if legacy InsertTextV2 would claim TRUE, modern client MUST NEVER call it! */
+              return g_variant_new("(b)", TRUE);
             }
             if (m && strcmp(m, "CaptureAndFocusTarget") == 0) {
               if (g_bridge_mode == 1) { g_set_error(e, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "timeout"); return NULL; }
+              if (g_bridge_mode == 2) { g_set_error(e, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD, "legacy"); return NULL; }
               return g_variant_new("(t)", (guint64)0);
+            }
+            if (m && strcmp(m, "FocusLastWindow") == 0) {
+              return g_variant_new("(b)", TRUE);
+            }
+            if (m && strcmp(m, "PasteClipboardForTarget") == 0) {
+              if (g_bridge_mode == 2) { g_set_error(e, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD, "legacy"); return NULL; }
+              return g_variant_new("(b)", TRUE);
+            }
+            if (m && strcmp(m, "PasteClipboard") == 0) {
+              return g_variant_new("(b)", TRUE);
             }
             if (m && strcmp(m, "VerifyTargetActive") == 0) {
               return g_variant_new("(b)", g_verify_active);
@@ -320,11 +340,15 @@ jobs:
             return NULL;
           }
           GDBusConnection *__wrap_g_bus_get_sync(GBusType bt, GCancellable *ca, GError **e) {
-            (void)bt;(void)ca;(void)e;
+            (void)bt;(void)ca;
+            if (g_bus_fail) {
+              g_set_error(e, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "bus timeout");
+              return NULL;
+            }
             if (!g_conn_obj) g_conn_obj = g_object_new(G_TYPE_OBJECT, NULL);
             return (GDBusConnection *)g_object_ref(g_conn_obj);
           }
-          gboolean __wrap_g_dbus_connection_is_closed(GDBusConnection *c) { (void)c; return FALSE; }
+          gboolean __wrap_g_dbus_connection_is_closed(GDBusConnection *c) { (void)c; return g_bus_fail; }
           int main(void) {
             unsetenv("WAYLAND_DISPLAY");
             emocon_ibus_set_fail_cb(on_fail, NULL);
@@ -389,17 +413,28 @@ jobs:
             g_bridge_mode = 1; /* timeout on capture & insert */
             assert(emocon_bridge_capture_target() == EMOCON_TARGET_INVALID);
             assert(emocon_ibus_commit_for_target("timeout-secret", 42) == -1);
-            g_bridge_mode = 2; /* legacy InsertTextV2=false */
-            assert(emocon_ibus_commit_for_target("legacy-false-secret", 42) == -1);
+            g_bridge_mode = 2; /* legacy UNKNOWN_METHOD MUST fail closed even if InsertTextV2/FocusLastWindow/PasteClipboard return TRUE! */
+            assert(emocon_bridge_capture_target() == EMOCON_TARGET_INVALID);
+            assert(emocon_ibus_commit_for_target("legacy-true-secret", 42) == -1);
+            assert(!emocon_bridge_paste_clipboard_for_target(42));
+            assert(emocon_bridge_is_legacy());
             assert(g_set_async == prev_async && g_commits == prev_commits);
+            /* 6b. Session-bus acquisition failure on Wayland MUST fail closed with 0 IBus commits! */
+            g_bus_fail = TRUE;
+            assert(emocon_bridge_capture_target() == EMOCON_TARGET_INVALID);
+            assert(emocon_ibus_commit_for_target("bus-fail-secret", 42) == -1);
+            assert(!emocon_bridge_paste_clipboard_for_target(42));
+            assert(g_set_async == prev_async && g_commits == prev_commits);
+            g_bus_fail = FALSE;
             /* 7. Verified XWayland fallback (InsertTextForTarget=0), focus changes to B before engine enable -> 0 IBus commits! */
             g_bridge_mode = 0; g_bridge_rc = 0; g_verify_active = FALSE;
             int fails_before = g_fails;
             assert(emocon_ibus_commit_for_target("xwayland-retargeted", 42) == 1);
+            assert(!emocon_bridge_is_legacy());
             g_enable_cb(eng);
             assert(g_commits == prev_commits);
             assert(g_fails == fails_before + 1 && strcmp(g_last_fail, "xwayland-retargeted") == 0);
-            printf("ok: IBus nested GlobalEngine + overlapping restore + timeout/legacy + async target check verified\n");
+            printf("ok: IBus nested GlobalEngine + bus-fail + legacy-fail-closed + overlapping restore + async target check verified\n");
             return 0;
           }
           EOF
@@ -453,6 +488,15 @@ jobs:
             res = null; impl.PasteClipboardForTargetAsync(tokA, { return_value: (v) => { res = v.val[0]; } });
             assert.equal(res, null); flush();
             assert.equal(res, true); assert.equal(keys.length, 4);
+            // 4b. Online GIF retarget while picker stays visible: focus switches to B before paste begins -> 0 key events, focus stays B!
+            setF(a, true);
+            setF(picker, true);
+            const tokOnlineA = impl.CaptureTarget();
+            assert.ok(tokOnlineA > 0);
+            setF(b, true);
+            res = null; impl.PasteClipboardForTargetAsync(tokOnlineA, { return_value: (v) => { res = v.val[0]; } });
+            flush();
+            assert.equal(res, false); assert.equal(keys.length, 4); assert.equal(focusWin.n, 'B');
             // 5. Disappeared target A NEVER redirects paste OR text commit to B (even when B is in get_tab_list!)
             a.destroyed = true;
             setF(picker, true);

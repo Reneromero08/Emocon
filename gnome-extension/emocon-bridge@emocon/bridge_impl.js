@@ -376,9 +376,21 @@ export class EmoconBridgeImpl {
             let targetWin = null;
             if (Number(targetToken) > 0) {
                 targetWin = this._resolveToken(targetToken);
-                if (!targetWin || !this._activateVerifiedWindow(targetWin)) {
+                if (!targetWin) {
                     onDone(false);
                     return;
+                }
+                const cur = global.display.get_focus_window();
+                if (cur && !this._isEmoconWindow(cur) && cur !== targetWin) {
+                    /* User switched foreground to another application while delivery was pending; abort! */
+                    onDone(false);
+                    return;
+                }
+                if (!cur || this._isEmoconWindow(cur)) {
+                    if (!this._activateVerifiedWindow(targetWin)) {
+                        onDone(false);
+                        return;
+                    }
                 }
             } else {
                 targetWin = this._focusTarget();

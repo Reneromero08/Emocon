@@ -357,7 +357,7 @@ pub fn main() -> u8 {
                 } else {
                     write_stderr_line("emocon: failed to acquire exclusive profile lock")
                 }
-                return 1
+                return 75
             }
             let dbus_res = provide { EmoconHost } { EmoconHost.reserve_dbus_instance() }
             if dbus_res != 1 {
@@ -367,7 +367,7 @@ pub fn main() -> u8 {
                 } else {
                     write_stderr_line("emocon: failed to verify exclusive session D-Bus ownership")
                 }
-                return 1
+                return 75
             }
             let conflict = provide { EmoconHost } {
                 EmoconHost.check_profile_conflicts(std.bytes.of_str(cfg_d_lock), std.bytes.of_str(legacy_lock_p))
@@ -379,7 +379,7 @@ pub fn main() -> u8 {
                 } else {
                     write_stderr_line("emocon: an older Emocon process is still using this profile; quit it (Ctrl+Q) first")
                 }
-                return 1
+                return 75
             }
 
             let exit_code: u8 = 0
@@ -408,6 +408,19 @@ pub fn main() -> u8 {
                         let home_s = resolve_home_dir()
                         let data_r = xdg_data_root()
                         let cfg_d = config_dir()
+                        match inspect_integration_state_from(integration_state_path(cfg_d)) {
+                            .Unreadable => {
+                                write_stderr_line("emocon: existing integration.json is unreadable; refusing to run setup")
+                                provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                                return 75
+                            },
+                            .Malformed => {
+                                write_stderr_line("emocon: existing integration.json is malformed; refusing to overwrite or discard prior state")
+                                provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                                return 75
+                            },
+                            _ => (),
+                        }
                         let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
                         let app_d = resolve_app_dir_in(cwd_s, exe_dir)
                         let res = install_launcher_and_shortcut_checked(home_s, data_r, cfg_d, app_d, logo_p, false, true, false)
@@ -420,21 +433,56 @@ pub fn main() -> u8 {
                         }
                     }
                 } else {
-                    // Preflight GNOME bridge destination BEFORE modifying any shortcuts or desktop files!
+                    // All preflight checks run READ-ONLY BEFORE mutating any launcher file, integration state,
+                    // or GNOME keybinding; exit code 75 signals zero mutations occurred!
+                    let st_p_setup = integration_state_path(cfg_d_lock)
+                    let prev_int_exists = false
+                    let prev_int_raw: Vec<u8> = []
+                    match inspect_integration_state_from(st_p_setup) {
+                        .Absent => { prev_int_exists = false },
+                        .Valid(_) => {
+                            let rd = try { Option.Some(std.sys.Fs.read(st_p_setup)?) } catch { std.sys.IoError { .. } => .None }
+                            if rd is .Some(b) {
+                                prev_int_exists = true
+                                prev_int_raw = move b
+                            } else {
+                                write_stderr_line("emocon: failed to read existing integration.json before setup")
+                                provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                                return 75
+                            }
+                        },
+                        .Unreadable => {
+                            write_stderr_line("emocon: existing integration.json is unreadable; refusing to run setup")
+                            provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                            return 75
+                        },
+                        .Malformed => {
+                            write_stderr_line("emocon: existing integration.json is malformed; refusing to overwrite or discard prior state")
+                            provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                            return 75
+                        },
+                    }
                     if run_setup && is_gnome_session() {
                         let pre_b = preflight_gnome_bridge_for_exe(exe_dir)
                         if !pre_b.ok {
                             write_stderr_line(pre_b.msg)
                             provide { EmoconHost } { EmoconHost.release_instance_lock() }
-                            return 1
+                            return 75
                         }
                     }
                     let run_gs_setup = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
-                    let sc_snap = snapshot_gnome_shortcuts(run_gs_setup)
-                    let st_p_setup = integration_state_path(cfg_d_lock)
-                    let prev_int_opt = load_integration_state_from(st_p_setup)
-                    let prev_int_existed = prev_int_opt is .Some(_)
-                    let prev_int = prev_int_opt ?? IntegrationState {}
+                    let sc_snap = snapshot_gnome_shortcuts(run_gs_setup, cfg_sc.snips_hotkey_enabled)
+                    if !sc_snap.complete {
+                        write_stderr_line("emocon: failed to capture complete GNOME shortcut snapshot; refusing to modify shortcuts")
+                        provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                        return 75
+                    }
+                    let pre_sc = preflight_gnome_shortcuts_checked(cfg_d_lock, cfg_sc.snips_hotkey_enabled, run_gs_setup)
+                    if !pre_sc.ok {
+                        write_stderr_line(pre_sc.msg)
+                        provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                        return 75
+                    }
                     let prev_cfg_snips_synced = cfg_sc.snips_hotkey_synced
 
                     let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, true, logo_p)
@@ -465,15 +513,20 @@ pub fn main() -> u8 {
                         }
                     }
                     // Roll back partial setup mutations INSIDE the same exclusive profile lock, restoring
-                    // the exact captured GNOME shortcut snapshot (NEVER clobbering prior v2.1.1 shortcuts)!
+                    // the exact captured GNOME shortcut snapshot & raw integration.json bytes!
                     if !ok_all {
-                        restore_gnome_shortcuts(sc_snap)
+                        if !restore_gnome_shortcuts(sc_snap) {
+                            write_stderr_line("emocon: warning: failed to restore one or more GNOME shortcut settings during rollback")
+                        }
                         if saved_cfg_step2 && !prev_cfg_snips_synced {
                             cfg_sc.snips_hotkey_synced = prev_cfg_snips_synced
                             let _ = try { save_config(cfg_sc)? } catch { std.sys.IoError { .. } => () }
                         }
-                        if prev_int_existed {
-                            let _ = save_integration_state_to(prev_int, st_p_setup)
+                        if prev_int_exists {
+                            let rest_ok = try { std.sys.Fs.write(st_p_setup, prev_int_raw)?; true } catch { std.sys.IoError { .. } => false }
+                            if !rest_ok {
+                                write_stderr_line("emocon: warning: failed to restore prior integration.json during rollback")
+                            }
                         } else {
                             let _ = try { std.sys.Fs.remove(st_p_setup)? } catch { std.sys.IoError { .. } => () }
                         }

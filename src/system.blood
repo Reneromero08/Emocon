@@ -320,15 +320,33 @@ pub fn integration_state_path(cfg_dir: str) -> str {
     std.path.join(cfg_dir, "integration.json")
 }
 
-pub fn load_integration_state_from(path: str) -> Option<IntegrationState> needs { std.sys.Fs } {
+pub enum IntegrationLoadStatus {
+    Absent,
+    Valid(IntegrationState),
+    Unreadable,
+    Malformed,
+}
+
+pub fn inspect_integration_state_from(path: str) -> IntegrationLoadStatus needs { std.sys.Fs } {
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => return .Unreadable }
+    if !exists {
+        return .Absent
+    }
     let raw = try { std.sys.Fs.read_text(path)? } catch {
-        std.sys.IoError { .. } => return .None,
-        std.Malformed { .. } => return .None,
+        std.sys.IoError { .. } => return .Unreadable,
+        std.Malformed { .. } => return .Malformed,
     }
     let st = try { std.json.decode<IntegrationState>(raw)? } catch {
-        std.json.Bad { .. } => return .None,
+        std.json.Bad { .. } => return .Malformed,
     }
-    .Some(move st)
+    .Valid(move st)
+}
+
+pub fn load_integration_state_from(path: str) -> Option<IntegrationState> needs { std.sys.Fs } {
+    match inspect_integration_state_from(path) {
+        .Valid(st) => .Some(move st),
+        _ => .None,
+    }
 }
 
 pub fn save_integration_state_to(st: IntegrationState, path: str) -> bool needs { std.sys.Fs } {
@@ -476,6 +494,8 @@ pub fn is_known_shipped_bridge_dir(dir: str) -> bool needs { std.sys.Fs } {
         if m == "310:328ed86ea522321f" && e == "5920:0837cb3925d77806" && i == "9098:128504017997c6a6" { return true }
         if m == "310:328ed86ea522321f" && e == "6059:8ae0206b6bc4973b" && i == "12490:6974ddd2784c5a80" { return true }
         if m == "310:328ed86ea522321f" && e == "6059:8ae0206b6bc4973b" && i == "12479:a1497509f731363d" { return true }
+        if m == "310:328ed86ea522321f" && e == "7102:95a8cb1fce222682" && i == "15959:78ba90e0b463da82" { return true }
+        if m == "310:328ed86ea522321f" && e == "7587:8a6dba0756a687a0" && i == "18566:679711efe6e7d15f" { return true }
     }
     false
 }
@@ -490,6 +510,7 @@ pub struct GnomeSlotSnapshot {
 
 pub struct GnomeShortcutSnapshot {
     pub active: bool = false
+    pub complete: bool = false
     pub has_kb_list: bool = false
     pub kb_list: str = ""
     pub has_tray: bool = false
@@ -516,9 +537,9 @@ fn capture_gnome_slot(kb_path: str) -> GnomeSlotSnapshot needs { std.sys.Process
     GnomeSlotSnapshot { path: kb_path.clone(), valid: false }
 }
 
-fn restore_gnome_slot(slot: GnomeSlotSnapshot) needs { std.sys.Process } {
+fn restore_gnome_slot(slot: GnomeSlotSnapshot) -> bool needs { std.sys.Process } {
     if !slot.valid {
-        return
+        return false
     }
     let schema = GNOME_KB_SCHEMA.clone()
     schema.push(":")
@@ -526,50 +547,89 @@ fn restore_gnome_slot(slot: GnomeSlotSnapshot) needs { std.sys.Process } {
     if gsettings_unquote_str(slot.command).is_empty()
         && gsettings_unquote_str(slot.name).is_empty()
         && gsettings_unquote_str(slot.binding).is_empty() {
-        let _ = run_prog_checked3("gsettings", "reset", schema, "name")
-        let _ = run_prog_checked3("gsettings", "reset", schema, "command")
-        let _ = run_prog_checked3("gsettings", "reset", schema, "binding")
-    } else {
-        let _ = run_prog_checked4("gsettings", "set", schema, "command", slot.command)
-        let _ = run_prog_checked4("gsettings", "set", schema, "name", slot.name)
-        let _ = run_prog_checked4("gsettings", "set", schema, "binding", slot.binding)
+        let o1 = run_prog_checked3("gsettings", "reset", schema, "name").ok
+        let o2 = run_prog_checked3("gsettings", "reset", schema, "command").ok
+        let o3 = run_prog_checked3("gsettings", "reset", schema, "binding").ok
+        return o1 && o2 && o3
     }
+    let o1 = run_prog_checked4("gsettings", "set", schema, "command", slot.command).ok
+    let o2 = run_prog_checked4("gsettings", "set", schema, "name", slot.name).ok
+    let o3 = run_prog_checked4("gsettings", "set", schema, "binding", slot.binding).ok
+    o1 && o2 && o3
 }
 
-pub fn snapshot_gnome_shortcuts(run_gs: bool) -> GnomeShortcutSnapshot needs { std.sys.Process } {
+pub fn snapshot_gnome_shortcuts(run_gs: bool, include_snips: bool) -> GnomeShortcutSnapshot needs { std.sys.Process } {
     if !run_gs {
-        return GnomeShortcutSnapshot { active: false }
+        return GnomeShortcutSnapshot { active: false, complete: true }
     }
     let kb_r = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
-    let tr_r = run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
-    let slots: Vec<GnomeSlotSnapshot> = [
-        capture_gnome_slot(GNOME_KB_PERIOD),
-        capture_gnome_slot(GNOME_KB_SEMICOLON),
-        capture_gnome_slot(GNOME_KB_SNIPS),
-    ]
+    let tr_r = if include_snips {
+        run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
+    } else {
+        CmdRes { ok: true, out: "" }
+    }
+    let s0 = capture_gnome_slot(GNOME_KB_PERIOD)
+    let s1 = capture_gnome_slot(GNOME_KB_SEMICOLON)
+    let slots: Vec<GnomeSlotSnapshot> = []
+    let all_slots_ok = s0.valid && s1.valid
+    slots.push(move s0)
+    slots.push(move s1)
+    if include_snips {
+        let s2 = capture_gnome_slot(GNOME_KB_SNIPS)
+        if !s2.valid {
+            all_slots_ok = false
+        }
+        slots.push(move s2)
+    }
+    let kb_ok = kb_r.ok && !kb_r.out.is_empty()
+    let tr_ok = !include_snips || (tr_r.ok && !tr_r.out.is_empty())
     GnomeShortcutSnapshot {
         active: true,
-        has_kb_list: kb_r.ok && !kb_r.out.is_empty(),
+        complete: kb_ok && tr_ok && all_slots_ok,
+        has_kb_list: kb_ok,
         kb_list: kb_r.out,
-        has_tray: tr_r.ok && !tr_r.out.is_empty(),
+        has_tray: include_snips && tr_ok,
         tray_val: tr_r.out,
         slots: move slots,
     }
 }
 
-pub fn restore_gnome_shortcuts(snap: GnomeShortcutSnapshot) needs { std.sys.Process } {
+pub fn restore_gnome_shortcuts(snap: GnomeShortcutSnapshot) -> bool needs { std.sys.Process } {
     if !snap.active {
-        return
+        return true
     }
+    let ok_all = snap.complete
     for s in snap.slots {
-        restore_gnome_slot(s)
+        if !restore_gnome_slot(s) {
+            ok_all = false
+        }
     }
     if snap.has_kb_list {
-        let _ = run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", snap.kb_list)
+        if !run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", snap.kb_list).ok {
+            ok_all = false
+        }
     }
     if snap.has_tray {
-        let _ = run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", snap.tray_val)
+        if !run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", snap.tray_val).ok {
+            ok_all = false
+        }
     }
+    ok_all
+}
+
+pub fn preflight_gnome_shortcuts_checked(cfg_dir: str, include_snips: bool, run_gs: bool) -> SysResult needs { std.sys.Fs, std.sys.Process } {
+    if !run_gs {
+        return SysResult { ok: true, msg: "ok" }
+    }
+    let st = load_integration_state_from(integration_state_path(cfg_dir)) ?? IntegrationState {}
+    if !slot_safe_to_write(GNOME_KB_PERIOD, st.installed_main_cmd, false)
+        || !slot_safe_to_write(GNOME_KB_SEMICOLON, st.installed_main_cmd, false) {
+        return SysResult { ok: false, msg: "Refusing to overwrite non-Emocon GNOME custom keybinding slot" }
+    }
+    if include_snips && !slot_safe_to_write(GNOME_KB_SNIPS, st.installed_snips_cmd, true) {
+        return SysResult { ok: false, msg: "Refusing to overwrite non-Emocon GNOME Snips keybinding slot" }
+    }
+    SysResult { ok: true, msg: "ok" }
 }
 
 /// True ONLY when a GNOME custom keybinding command belongs to Emocon (exact match against recorded

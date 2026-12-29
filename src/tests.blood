@@ -2872,6 +2872,14 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert (try { std.sys.Fs.exists(un_tog)? } catch { std.sys.IoError { .. } => false })
         assert (try { std.sys.Fs.exists(un_desk)? } catch { std.sys.IoError { .. } => false })
 
+        // 8. inspect_integration_state_from distinguishes Absent, Valid, and Malformed state!
+        let st_chk = std.path.join(tmp, "int_state_check.json")
+        assert (match inspect_integration_state_from(st_chk) { .Absent => true, _ => false })
+        let _ = try { std.sys.write_text(st_chk, "{malformed json")? } catch { std.sys.IoError { .. } => () }
+        assert (match inspect_integration_state_from(st_chk) { .Malformed => true, _ => false })
+        assert save_integration_state_to(IntegrationState { install_kind: "user" }, st_chk)
+        assert (match inspect_integration_state_from(st_chk) { .Valid(_) => true, _ => false })
+
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
 }

@@ -1910,6 +1910,7 @@ pub fn handle_host_cmd(
         }
         let remove_src = (parts[6] == "1")
         let inv = parts[7]
+        let dl_req_id = if parts.len() >= 9 { parts[8] } else { "" }
         let src_url = unescape_tsv(parts[5])
         if ingest_gif_file(gif_dir, mut gif_idx, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags, src_url, remove_src) is .Some(res) {
             if res.added_new {
@@ -1921,12 +1922,20 @@ pub fn handle_host_cmd(
                 let resp = inv.clone()
                 resp.push("\t")
                 resp.push(src_url)
+                if !dl_req_id.is_empty() {
+                    resp.push("\t")
+                    resp.push(dl_req_id)
+                }
                 return reply_str("GIF_DELIVER_URL", resp)
             }
             let resp = inv.clone()
             resp.push("\t")
             resp.push(if cfg.gif_restore_clipboard { "1\t" } else { "0\t" })
             resp.push(gif_file_path(gif_dir, res.id))
+            if !dl_req_id.is_empty() {
+                resp.push("\t")
+                resp.push(dl_req_id)
+            }
             return reply_str("GIF_DELIVER_FILE", resp)
         }
         return reply_str("STATUS", "Not a valid GIF file (must be GIF87a/89a <= 25 MB)")

@@ -251,6 +251,10 @@ void emocon_ibus_restore_sync(void) {}
 static bool win32_focus_target(HWND target) {
     HWND self_hwnd = load_emocon_hwnd();
     if (target && IsWindow(target) && target != self_hwnd) {
+        HWND cur = GetForegroundWindow();
+        if (cur && cur != self_hwnd && cur != target) {
+            return false;
+        }
         if (!SetForegroundWindow(target)) {
             return false;
         }
@@ -301,6 +305,10 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
 
 bool emocon_bridge_paste_clipboard(void) {
     return emocon_bridge_paste_clipboard_for_target(0);
+}
+
+bool emocon_bridge_is_legacy(void) {
+    return false;
 }
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {

@@ -141,9 +141,29 @@ static GDBusConnection *get_session_bus(void) {
     return g_session_bus;
 }
 
+static bool g_bridge_legacy_detected = false;
+static bool g_bridge_legacy_warned = false;
+
 static bool is_bridge_absent_error(const GError *err) {
     return err && (g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN)
                    || g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER));
+}
+
+static void note_bridge_legacy_if_unknown(const GError *err) {
+    if (err && g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD)) {
+        g_bridge_legacy_detected = true;
+        if (!g_bridge_legacy_warned) {
+            g_bridge_legacy_warned = true;
+            fprintf(stderr,
+                "emocon: outdated GNOME bridge is loaded without target verification; "
+                "automatic typing/pasting disabled (falling back to clipboard). "
+                "Log out and back in or re-enable the extension to activate the update.\n");
+        }
+    }
+}
+
+bool emocon_bridge_is_legacy(void) {
+    return g_bridge_legacy_detected;
 }
 
 /* Verifies that a captured GNOME Wayland target window still owns focus immediately before
@@ -171,50 +191,33 @@ static bool bridge_verify_target_active(uint64_t target_token) {
 
 /* Returns: 1 = committed via GNOME Wayland text-input-v3,
  *          0 = bridge confirmed absent OR verified intact non-Wayland target (safe for verified IBus),
- *         -1 = target rejected, disappeared, timed out, or ambiguous legacy false (PROHIBIT IBus!). */
+ *         -1 = session-bus error, target rejected, disappeared, timed out, or legacy bridge (PROHIBIT IBus!). */
 static int bridge_insert_text_for_target(const char *utf8_text, uint64_t target_token) {
     if (!getenv("WAYLAND_DISPLAY")) return 0;
     GDBusConnection *conn = get_session_bus();
-    if (!conn) return 0;
+    if (!conn) return -1;
     GError *err = NULL;
     GVariant *res = g_dbus_connection_call_sync(
         conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "InsertTextForTarget",
         g_variant_new("(st)", utf8_text, (guint64)target_token), G_VARIANT_TYPE("(i)"),
         G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
     if (!err && res) {
+        g_bridge_legacy_detected = false;
         gint32 rc = 0;
         g_variant_get(res, "(i)", &rc);
         g_variant_unref(res);
         return (int)rc;
     }
     bool absent = is_bridge_absent_error(err);
-    bool unknown_method = (err && g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD));
+    note_bridge_legacy_if_unknown(err);
     if (err) g_error_free(err);
     if (absent) {
         /* Bridge service is confirmed not running (e.g. KDE/Hyprland/Sway Wayland); safe to use IBus. */
         return 0;
     }
-    if (!unknown_method) {
-        /* Timeout or ambiguous D-Bus transport error after dispatch: prohibit duplicate automatic IBus delivery! */
-        return -1;
-    }
-    /* Compatibility fallback ONLY when running against a pre-reload bridge lacking InsertTextForTarget.
-     * Legacy InsertTextV2(false) cannot distinguish target rejection from fallback, so NEVER fall through to IBus! */
-    err = NULL;
-    res = g_dbus_connection_call_sync(
-        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "InsertTextV2",
-        g_variant_new("(s)", utf8_text), G_VARIANT_TYPE("(b)"),
-        G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
-    if (err) {
-        g_error_free(err);
-        return -1;
-    }
-    gboolean ok = FALSE;
-    if (res) {
-        g_variant_get(res, "(b)", &ok);
-        g_variant_unref(res);
-    }
-    return ok ? 1 : -1;
+    /* Timeout, transport ambiguity, OR legacy pre-reload bridge lacking target-aware InsertTextForTarget:
+     * NEVER fall back to target-unaware legacy InsertTextV2 or blind IBus! Escalate to manual clipboard. */
+    return -1;
 }
 
 static void ensure_wayland_ibus_address(bool force) {
@@ -688,15 +691,16 @@ void emocon_ibus_restore_sync(void) {
     }
 }
 
-static uint64_t bridge_capture_method(const char *method_name, bool allow_legacy_focus_fallback) {
+static uint64_t bridge_capture_method(const char *method_name) {
     if (!getenv("WAYLAND_DISPLAY")) return 0;
     GDBusConnection *conn = get_session_bus();
-    if (!conn) return 0;
+    if (!conn) return EMOCON_TARGET_INVALID;
     GError *err = NULL;
     GVariant *res = g_dbus_connection_call_sync(
         conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, method_name,
         NULL, G_VARIANT_TYPE("(t)"), G_DBUS_CALL_FLAGS_NONE, 150, NULL, &err);
     if (!err && res) {
+        g_bridge_legacy_detected = false;
         guint64 tok = 0;
         g_variant_get(res, "(t)", &tok);
         g_variant_unref(res);
@@ -704,24 +708,22 @@ static uint64_t bridge_capture_method(const char *method_name, bool allow_legacy
         return (tok != 0) ? (uint64_t)tok : EMOCON_TARGET_INVALID;
     }
     bool absent = is_bridge_absent_error(err);
-    bool unknown_method = (err && g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD));
+    note_bridge_legacy_if_unknown(err);
     if (err) g_error_free(err);
     if (absent) {
         return 0;
     }
-    if (unknown_method && allow_legacy_focus_fallback) {
-        return emocon_bridge_focus_last() ? 1ULL : EMOCON_TARGET_INVALID;
-    }
-    /* Timeout or transport ambiguity: NEVER downgrade to unrestricted token 0! */
+    /* Timeout, transport ambiguity, OR legacy pre-reload bridge lacking target-aware capture:
+     * NEVER manufacture a token or downgrade to unrestricted token 0! */
     return EMOCON_TARGET_INVALID;
 }
 
 uint64_t emocon_bridge_capture_target(void) {
-    return bridge_capture_method("CaptureAndFocusTarget", true);
+    return bridge_capture_method("CaptureAndFocusTarget");
 }
 
 uint64_t emocon_bridge_peek_target(void) {
-    return bridge_capture_method("CaptureTarget", false);
+    return bridge_capture_method("CaptureTarget");
 }
 
 bool emocon_bridge_focus_last(void) {
@@ -755,15 +757,16 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
         g_variant_new("(t)", (guint64)target_token), G_VARIANT_TYPE("(b)"),
         G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
     if (!err && res) {
+        g_bridge_legacy_detected = false;
         gboolean ok = FALSE;
         g_variant_get(res, "(b)", &ok);
         g_variant_unref(res);
         return ok ? true : false;
     }
-    bool unknown_method = (err && g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD));
+    note_bridge_legacy_if_unknown(err);
     if (err) g_error_free(err);
-    if (!unknown_method) return false;
-    return emocon_bridge_paste_clipboard();
+    /* Never fall back to target-unaware legacy PasteClipboard() — leave on clipboard for manual paste. */
+    return false;
 }
 
 bool emocon_bridge_paste_clipboard(void) {

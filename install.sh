@@ -685,7 +685,7 @@ EOF
             local bdir="$d/gnome-extension/emocon-bridge@emocon"
             local extra_found=0 ent bn
             while IFS= read -r -d '' ent; do
-                bn="$(basename "$ent")"
+                bn="${ent##*/}"
                 case "$bn" in
                     metadata.json|extension.js|bridge_impl.js)
                         if [ -L "$ent" ] || [ ! -f "$ent" ]; then extra_found=1; fi
@@ -743,13 +743,14 @@ EOF
     }
 
     # Strict structural RFC-8259 JSON parser for clip/index.json & gifs/index.json:
-    # ONLY emits string "id" fields from objects inside top-level "items" or "trash" arrays,
-    # and exits non-zero with ZERO output if the JSON document is truncated or malformed!
+    # Rejects truncated/malformed JSON and duplicate keys anywhere in the document; emits typed
+    # ownership keys (`txt:<id>` / `img:<id>` for clip, `gif:<id>` for gif) ONLY from objects
+    # inside top-level "items" or "trash" arrays, and exits non-zero with ZERO output on error!
     extract_index_ids() {
-        local idx_file="$1"
+        local idx_file="$1" kind="${2:-clip}"
         [ -e "$idx_file" ] || [ -L "$idx_file" ] || return 0
         [ -f "$idx_file" ] && [ ! -L "$idx_file" ] || return 1
-        LC_ALL=C awk '
+        EMOCON_INDEX_KIND="$kind" LC_ALL=C awk '
             function fail() { exit 1 }
             function ch() { return (pos <= len) ? substr(src, pos, 1) : "" }
             function skip_ws(    c) {
@@ -821,7 +822,7 @@ EOF
                 }
                 return 1
             }
-            function parse_any(depth,    c) {
+            function parse_any(depth,    c, oid, k) {
                 if (depth > 24) fail()
                 skip_ws()
                 c = ch()
@@ -829,8 +830,11 @@ EOF
                 if (c == "{") {
                     pos++; skip_ws()
                     if (ch() == "}") { pos++; return 1 }
+                    oid = ++next_obj_id
                     while (1) {
-                        skip_ws(); parse_string(); skip_ws()
+                        skip_ws(); parse_string(); k = str_val; skip_ws()
+                        if ((oid SUBSEP k) in seen_any) fail()
+                        seen_any[oid SUBSEP k] = 1
                         if (ch() != ":") fail()
                         pos++; parse_any(depth + 1); skip_ws()
                         c = ch()
@@ -856,19 +860,27 @@ EOF
                 if (c == "-" || c ~ /^[0-9]$/) { parse_number(); return 1 }
                 fail()
             }
-            function parse_item_obj(    c, k, item_id) {
+            function parse_item_obj(    c, k, oid, item_id, has_id, item_is_img, has_is_img, tok) {
                 skip_ws()
                 if (ch() != "{") fail()
                 pos++; skip_ws()
-                item_id = ""
-                if (ch() == "}") { pos++; return 1 }
+                oid = ++next_obj_id
+                item_id = ""; has_id = 0; item_is_img = 0; has_is_img = 0
+                if (ch() == "}") fail()
                 while (1) {
                     skip_ws(); parse_string(); k = str_val; skip_ws()
+                    if ((oid SUBSEP k) in seen_obj) fail()
+                    seen_obj[oid SUBSEP k] = 1
                     if (ch() != ":") fail()
                     pos++; skip_ws()
                     if (k == "id") {
                         parse_string()
                         item_id = str_val
+                        has_id = 1
+                    } else if (kind == "clip" && k == "is_image") {
+                        if (substr(src, pos, 4) == "true") { pos += 4; item_is_img = 1; has_is_img = 1 }
+                        else if (substr(src, pos, 5) == "false") { pos += 5; item_is_img = 0; has_is_img = 1 }
+                        else fail()
                     } else {
                         parse_any(1)
                     }
@@ -878,9 +890,11 @@ EOF
                     if (c == "}") { pos++; break }
                     fail()
                 }
-                if (item_id != "" && item_id != "." && item_id != ".." && item_id ~ /^[0-9A-Za-z._-]+$/) {
-                    ids[++id_n] = item_id
-                }
+                if (!has_id) fail()
+                if (kind == "clip" && !has_is_img) fail()
+                if (item_id == "" || item_id == "." || item_id == ".." || item_id !~ /^[0-9A-Za-z._-]+$/) fail()
+                tok = (kind == "clip") ? ((item_is_img ? "img:" : "txt:") item_id) : ("gif:" item_id)
+                ids[++id_n] = tok
                 return 1
             }
             function parse_item_array(    c) {
@@ -898,7 +912,9 @@ EOF
                 }
             }
             BEGIN {
-                src = ""; first = 1; ctrl = ""; id_n = 0
+                src = ""; first = 1; ctrl = ""; id_n = 0; next_obj_id = 0
+                kind = ENVIRON["EMOCON_INDEX_KIND"]
+                if (kind != "clip" && kind != "gif") fail()
                 for (i = 1; i < 32; i++) ctrl = ctrl sprintf("%c", i)
             }
             { if (!first) src = src "\n"; src = src $0; first = 0 }
@@ -911,6 +927,8 @@ EOF
                 if (ch() != "}") {
                     while (1) {
                         skip_ws(); parse_string(); k = str_val; skip_ws()
+                        if (k in seen_top) fail()
+                        seen_top[k] = 1
                         if (ch() != ":") fail()
                         pos++; skip_ws()
                         if (k == "items" || k == "trash") {
@@ -941,8 +959,9 @@ EOF
     }
 
     # Strict structural RFC-8259 JSON parser for config.json snippet image ownership:
-    # Handles pretty-printed JSON, requires top-level text_snippets/snippet_trash objects with
-    # boolean `"is_image": true`, and matches ONLY direct children of the exact canonical target_dir!
+    # Rejects duplicate keys anywhere in the document, handles pretty-printed JSON, requires top-level
+    # text_snippets/snippet_trash objects with boolean `"is_image": true`, and matches ONLY direct
+    # children of the exact canonical target_dir!
     extract_config_snippet_pngs() {
         local cfg_file="$1" target_dir_canon="$2"
         [ -e "$cfg_file" ] || [ -L "$cfg_file" ] || return 0
@@ -1019,7 +1038,7 @@ EOF
                 }
                 return 1
             }
-            function parse_any(depth,    c) {
+            function parse_any(depth,    c, oid, k) {
                 if (depth > 24) fail()
                 skip_ws()
                 c = ch()
@@ -1027,8 +1046,11 @@ EOF
                 if (c == "{") {
                     pos++; skip_ws()
                     if (ch() == "}") { pos++; return 1 }
+                    oid = ++next_obj_id
                     while (1) {
-                        skip_ws(); parse_string(); skip_ws()
+                        skip_ws(); parse_string(); k = str_val; skip_ws()
+                        if ((oid SUBSEP k) in seen_any) fail()
+                        seen_any[oid SUBSEP k] = 1
                         if (ch() != ":") fail()
                         pos++; parse_any(depth + 1); skip_ws()
                         c = ch()
@@ -1054,14 +1076,17 @@ EOF
                 if (c == "-" || c ~ /^[0-9]$/) { parse_number(); return 1 }
                 fail()
             }
-            function parse_snippet_obj(    c, k, sn_text, sn_is_img, pfx, base) {
+            function parse_snippet_obj(    c, k, oid, sn_text, sn_is_img, pfx, base) {
                 skip_ws()
                 if (ch() != "{") fail()
                 pos++; skip_ws()
+                oid = ++next_obj_id
                 sn_text = ""; sn_is_img = 0
                 if (ch() == "}") { pos++; return 1 }
                 while (1) {
                     skip_ws(); parse_string(); k = str_val; skip_ws()
+                    if ((oid SUBSEP k) in seen_obj) fail()
+                    seen_obj[oid SUBSEP k] = 1
                     if (ch() != ":") fail()
                     pos++; skip_ws()
                     if (k == "text") {
@@ -1105,7 +1130,7 @@ EOF
                 }
             }
             BEGIN {
-                src = ""; first = 1; ctrl = ""; png_n = 0
+                src = ""; first = 1; ctrl = ""; png_n = 0; next_obj_id = 0
                 snip_dir = ENVIRON["EMOCON_SNIP_DIR"]
                 sub(/\/+$/, "", snip_dir)
                 for (i = 1; i < 32; i++) ctrl = ctrl sprintf("%c", i)
@@ -1120,6 +1145,8 @@ EOF
                 if (ch() != "}") {
                     while (1) {
                         skip_ws(); parse_string(); k = str_val; skip_ws()
+                        if (k in seen_top) fail()
+                        seen_top[k] = 1
                         if (ch() != ":") fail()
                         pos++; skip_ws()
                         if (k == "text_snippets" || k == "snippet_trash") {
@@ -1149,9 +1176,17 @@ EOF
         ' "$cfg_file"
     }
 
+    has_ctrl_or_nl() {
+        case "$1" in
+            *$'\n'*|*$'\r'*) return 0 ;;
+        esac
+        [[ "$1" =~ [[:cntrl:]] ]]
+    }
+
     name_in_newline_list() {
         local needle="$1" list="$2"
-        [ -n "$list" ] || return 1
+        [ -n "$needle" ] && [ -n "$list" ] || return 1
+        ! has_ctrl_or_nl "$needle" || return 1
         printf '%s\n' "$list" | grep -Fqx -- "$needle"
     }
 
@@ -1185,7 +1220,7 @@ EOF
         if [ -d "$d/clip" ] && [ ! -L "$d/clip" ] && [ ! -e "$d/clip/.git" ]; then
             local clip_ids="" clip_idx_ok=1 ent bn stem
             if [ -e "$d/clip/index.json" ] || [ -L "$d/clip/index.json" ]; then
-                if ! clip_ids="$(extract_index_ids "$d/clip/index.json")"; then
+                if ! clip_ids="$(extract_index_ids "$d/clip/index.json" clip)"; then
                     warn "Could not validate '$d/clip/index.json'; preserving ambiguous non-hex files in clip/."
                     clip_ids=""
                     clip_idx_ok=0
@@ -1194,15 +1229,21 @@ EOF
             fi
             if purge_list_files_to "$d/clip" "$list_tmp"; then
                 while IFS= read -r -d '' ent; do
-                    bn="$(basename "$ent")"
+                    bn="${ent##*/}"
+                    if has_ctrl_or_nl "$bn"; then continue; fi
                     if { [ "$bn" = "index.json" ] && [ "$clip_idx_ok" -eq 1 ]; } \
                         || [[ "$bn" =~ ^[0-9a-f]{16}\.(txt|png)$ ]] \
                         || [[ "$bn" =~ ^\.incoming-[0-9]+(-[0-9]+)?\.(tmp|png|gif|txt)$ ]] \
                         || [[ "$bn" =~ ^\.tmp-[0-9]+(-[0-9]+)?\.(tmp|png|gif|txt)$ ]]; then
                         purge_rm_verified_file "$ent" || true
-                    elif [ "$clip_idx_ok" -eq 1 ] && { [[ "$bn" == *.txt ]] || [[ "$bn" == *.png ]]; }; then
-                        stem="${bn%.*}"
-                        if name_in_newline_list "$stem" "$clip_ids"; then
+                    elif [ "$clip_idx_ok" -eq 1 ] && [[ "$bn" == *.txt ]]; then
+                        stem="${bn%.txt}"
+                        if name_in_newline_list "txt:${stem}" "$clip_ids"; then
+                            purge_rm_verified_file "$ent" || true
+                        fi
+                    elif [ "$clip_idx_ok" -eq 1 ] && [[ "$bn" == *.png ]]; then
+                        stem="${bn%.png}"
+                        if name_in_newline_list "img:${stem}" "$clip_ids"; then
                             purge_rm_verified_file "$ent" || true
                         fi
                     fi
@@ -1214,7 +1255,8 @@ EOF
             if [ -d "$d/clip/edit" ] && [ ! -L "$d/clip/edit" ] && [ ! -e "$d/clip/edit/.git" ]; then
                 if purge_list_files_to "$d/clip/edit" "$list_tmp"; then
                     while IFS= read -r -d '' ent; do
-                        bn="$(basename "$ent")"
+                        bn="${ent##*/}"
+                        if has_ctrl_or_nl "$bn"; then continue; fi
                         if [[ "$bn" =~ ^clip-[0-9a-f]{16}\.txt$ ]] \
                             || [[ "$bn" =~ ^[0-9a-f]{16}\.txt$ ]] \
                             || [[ "$bn" =~ ^\.(incoming|tmp)-[0-9]+(-[0-9]+)?\.txt$ ]]; then
@@ -1222,12 +1264,7 @@ EOF
                         elif [ "$clip_idx_ok" -eq 1 ] && [[ "$bn" == clip-*.txt ]]; then
                             stem="${bn#clip-}"
                             stem="${stem%.txt}"
-                            if name_in_newline_list "$stem" "$clip_ids"; then
-                                purge_rm_verified_file "$ent" || true
-                            fi
-                        elif [ "$clip_idx_ok" -eq 1 ] && [[ "$bn" == *.txt ]]; then
-                            stem="${bn%.txt}"
-                            if name_in_newline_list "$stem" "$clip_ids"; then
+                            if name_in_newline_list "txt:${stem}" "$clip_ids"; then
                                 purge_rm_verified_file "$ent" || true
                             fi
                         fi
@@ -1241,7 +1278,8 @@ EOF
             if [ -d "$d/clip/snippets" ] && [ ! -L "$d/clip/snippets" ] && [ ! -e "$d/clip/snippets/.git" ]; then
                 if purge_list_files_to "$d/clip/snippets" "$list_tmp"; then
                     while IFS= read -r -d '' ent; do
-                        bn="$(basename "$ent")"
+                        bn="${ent##*/}"
+                        if has_ctrl_or_nl "$bn"; then continue; fi
                         if [[ "$bn" =~ ^[0-9a-f]{16}\.png$ ]] \
                             || [[ "$bn" =~ ^\.(incoming|tmp)-[0-9]+(-[0-9]+)?\.(tmp|png)$ ]] \
                             || name_in_newline_list "$bn" "$cache_snip_pngs"; then
@@ -1260,7 +1298,8 @@ EOF
             local ent bn
             if purge_list_files_to "$d/gif-cache" "$list_tmp"; then
                 while IFS= read -r -d '' ent; do
-                    bn="$(basename "$ent")"
+                    bn="${ent##*/}"
+                    if has_ctrl_or_nl "$bn"; then continue; fi
                     if [ "$bn" = "index.json" ] \
                         || [[ "$bn" =~ ^\.search-[0-9]+(-[0-9]+)?\.json$ ]] \
                         || [[ "$bn" =~ ^\.(dl|tmp|incoming)-[0-9]+(-[0-9]+)?\.(tmp|gif|json)$ ]]; then
@@ -1274,7 +1313,8 @@ EOF
             if [ -d "$d/gif-cache/thumbs" ] && [ ! -L "$d/gif-cache/thumbs" ] && [ ! -e "$d/gif-cache/thumbs/.git" ]; then
                 if purge_list_files_to "$d/gif-cache/thumbs" "$list_tmp"; then
                     while IFS= read -r -d '' ent; do
-                        bn="$(basename "$ent")"
+                        bn="${ent##*/}"
+                        if has_ctrl_or_nl "$bn"; then continue; fi
                         if [[ "$bn" =~ ^emocon_thumb_[0-9A-Za-z._-]+\.gif$ ]] \
                             || [[ "$bn" =~ ^[0-9a-f]{16}\.gif$ ]] \
                             || [[ "$bn" =~ ^\.(tmp|dl|incoming)-[0-9]+(-[0-9]+)?\.(tmp|gif)$ ]]; then
@@ -1302,7 +1342,7 @@ EOF
         if [ -d "$d/gifs" ] && [ ! -L "$d/gifs" ] && [ ! -e "$d/gifs/.git" ]; then
             local gif_ids="" gif_idx_ok=1 ent bn stem
             if [ -e "$d/gifs/index.json" ] || [ -L "$d/gifs/index.json" ]; then
-                if ! gif_ids="$(extract_index_ids "$d/gifs/index.json")"; then
+                if ! gif_ids="$(extract_index_ids "$d/gifs/index.json" gif)"; then
                     warn "Could not validate '$d/gifs/index.json'; preserving ambiguous non-hex files in gifs/."
                     gif_ids=""
                     gif_idx_ok=0
@@ -1311,14 +1351,15 @@ EOF
             fi
             if purge_list_files_to "$d/gifs" "$list_tmp"; then
                 while IFS= read -r -d '' ent; do
-                    bn="$(basename "$ent")"
+                    bn="${ent##*/}"
+                    if has_ctrl_or_nl "$bn"; then continue; fi
                     if { [ "$bn" = "index.json" ] && [ "$gif_idx_ok" -eq 1 ]; } \
                         || [[ "$bn" =~ ^[0-9a-f]{16}\.gif$ ]] \
                         || [[ "$bn" =~ ^\.(incoming|dl|tmp)-[0-9]+(-[0-9]+)?\.(tmp|gif)$ ]]; then
                         purge_rm_verified_file "$ent" || true
                     elif [ "$gif_idx_ok" -eq 1 ] && [[ "$bn" == *.gif ]]; then
                         stem="${bn%.gif}"
-                        if name_in_newline_list "$stem" "$gif_ids"; then
+                        if name_in_newline_list "gif:${stem}" "$gif_ids"; then
                             purge_rm_verified_file "$ent" || true
                         fi
                     fi
@@ -1332,7 +1373,8 @@ EOF
             local ent bn
             if purge_list_files_to "$d/snippets" "$list_tmp"; then
                 while IFS= read -r -d '' ent; do
-                    bn="$(basename "$ent")"
+                    bn="${ent##*/}"
+                    if has_ctrl_or_nl "$bn"; then continue; fi
                     if [[ "$bn" =~ ^[0-9a-f]{16}\.png$ ]] \
                         || [[ "$bn" =~ ^\.(incoming|tmp)-[0-9]+(-[0-9]+)?\.(tmp|png)$ ]] \
                         || name_in_newline_list "$bn" "$data_snip_pngs"; then
@@ -2102,8 +2144,9 @@ EOF
             sed 's/^/  /' "$TMP_DIR/setup.log"
         fi
         if [ "$setup_rc" -ne 0 ]; then
-            if grep -qE "profile is currently in use|exclusive profile lock|owns the session D-Bus|exclusive session D-Bus ownership|older Emocon process|legacy profile lock|Refusing to overwrite" "$TMP_DIR/setup.log" 2>/dev/null; then
-                # Rejected before modifying any desktop/GNOME resources: leave user symlinks & integration.json untouched!
+            if [ "$setup_rc" -eq 75 ]; then
+                # Explicit pre-mutation rejection (exit 75: lock conflict, bridge preflight, or shortcut preflight):
+                # zero desktop files or GNOME settings were modified, so leave existing symlinks/files untouched!
                 _EMOCON_ROLLBACK_SETUP=0
             fi
             die "Desktop integration setup failed (rolled back to previous version). Run '$BIN_DIR/emocon --doctor' or re-run with '--no-shortcuts'."
