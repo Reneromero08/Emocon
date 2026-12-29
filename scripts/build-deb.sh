@@ -103,6 +103,12 @@ StartupNotify=false
 StartupWMClass=Emocon
 EOF
 
+# Normalize permissions explicitly so generated files (e.g. data/emoji.json written 0600)
+# and directories are always cleanly 0755/0644 after root-owned dpkg installation.
+chmod 0755 "$DEB_ROOT" "$DEB_ROOT/usr" "$DEB_ROOT/usr/bin" "$DEB_ROOT/usr/share"
+find "$DEB_ROOT/usr/share" -type d -exec chmod 0755 {} +
+find "$DEB_ROOT/usr/share" -type f -exec chmod 0644 {} +
+
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$DEB_ROOT/usr/share/applications/emocon.desktop"
 fi

@@ -88,6 +88,8 @@ jobs:
           cp emocon-blood install.sh README.md DESIGN.md PRIVACY.md LICENSE Makefile dist/emocon/
           chmod 0755 dist/emocon/emocon-blood dist/emocon/install.sh
           cp -r assets data gnome-extension dist/emocon/
+          find dist/emocon/assets dist/emocon/data dist/emocon/gnome-extension -type d -exec chmod 0755 {} +
+          find dist/emocon/assets dist/emocon/data dist/emocon/gnome-extension -type f -exec chmod 0644 {} +
           tar -czf emocon-linux-x86_64.tar.gz -C dist emocon
           bash scripts/build-deb.sh "${GITHUB_REF_NAME}" emocon-linux-x86_64.deb
           ls -lh emocon-linux-x86_64.tar.gz emocon-linux-x86_64.deb
