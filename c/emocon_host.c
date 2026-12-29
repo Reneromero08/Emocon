@@ -2,6 +2,8 @@
  * All catalog, search, config, skin-tone, and layout logic run in Blood against
  * cached RAM state; this file owns only GTK widgets, X11/IBus delivery, and window lifecycle. */
 #include "emocon_internal.h"
+#include <png.h>
+#include <setjmp.h>
 
 #include <errno.h>
 #include <inttypes.h>
@@ -4931,6 +4933,104 @@ uint64_t emocon_host_platform_id(void) {
 #endif
 }
 
+typedef struct {
+    const uint8_t *data;
+    size_t len;
+    size_t off;
+} EmoconPngMem;
+
+static void emocon_png_read_fn(png_structp png_ptr, png_bytep out, png_size_t count) {
+    EmoconPngMem *m = (EmoconPngMem *)png_get_io_ptr(png_ptr);
+    if (!m || count > m->len - m->off) {
+        png_error(png_ptr, "unexpected EOF");
+        return;
+    }
+    memcpy(out, m->data + m->off, count);
+    m->off += count;
+}
+
+static void emocon_png_error_fn(png_structp png_ptr, png_const_charp msg) {
+    (void)msg;
+    longjmp(png_jmpbuf(png_ptr), 1);
+}
+
+static void emocon_png_warn_fn(png_structp png_ptr, png_const_charp msg) {
+    (void)png_ptr;
+    (void)msg;
+}
+
+/* Bounded genuine direct-libpng streaming decoder verification (P2-C):
+ * verifies signature, chunk CRCs (critical & ancillary), IHDR limits (1..=16384),
+ * full zlib/DEFLATE Huffman & stored decompression, exact Adler-32 checksum, and IEND
+ * while allocating only a single scanline buffer (bounded memory, zero subprocess/Glycin).
+ * Returns packed ((uint64_t)width << 32) | (uint64_t)height on valid decode, or 0 on any failure. */
+uint64_t emocon_host_verify_png(const uint8_t *data, size_t len) {
+    if (!data || len < 33 || len > (25U * 1024U * 1024U)) return 0;
+    if (png_sig_cmp(data, 0, 8) != 0) return 0;
+
+    png_structp png_ptr = png_create_read_struct(
+        PNG_LIBPNG_VER_STRING, NULL, emocon_png_error_fn, emocon_png_warn_fn);
+    if (!png_ptr) return 0;
+    png_infop info_ptr = png_create_info_struct(png_ptr);
+    if (!info_ptr) {
+        png_destroy_read_struct(&png_ptr, NULL, NULL);
+        return 0;
+    }
+
+    uint8_t * volatile row_buf = NULL;
+    volatile uint64_t packed = 0;
+
+    if (setjmp(png_jmpbuf(png_ptr)) != 0) {
+        free(row_buf);
+        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+        return 0;
+    }
+
+    png_set_user_limits(png_ptr, 16384U, 16384U);
+    png_set_chunk_cache_max(png_ptr, 1000U);
+    png_set_chunk_malloc_max(png_ptr, 8U * 1024U * 1024U);
+    png_set_crc_action(png_ptr, PNG_CRC_ERROR_QUIT, PNG_CRC_ERROR_QUIT);
+#ifdef PNG_BENIGN_ERRORS_SUPPORTED
+    png_set_benign_errors(png_ptr, 0);
+#endif
+
+    EmoconPngMem mem = { data, len, 0 };
+    png_set_read_fn(png_ptr, &mem, emocon_png_read_fn);
+    png_read_info(png_ptr, info_ptr);
+
+    png_uint_32 w = png_get_image_width(png_ptr, info_ptr);
+    png_uint_32 h = png_get_image_height(png_ptr, info_ptr);
+    if (w == 0 || w > 16384U || h == 0 || h > 16384U) {
+        png_error(png_ptr, "invalid dimensions");
+    }
+
+    int passes = png_set_interlace_handling(png_ptr);
+    png_read_update_info(png_ptr, info_ptr);
+    size_t rowbytes = png_get_rowbytes(png_ptr, info_ptr);
+    if (rowbytes == 0 || rowbytes > (1024U * 1024U)) {
+        png_error(png_ptr, "invalid rowbytes");
+    }
+
+    row_buf = (uint8_t *)malloc(rowbytes);
+    if (!row_buf) {
+        png_error(png_ptr, "oom");
+    }
+    for (int p = 0; p < passes; p++) {
+        for (png_uint_32 y = 0; y < h; y++) {
+            png_read_row(png_ptr, row_buf, NULL);
+        }
+    }
+    png_read_end(png_ptr, NULL);
+
+    if (mem.off == len) {
+        packed = (((uint64_t)w) << 32) | (uint64_t)h;
+    }
+
+    free(row_buf);
+    png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+    return packed;
+}
+
 uint64_t emocon_host_exe_dir(uint8_t *out, size_t out_cap) {
     char *dir = resolve_self_exe_dir();
     if (!dir) return 0;
@@ -5652,6 +5752,13 @@ void emocon_host_apply_response(
             if (ctx->footer_label && t3[1]) {
                 gtk_label_set_text(GTK_LABEL(ctx->footer_label), t3 + 1);
             }
+        }
+    }
+    else if (strcmp(kind, "INDEX_HEALTH") == 0) {
+        if (buf[0] && buf[1] == '\t' && buf[2]) {
+            ctx->gif_index_damaged = (buf[0] == '1');
+            ctx->clip_index_damaged = (buf[2] == '1');
+            emocon_sync_settings_ui(ctx);
         }
     }
     else if (strcmp(kind, "CONFIG") == 0) {

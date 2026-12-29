@@ -29,6 +29,7 @@ extern void emocon_host_apply_response(
     uint64_t handle, const uint8_t *kind_b, size_t kind_len,
     const uint8_t *payload_b, size_t payload_len);
 extern uint64_t emocon_host_take_cmd(uint64_t handle, uint8_t *out, size_t cap);
+extern uint64_t emocon_host_verify_png(const uint8_t *data, size_t len);
 
 static bool g_win_visible = true;
 static int g_file_deliveries = 0;
@@ -261,12 +262,47 @@ int main(void) {
     send_resp(ctx, "GIF_PROVIDER_STATE", "giphy\t0\t1\tConfirmed GIPHY\t0");
     assert(strcmp(ctx->gif_provider, "giphy") == 0 && ctx->legacy_gif_key_pending == false);
 
+    /* 15. Independent INDEX_HEALTH response flips C damage flags right alongside GIF_IMPORT_FAIL /
+     *     CLIP_FALLBACK_IMG and clears them immediately on automatic mid-session reload (P2-B)! */
+    uint64_t rf_h = emocon_gif_stash_dl_target(ctx, 0x7777, 10);
+    char fail_h[64];
+    snprintf(fail_h, sizeof(fail_h), "%" PRIu64 "\tGIF index damaged", rf_h);
+    send_resp(ctx, "GIF_IMPORT_FAIL", fail_h);
+    assert(!emocon_gif_take_dl_target(ctx, rf_h, NULL, NULL));
+    send_resp(ctx, "INDEX_HEALTH", "1\t0");
+    assert(ctx->gif_index_damaged == true && ctx->clip_index_damaged == false);
+    send_resp(ctx, "INDEX_HEALTH", "1\t1");
+    assert(ctx->gif_index_damaged == true && ctx->clip_index_damaged == true);
+    send_resp(ctx, "INDEX_HEALTH", "0\t0");
+    assert(ctx->gif_index_damaged == false && ctx->clip_index_damaged == false);
+
+    /* 16. Genuine bounded libpng decoder verification (emocon_host_verify_png — P2-C):
+     *     accepts valid 8x8 Huffman-compressed PNG and rejects corrupt-Adler-32 Huffman PNG
+     *     even when EVERY chunk CRC-32 is valid! */
+    static const uint8_t good_huff_png[74] = {
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0, 0, 0, 75, 109, 41,
+        220, 0, 0, 0, 17, 73, 68, 65, 84, 120, 218, 99, 224, 18, 145, 195,
+        138, 24, 134, 150, 4, 0, 216, 19, 15, 1, 189, 125, 76, 170, 0, 0,
+        0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+    };
+    static const uint8_t bad_huff_adler_png[74] = {
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
+        0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0, 0, 0, 75, 109, 41,
+        220, 0, 0, 0, 17, 73, 68, 65, 84, 120, 218, 99, 224, 18, 145, 195,
+        138, 24, 134, 150, 4, 0, 216, 19, 15, 0, 202, 122, 124, 60, 0, 0,
+        0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+    };
+    uint64_t dims_ok = emocon_host_verify_png(good_huff_png, sizeof(good_huff_png));
+    assert((dims_ok >> 32) == 8ULL && (dims_ok & 0xFFFFFFFFULL) == 8ULL);
+    assert(emocon_host_verify_png(bad_huff_adler_png, sizeof(bad_huff_adler_png)) == 0ULL);
+
     g_free(ctx->clip_dir);
     g_free(ctx->gif_dir);
     g_free(ctx->gif_cache_dir);
     g_hash_table_destroy(ctx->gif_dl_targets);
     g_queue_clear_full(&ctx->cmd_queue, g_free);
     g_free(ctx);
-    printf("ok: all 14 production-C tracked-response, queue, KV dir, provider-pending, and TSV transport cases passed!\n");
+    printf("ok: all 16 production-C tracked-response, queue, KV dir, INDEX_HEALTH, libpng, and TSV cases passed!\n");
     return 0;
 }

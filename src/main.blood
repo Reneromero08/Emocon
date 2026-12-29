@@ -68,13 +68,13 @@ fn write_stdout_line(s: str) needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(out))? } catch { std.sys.IoError { .. } => () }
 }
 
-enum DoctorFileSnap {
+pub enum DoctorFileSnap {
     Missing,
     Present { bytes: Vec<u8>, mode: u16 },
     Unreadable,
 }
 
-fn snapshot_doctor_file(p: str) -> DoctorFileSnap needs { std.sys.Fs } {
+pub fn snapshot_doctor_file(p: str) -> DoctorFileSnap needs { std.sys.Fs } {
     let st_opt = try { Option.Some(std.sys.Fs.lstat(p)?) } catch {
         std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.NotFound {
             return .Missing
@@ -109,17 +109,47 @@ fn octal_perm_str(mode: u16, fallback: str) -> str {
     try { b.to_str()? } catch { std.Malformed { .. } => fallback.clone() }
 }
 
-fn rollback_doctor_file(p: str, snap: DoctorFileSnap, expected_generated: Vec<u8>, fallback_mode: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn restore_doctor_file_mode(p: str, mode: u16, fallback_mode: str) needs { std.sys.Process, std.sys.Stdio } {
+    let perm_s = octal_perm_str(mode, fallback_mode)
+    let chmod_c = std.sys.command("chmod"); std.sys.arg(mut chmod_c, perm_s); std.sys.arg(mut chmod_c, p)
+    let ch_ok = try { let _ = std.sys.Process.run(chmod_c)?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+    if !ch_ok {
+        let wm = "emocon: warning: failed to restore permissions on '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
+        write_stderr_line(wm)
+    }
+}
+
+pub fn rollback_doctor_file(p: str, snap: DoctorFileSnap, expected_generated: Vec<u8>, fallback_mode: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     match snap {
         .Present { bytes, mode } => {
+            let st_now = try { Option.Some(std.sys.Fs.lstat(p)?) } catch { std.sys.IoError { .. } => .None }
+            let is_reg = if st_now is .Some(st) { st.kind is std.sys.FileKind.File } else { false }
+            if !is_reg {
+                let wm = "emocon: warning: destination '"; wm.push(p); wm.push("' is missing or no longer a regular file during `--doctor --fix` rollback — preserving destination")
+                write_stderr_line(wm)
+                return
+            }
             let cur_opt = try { Option.Some(std.sys.Fs.read(p)?) } catch { std.sys.IoError { .. } => .None }
+            if cur_opt is .None {
+                // Positive current-destination verification required (P2-A): if destination is now
+                // unreadable, preserve without blind overwrite and warn!
+                let wm = "emocon: warning: could not verify current contents of '"; wm.push(p); wm.push("' during `--doctor --fix` rollback — preserving destination")
+                write_stderr_line(wm)
+                return
+            }
             if cur_opt is .Some(cur) {
                 if cur == bytes {
+                    // Restore original permissions independently of byte equality when Emocon owned
+                    // the bytes and mode changed (e.g. 0700 -> 0755)!
+                    if st_now is .Some(st) {
+                        if !expected_generated.is_empty() && cur == expected_generated && mode != 0 && (st.mode & 511u16) != (mode & 511u16) {
+                            restore_doctor_file_mode(p, mode, fallback_mode)
+                        }
+                    }
                     return
                 }
-                // Only overwrite if Emocon itself wrote `expected_generated` (P2-2)!
-                // If an external concurrent customization changed the file, preserve it and warn!
-                if !expected_generated.is_empty() && cur != expected_generated {
+                // Only overwrite if Emocon itself wrote `expected_generated` (non-empty exact match)!
+                if expected_generated.is_empty() || cur != expected_generated {
                     let wm = "emocon: warning: preserving concurrent modification in '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
                     write_stderr_line(wm)
                     return
@@ -131,18 +161,20 @@ fn rollback_doctor_file(p: str, snap: DoctorFileSnap, expected_generated: Vec<u8
                 write_stderr_line(wm)
                 return
             }
-            let perm_s = octal_perm_str(mode, fallback_mode)
-            let chmod_c = std.sys.command("chmod"); std.sys.arg(mut chmod_c, perm_s); std.sys.arg(mut chmod_c, p)
-            let ch_ok = try { let _ = std.sys.Process.run(chmod_c)?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
-            if !ch_ok {
-                let wm = "emocon: warning: failed to restore permissions on '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
-                write_stderr_line(wm)
-            }
+            restore_doctor_file_mode(p, mode, fallback_mode)
         },
         .Missing => {
-            // Only remove a file that was absent before mutation if its current contents actually
-            // match the generated Emocon artifact — NEVER remove a concurrent unowned user file!
+            // Only remove a regular file that was absent before mutation if its current contents
+            // actually match the generated Emocon artifact — NEVER remove a concurrent user file or symlink!
             if expected_generated.is_empty() {
+                return
+            }
+            let st_now = try { Option.Some(std.sys.Fs.lstat(p)?) } catch { std.sys.IoError { .. } => .None }
+            if st_now is .Some(st) {
+                if !(st.kind is std.sys.FileKind.File) {
+                    return
+                }
+            } else {
                 return
             }
             let cur_opt = try { Option.Some(std.sys.Fs.read(p)?) } catch { std.sys.IoError { .. } => .None }
@@ -289,7 +321,7 @@ pub fn main() -> u8 {
             return run_repo_check()
         }
         if verify_ui {
-            return run_verify_ui(snap_dir)
+            return provide { EmoconHost } { run_verify_ui(snap_dir) }
         }
         if build_data {
             provide { EmoconHost } {

@@ -20,6 +20,7 @@ extern service EmoconHost {
     fn check_ibus_ready() -> u64 = "emocon_host_check_ibus_ready";
     fn hotkey_status() -> u64 = "emocon_host_hotkey_status";
     fn platform_id() -> u64 = "emocon_host_platform_id";
+    fn verify_png(data: [u8]) -> u64 = "emocon_host_verify_png";
 }
 
 pub fn host_exe_dir() -> str needs { EmoconHost } {
@@ -892,6 +893,7 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         if cfg.gif_api_key == k {
             cfg.gif_api_key = ""
         }
+        cfg.gif_key_schema = 2
     } else if key == "gif_content_filter" {
         cfg.gif_content_filter = val.clone()
     } else if key == "recent_limit" {
@@ -1110,8 +1112,8 @@ fn managed_snippets_dir(gif_dir: str, clip_dir: str) -> str {
     )
 }
 
-fn is_valid_png_bytes(bytes: Vec<u8>) -> bool {
-    is_valid_png_structure(bytes.view_of())
+fn is_valid_png_bytes(bytes: Vec<u8>) -> bool needs { EmoconHost } {
+    is_valid_png_verified(bytes.view_of())
 }
 
 fn is_direct_png_child(path: str, dir: str) -> bool {
@@ -1192,7 +1194,7 @@ pub fn handle_host_cmd(
     clip_dir: str,
     gif_dir: str,
     raw: str,
-) -> Option<HostReply> needs { std.sys.Fs, std.sys.Clock } {
+) -> Option<HostReply> needs { std.sys.Fs, std.sys.Clock, EmoconHost } {
     let parts = raw.split("\t")
     if parts.is_empty() {
         return .None
@@ -1267,6 +1269,7 @@ pub fn handle_host_cmd(
         let prev_kc = cfg.klipy_key_confirmed
         let prev_gc = cfg.giphy_key_confirmed
         let prev_conf = cfg.gif_keys_confirmed
+        let prev_schema = cfg.gif_key_schema
         let target_p = if parts[1] == "giphy" { "giphy" } else { "klipy" }
         let new_key = unescape_tsv(parts[2]).trim()
         cfg.gif_provider = target_p
@@ -1281,6 +1284,7 @@ pub fn handle_host_cmd(
             cfg.gif_api_key = ""
         }
         cfg.gif_keys_confirmed = false
+        cfg.gif_key_schema = 2
         if !persist_config_ok(cfg, cfg_path, undo_st) {
             cfg.gif_provider = move prev_prov
             cfg.gif_api_key = move prev_api
@@ -1289,6 +1293,7 @@ pub fn handle_host_cmd(
             cfg.klipy_key_confirmed = prev_kc
             cfg.giphy_key_confirmed = prev_gc
             cfg.gif_keys_confirmed = prev_conf
+            cfg.gif_key_schema = prev_schema
             return reply_str("STATUS", "Couldn't save GIF provider settings")
         }
         online_gif_cache_clear(mut undo_st.gif_online_cache)
@@ -1323,14 +1328,14 @@ pub fn handle_host_cmd(
         let prev_kc = cfg.klipy_key_confirmed
         let prev_gc = cfg.giphy_key_confirmed
         let prev_conf = cfg.gif_keys_confirmed
+        let prev_schema = cfg.gif_key_schema
         let target_p = if parts[1] == "giphy" { "giphy" } else { "klipy" }
-        // Provider-targeted confirmation (P1-1):
-        // 1. Confirm `target_p`'s own pending key IN PLACE (never touches the other provider's key!).
-        // 2. Else assign dormant generic `gif_api_key` to `target_p` ONLY if `target_p` does not
-        //    already hold a confirmed key (never silently overwrites an existing confirmed key!).
-        // 3. Else allow migrating a SINGLE mis-slotted unconfirmed key from the opposite slot
-        //    (exact `32d4656 -> fbdb201` single-key case) ONLY when `target_p` is empty and
-        //    generic `gif_api_key` is empty!
+        // Strict provider-targeted confirmation (P1-1):
+        // 1. Confirm `target_p`'s own pending provider-specific slot IN PLACE (never touches the
+        //    opposite provider's slot!).
+        // 2. Else assign dormant generic `gif_api_key` (including pre-schema-2 single-key demotions)
+        //    to `target_p` ONLY if `target_p` does not already hold a confirmed key.
+        // 3. NEVER move an opposite provider's pending key across slots!
         let confirmed_ok = false
         if target_p == "giphy" {
             if !cfg.giphy_api_key.trim().is_empty() && !cfg.giphy_key_confirmed {
@@ -1344,12 +1349,8 @@ pub fn handle_host_cmd(
                 cfg.giphy_key_confirmed = true
                 cfg.gif_api_key = ""
                 confirmed_ok = true
-            } else if cfg.giphy_api_key.trim().is_empty() && !cfg.klipy_api_key.trim().is_empty() && !cfg.klipy_key_confirmed {
-                cfg.giphy_api_key = cfg.klipy_api_key.trim()
-                cfg.giphy_key_confirmed = true
-                cfg.klipy_api_key = ""
-                cfg.klipy_key_confirmed = false
-                confirmed_ok = true
+            } else {
+                return reply_str("STATUS", "No pending legacy API key for GIPHY — switch to KLIPY to confirm your pending KLIPY key, or paste a GIPHY key")
             }
         } else {
             if !cfg.klipy_api_key.trim().is_empty() && !cfg.klipy_key_confirmed {
@@ -1363,12 +1364,8 @@ pub fn handle_host_cmd(
                 cfg.klipy_key_confirmed = true
                 cfg.gif_api_key = ""
                 confirmed_ok = true
-            } else if cfg.klipy_api_key.trim().is_empty() && !cfg.giphy_api_key.trim().is_empty() && !cfg.giphy_key_confirmed {
-                cfg.klipy_api_key = cfg.giphy_api_key.trim()
-                cfg.klipy_key_confirmed = true
-                cfg.giphy_api_key = ""
-                cfg.giphy_key_confirmed = false
-                confirmed_ok = true
+            } else {
+                return reply_str("STATUS", "No pending legacy API key for KLIPY — switch to GIPHY to confirm your pending GIPHY key, or paste a KLIPY key")
             }
         }
         if !confirmed_ok {
@@ -1376,6 +1373,7 @@ pub fn handle_host_cmd(
         }
         cfg.gif_provider = target_p
         cfg.gif_keys_confirmed = false
+        cfg.gif_key_schema = 2
         if !persist_config_ok(cfg, cfg_path, undo_st) {
             cfg.gif_provider = move prev_prov
             cfg.gif_api_key = move prev_api
@@ -1384,6 +1382,7 @@ pub fn handle_host_cmd(
             cfg.klipy_key_confirmed = prev_kc
             cfg.giphy_key_confirmed = prev_gc
             cfg.gif_keys_confirmed = prev_conf
+            cfg.gif_key_schema = prev_schema
             return reply_str("STATUS", "Couldn't confirm legacy GIF API key")
         }
         online_gif_cache_clear(mut undo_st.gif_online_cache)
@@ -1927,6 +1926,11 @@ pub fn handle_host_cmd(
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
             return reply_str("EDIT_WATCH_ID", new_id)
         }
+        let cs_ed = inspect_clip_index(clip_dir)
+        if !(cs_ed is .Valid || cs_ed is .EmptyNew) {
+            undo_st.clip_index_trusted = false
+            return reply_str("STATUS", "Clipboard index needs repair — rebuild history in Settings → System")
+        }
         return reply_str("STATUS", "Clipboard edit skipped (empty or over 50 MB limit)")
     } else if op == "UNDO" {
         if undo_st.undo.is_empty() {
@@ -2312,12 +2316,17 @@ pub fn handle_host_cmd(
             }
             return reply_str("STATUS", msg)
         }
+        // ALWAYS inspect damage and invalidate trust BEFORE returning CLIP_FALLBACK_IMG so
+        // an eight-field clipboard fallback NEVER bypasses trust invalidation or C UI sync (P1-2 / P2-B)!
+        let gs_fail = inspect_gif_index(gif_dir)
+        let gif_damaged = !(gs_fail is .Valid || gs_fail is .EmptyNew)
+        if gif_damaged {
+            undo_st.gif_index_trusted = false
+        }
         if !fb_seq.is_empty() {
             return reply_str("CLIP_FALLBACK_IMG", fb_seq)
         }
-        let gs_fail = inspect_gif_index(gif_dir)
-        if !(gs_fail is .Valid || gs_fail is .EmptyNew) {
-            undo_st.gif_index_trusted = false
+        if gif_damaged {
             let kv = encode_config_kv(cfg)
             if undo_st.config_read_only {
                 kv.push_str("config_read_only=1\n")
@@ -2450,6 +2459,10 @@ pub fn handle_host_cmd(
         }
         if update_gif_meta(gif_dir, mut gif_idx, parts[1], unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags) {
             return reply_str("SHEET_SAVED", "gifs\tGIF details updated ✓")
+        }
+        let gs_rn = inspect_gif_index(gif_dir)
+        if !(gs_rn is .Valid || gs_rn is .EmptyNew) {
+            undo_st.gif_index_trusted = false
         }
         return reply_str("SHEET_SAVE_ERR", "Couldn't update GIF details. Check gifs/index.json.")
     } else if op == "GIF_TRASH_RESTORE" && parts.len() >= 2 {
@@ -2680,7 +2693,7 @@ pub fn dispatch_host_cmd_checked(
     raw: str,
     no_gsettings: bool,
     exe_dir: str,
-) -> Option<HostReply> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+) -> Option<HostReply> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, EmoconHost } {
     if raw == "SYS_CHECK_HOTKEY" {
         let main_b = if no_gsettings { "0" } else if check_gnome_hotkey_bound() { "1" } else { "0" }
         let snips_b = if no_gsettings {
@@ -2812,6 +2825,40 @@ pub fn dispatch_host_cmd_checked(
     handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, raw)
 }
 
+pub struct DispatchWithHealth {
+    pub primary: Option<HostReply> = .None
+    pub health: Option<HostReply> = .None
+}
+
+/// Outer command dispatch returning BOTH the primary reply AND an independent `"INDEX_HEALTH"`
+/// synchronization reply whenever `gif_index_trusted` or `clip_index_trusted` transitions
+/// (e.g., `GIF_IMPORT_FAIL`, `CLIP_FALLBACK_IMG`, or automatic mid-session disk recovery — P2-B!).
+pub fn dispatch_host_cmd_with_health(
+    cat: Catalog,
+    mut cfg: Config,
+    mut clip_idx: ClipIndex,
+    mut gif_idx: GifIndex,
+    mut undo_st: UndoState,
+    cfg_path: str,
+    clip_dir: str,
+    gif_dir: str,
+    raw: str,
+    no_gsettings: bool,
+    exe_dir: str,
+) -> DispatchWithHealth needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, EmoconHost } {
+    let prev_g = undo_st.gif_index_trusted
+    let prev_c = undo_st.clip_index_trusted
+    let primary = dispatch_host_cmd_checked(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, raw, no_gsettings, exe_dir)
+    let health: Option<HostReply> = if undo_st.gif_index_trusted != prev_g || undo_st.clip_index_trusted != prev_c {
+        let hs = if undo_st.gif_index_trusted { "0\t" } else { "1\t" }
+        hs.push(if undo_st.clip_index_trusted { "0" } else { "1" })
+        reply_str("INDEX_HEALTH", hs)
+    } else {
+        .None
+    }
+    DispatchWithHealth { primary: move primary, health: move health }
+}
+
 pub fn dispatch_host_cmd(
     handle: u64,
     cat: Catalog,
@@ -2826,7 +2873,11 @@ pub fn dispatch_host_cmd(
     raw: str,
 ) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, EmoconHost } {
     let no_gsettings = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
-    if dispatch_host_cmd_checked(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, raw, no_gsettings, exe_dir) is .Some(rep) {
+    let out = dispatch_host_cmd_with_health(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, raw, no_gsettings, exe_dir)
+    if out.primary is .Some(rep) {
         EmoconHost.apply_response(handle, std.bytes.of_str(rep.kind), rep.payload.view_of())
+    }
+    if out.health is .Some(hrep) {
+        EmoconHost.apply_response(handle, std.bytes.of_str(hrep.kind), hrep.payload.view_of())
     }
 }

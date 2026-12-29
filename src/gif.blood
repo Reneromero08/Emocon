@@ -40,6 +40,7 @@ pub struct GifItem {
 pub struct GifIndex {
     pub items: Vec<GifItem> = []
     pub trash: Vec<GifItem> = []
+    pub pending_evictions: Vec<str> = []
 }
 
 @derive(std.Json, Eq)
@@ -702,19 +703,44 @@ pub fn read_gif_index_checked(dir: str) -> GifIndexLoad needs { std.sys.Fs } {
         std.sys.IoError { .. } => return GifIndexLoad { state: .Unreadable },
     }
     let disk_payloads: Set<str> = Set.new()
+    let disk_payload_list: Vec<str> = []
+    let disk_any: Set<str> = Set.new()
     for ent in entries {
-        if ent.kind == std.sys.FileKind.File && is_hex_payload_filename(ent.name, ".gif") {
-            let _ = disk_payloads.insert(ent.name.clone())
+        if is_hex_payload_filename(ent.name, ".gif") {
+            let _ = disk_any.insert(ent.name.clone())
+            if ent.kind == std.sys.FileKind.File {
+                let _ = disk_payloads.insert(ent.name.clone())
+                disk_payload_list.push(ent.name.clone())
+            }
+        }
+    }
+    let raw_pending_set: Set<str> = Set.new()
+    let valid_pending: Vec<str> = []
+    for pe in decoded.pending_evictions {
+        if !is_hex_payload_filename(pe, ".gif") {
+            return GifIndexLoad { state: .Malformed }
+        }
+        if disk_any.contains(pe) && raw_pending_set.insert(pe.clone()) {
+            valid_pending.push(pe.clone())
+        }
+    }
+    let has_untracked_disk_payload = false
+    for dp in disk_payload_list {
+        if !raw_pending_set.contains(dp) {
+            has_untracked_disk_payload = true
+            break
         }
     }
     if decoded.items.is_empty() && decoded.trash.is_empty() {
-        if !disk_payloads.is_empty() {
+        if has_untracked_disk_payload {
             return GifIndexLoad { state: .Malformed }
         }
+        decoded.pending_evictions = move valid_pending
         return GifIndexLoad { state: .Valid, index: move decoded, can_prune: true }
     }
     let seen_items: Set<str> = Set.new()
     let seen_trash: Set<str> = Set.new()
+    let live_ref_names: Set<str> = Set.new()
     let existing_refs: u64 = 0
     let missing_refs: u64 = 0
     let clean_items: Vec<GifItem> = []
@@ -726,6 +752,7 @@ pub fn read_gif_index_checked(dir: str) -> GifIndexLoad needs { std.sys.Fs } {
         let nm = g.id.clone(); nm.push(".gif")
         if disk_payloads.contains(nm) {
             existing_refs += 1
+            let _ = live_ref_names.insert(move nm)
             let cc = sanitize_gif_category(g.category)
             if cc == g.category {
                 clean_items.push(g.clone())
@@ -754,16 +781,24 @@ pub fn read_gif_index_checked(dir: str) -> GifIndexLoad needs { std.sys.Fs } {
         let nm = t.id.clone(); nm.push(".gif")
         if disk_payloads.contains(nm) {
             existing_refs += 1
+            let _ = live_ref_names.insert(move nm)
             live_trash.push(t.clone())
         } else {
             missing_refs += 1
         }
     }
-    if existing_refs == 0 && !disk_payloads.is_empty() {
+    if existing_refs == 0 && has_untracked_disk_payload {
         return GifIndexLoad { state: .Malformed }
+    }
+    let live_pending: Vec<str> = []
+    for pe in valid_pending {
+        if !live_ref_names.contains(pe) {
+            live_pending.push(pe.clone())
+        }
     }
     decoded.items = move clean_items
     decoded.trash = move live_trash
+    decoded.pending_evictions = move live_pending
     GifIndexLoad {
         state: .Valid,
         index: move decoded,
@@ -781,16 +816,15 @@ fn is_valid_content_addressed_gif_payload(full: str, nm: str) -> bool needs { st
     }
     // Fail closed if unreadable: never delete a file whose validity cannot be disproved!
     let raw = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => return true }
-    if raw.is_empty() || raw.len() > MAX_GIF_FILE_BYTES {
+    if raw.is_empty() {
         return false
     }
     let stem_b = std.bytes.Bytes.with_capacity(16)
     for i in 0..16 { stem_b.push_byte(nm.byte(i)) }
     let stem = try { stem_b.to_str()? } catch { std.Malformed { .. } => return false }
-    if fnv1a_hex(raw.view_of()) != stem {
-        return false
-    }
-    is_valid_gif_structure(raw.view_of()) is .Some(_)
+    // Preserve ANY non-empty content-addressed GIF payload whose exact bytes match its filename hash,
+    // regardless of format-parser or block-count limits (P1-2 preservation invariant)!
+    fnv1a_hex(raw.view_of()) == stem
 }
 
 pub fn prune_orphan_gif_files(dir: str, idx: GifIndex) -> u64 needs { std.sys.Fs } {
@@ -806,6 +840,9 @@ pub fn prune_orphan_gif_files(dir: str, idx: GifIndex) -> u64 needs { std.sys.Fs
         let nm = t.id.clone()
         nm.push(".gif")
         let _ = tracked.insert(move nm)
+    }
+    for pe in idx.pending_evictions {
+        let _ = tracked.insert(pe.clone())
     }
     let removed: u64 = 0
     for ent in entries {
@@ -979,20 +1016,6 @@ fn write_gif_index_staged(dir: str, idx: GifIndex) -> AtomicWriteOutcome needs {
     write_atomic_text_staged(gif_index_path(dir), raw)
 }
 
-fn save_gif_index_staged(dir: str, idx: GifIndex) -> AtomicWriteOutcome needs { std.sys.Fs } {
-    // Block overwriting a damaged/unreadable/missing-with-payloads index.json so importing a new GIF
-    // cannot write a partial index that causes orphan-pruning to delete previously saved GIFs!
-    let st = inspect_gif_index(dir)
-    if st is .MissingWithPayloads || st is .Unreadable || st is .Malformed {
-        return .FailedBeforePublish
-    }
-    write_gif_index_staged(dir, idx)
-}
-
-pub fn save_gif_index(dir: str, idx: GifIndex) -> bool needs { std.sys.Fs } {
-    !(save_gif_index_staged(dir, idx) is .FailedBeforePublish)
-}
-
 pub struct GifRecoverResult {
     pub ok: bool
     pub index: GifIndex = GifIndex {}
@@ -1098,6 +1121,71 @@ pub struct GifIngestOutcome {
     pub added_new: bool = false
     pub err_msg: str = ""
     pub index_write_outcome: AtomicWriteOutcome = .Committed
+}
+
+fn gif_item_filename(id: str) -> str {
+    let nm = id.clone()
+    nm.push(".gif")
+    nm
+}
+
+fn gif_tracked_filenames(idx: GifIndex) -> Set<str> {
+    let s: Set<str> = Set.new()
+    for g in idx.items {
+        let _ = s.insert(gif_item_filename(g.id))
+    }
+    for t in idx.trash {
+        let _ = s.insert(gif_item_filename(t.id))
+    }
+    s
+}
+
+fn merge_gif_pending_evictions(mut idx: GifIndex, evicted_names: Vec<str>) {
+    let live = gif_tracked_filenames(idx)
+    let seen: Set<str> = Set.new()
+    let next_pe: Vec<str> = []
+    for pe in idx.pending_evictions {
+        if !live.contains(pe) && seen.insert(pe.clone()) {
+            next_pe.push(pe.clone())
+        }
+    }
+    for ev in evicted_names {
+        if !live.contains(ev) && seen.insert(ev.clone()) {
+            next_pe.push(ev.clone())
+        }
+    }
+    idx.pending_evictions = move next_pe
+}
+
+fn retire_gif_pending_evictions(dir: str, mut idx: GifIndex) needs { std.sys.Fs } {
+    if idx.pending_evictions.is_empty() {
+        return
+    }
+    let live = gif_tracked_filenames(idx)
+    let remaining: Vec<str> = []
+    let changed = false
+    for pe in idx.pending_evictions {
+        if live.contains(pe) {
+            changed = true
+            continue
+        }
+        let full = std.path.join(dir, pe)
+        let ex = try { std.sys.Fs.exists(full)? } catch { std.sys.IoError { .. } => true }
+        if !ex {
+            changed = true
+        } else {
+            let rm_ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
+            if rm_ok {
+                changed = true
+            } else {
+                remaining.push(pe.clone())
+            }
+        }
+    }
+    if changed {
+        idx.pending_evictions = move remaining
+        let _ = write_gif_index_staged(dir, idx)
+    }
 }
 
 pub fn ingest_gif_file_checked(
@@ -1241,6 +1329,7 @@ pub fn ingest_gif_file_checked(
     let prev_trash = idx.trash.clone()
     idx.items = move next
     // Remove any trashed ghost of the same content hash so Restore can never overwrite new metadata
+    let prev_pending = idx.pending_evictions.clone()
     let kept_trash: Vec<GifItem> = []
     for t in idx.trash {
         if t.id != id {
@@ -1248,11 +1337,16 @@ pub fn ingest_gif_file_checked(
         }
     }
     idx.trash = move kept_trash
+    merge_gif_pending_evictions(mut idx, [])
     match write_gif_index_staged(dir, idx) {
-        .Committed => GifIngestOutcome { ok: true, id: id, added_new: !existed, index_write_outcome: .Committed },
+        .Committed => {
+            retire_gif_pending_evictions(dir, mut idx)
+            GifIngestOutcome { ok: true, id: id, added_new: !existed, index_write_outcome: .Committed }
+        },
         .FailedBeforePublish => {
             idx.items = move prev_items
             idx.trash = move prev_trash
+            idx.pending_evictions = move prev_pending
             // Safe rollback ONLY before rename published the new index!
             if !dst_existed {
                 let _ = try { std.sys.Fs.remove(dst)? } catch { std.sys.IoError { .. } => () }
@@ -1302,12 +1396,22 @@ pub fn is_gif_pinned(idx: GifIndex, id: str) -> bool {
 }
 
 pub fn toggle_gif_pin(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.sys.Fs } {
+    let pre = read_gif_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return is_gif_pinned(idx, id)
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
     let prev_items = idx.items.clone()
+    let prev_pending = idx.pending_evictions.clone()
     let prev_pinned = is_gif_pinned(idx, id)
     let now_pinned = prev_pinned
+    let found = false
     let next: Vec<GifItem> = []
     for g in idx.items {
         if g.id == id {
+            found = true
             now_pinned = !g.pinned
             next.push(GifItem {
                 id: g.id.clone(),
@@ -1325,15 +1429,37 @@ pub fn toggle_gif_pin(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.
             next.push(g.clone())
         }
     }
-    idx.items = move next
-    if !save_gif_index(dir, idx) {
-        idx.items = move prev_items
+    if !found {
         return prev_pinned
     }
-    now_pinned
+    idx.items = move next
+    merge_gif_pending_evictions(mut idx, [])
+    match write_gif_index_staged(dir, idx) {
+        .Committed => {
+            retire_gif_pending_evictions(dir, mut idx)
+            now_pinned
+        },
+        .FailedBeforePublish => {
+            idx.items = move prev_items
+            idx.pending_evictions = move prev_pending
+            prev_pinned
+        },
+        .PublishedSyncDirFailed => {
+            let rec = read_gif_index_checked(dir)
+            if rec.state is .Valid { idx = move rec.index }
+            is_gif_pinned(idx, id)
+        },
+    }
 }
 
 pub fn record_gif_use(dir: str, mut idx: GifIndex, id: str) needs { std.sys.Fs } {
+    let pre = read_gif_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
     let hit: Option<GifItem> = .None
     let rest: Vec<GifItem> = []
     for g in idx.items {
@@ -1356,13 +1482,23 @@ pub fn record_gif_use(dir: str, mut idx: GifIndex, id: str) needs { std.sys.Fs }
     }
     if hit is .Some(it) {
         let prev_items = idx.items.clone()
+        let prev_pending = idx.pending_evictions.clone()
         let next: Vec<GifItem> = [it]
         for r in rest {
             next.push(r.clone())
         }
         idx.items = move next
-        if !save_gif_index(dir, idx) {
-            idx.items = move prev_items
+        merge_gif_pending_evictions(mut idx, [])
+        match write_gif_index_staged(dir, idx) {
+            .Committed => { retire_gif_pending_evictions(dir, mut idx) },
+            .FailedBeforePublish => {
+                idx.items = move prev_items
+                idx.pending_evictions = move prev_pending
+            },
+            .PublishedSyncDirFailed => {
+                let rec = read_gif_index_checked(dir)
+                if rec.state is .Valid { idx = move rec.index }
+            },
         }
     }
 }
@@ -1371,6 +1507,13 @@ pub fn update_gif_meta(dir: str, mut idx: GifIndex, id: str, new_title: str, cat
     let nt = new_title.trim()
     if nt.is_empty() {
         return false
+    }
+    let pre = read_gif_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return false
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
     }
     let clean_cat = sanitize_gif_category(category)
     let updated = false
@@ -1396,16 +1539,37 @@ pub fn update_gif_meta(dir: str, mut idx: GifIndex, id: str, new_title: str, cat
     }
     if updated {
         let prev_items = idx.items.clone()
+        let prev_pending = idx.pending_evictions.clone()
         idx.items = move next
-        if !save_gif_index(dir, idx) {
-            idx.items = move prev_items
-            return false
+        merge_gif_pending_evictions(mut idx, [])
+        match write_gif_index_staged(dir, idx) {
+            .Committed => {
+                retire_gif_pending_evictions(dir, mut idx)
+                return true
+            },
+            .FailedBeforePublish => {
+                idx.items = move prev_items
+                idx.pending_evictions = move prev_pending
+                return false
+            },
+            .PublishedSyncDirFailed => {
+                let rec = read_gif_index_checked(dir)
+                if rec.state is .Valid { idx = move rec.index; return true }
+                return false
+            },
         }
     }
-    updated
+    false
 }
 
 pub fn trash_gif_item(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.sys.Fs } {
+    let pre = read_gif_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return false
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
     let found: Option<GifItem> = .None
     let kept: Vec<GifItem> = []
     for g in idx.items {
@@ -1418,6 +1582,7 @@ pub fn trash_gif_item(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.
     if found is .Some(it) {
         let prev_items = idx.items.clone()
         let prev_trash = idx.trash.clone()
+        let prev_pending = idx.pending_evictions.clone()
         let to_remove: Vec<str> = []
         idx.items = move kept
         let next_trash: Vec<GifItem> = [it.clone()]
@@ -1426,21 +1591,21 @@ pub fn trash_gif_item(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.
                 if next_trash.len() < MAX_GIF_TRASH {
                     next_trash.push(t.clone())
                 } else if !is_gif_id_active(idx, t.id) {
-                    to_remove.push(gif_file_path(dir, t.id))
+                    to_remove.push(gif_item_filename(t.id))
                 }
             }
         }
         idx.trash = move next_trash
-        match save_gif_index_staged(dir, idx) {
+        merge_gif_pending_evictions(mut idx, to_remove)
+        match write_gif_index_staged(dir, idx) {
             .Committed => {
-                for p in to_remove {
-                    let _ = try { std.sys.Fs.remove(p)? } catch { std.sys.IoError { .. } => () }
-                }
+                retire_gif_pending_evictions(dir, mut idx)
                 return true
             },
             .FailedBeforePublish => {
                 idx.items = move prev_items
                 idx.trash = move prev_trash
+                idx.pending_evictions = move prev_pending
                 return false
             },
             .PublishedSyncDirFailed => {
@@ -1454,6 +1619,13 @@ pub fn trash_gif_item(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.
 }
 
 pub fn restore_gif_item(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.sys.Fs } {
+    let pre = read_gif_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return false
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
     let found: Option<GifItem> = .None
     let kept_trash: Vec<GifItem> = []
     for t in idx.trash {
@@ -1466,6 +1638,7 @@ pub fn restore_gif_item(dir: str, mut idx: GifIndex, id: str) -> bool needs { st
     if found is .Some(it) {
         let prev_items = idx.items.clone()
         let prev_trash = idx.trash.clone()
+        let prev_pending = idx.pending_evictions.clone()
         idx.trash = move kept_trash
         let next: Vec<GifItem> = [it.clone()]
         for g in prev_items {
@@ -1474,32 +1647,62 @@ pub fn restore_gif_item(dir: str, mut idx: GifIndex, id: str) -> bool needs { st
             }
         }
         idx.items = move next
-        if !save_gif_index(dir, idx) {
-            idx.items = move prev_items
-            idx.trash = move prev_trash
-            return false
+        merge_gif_pending_evictions(mut idx, [])
+        match write_gif_index_staged(dir, idx) {
+            .Committed => {
+                retire_gif_pending_evictions(dir, mut idx)
+                return true
+            },
+            .FailedBeforePublish => {
+                idx.items = move prev_items
+                idx.trash = move prev_trash
+                idx.pending_evictions = move prev_pending
+                return false
+            },
+            .PublishedSyncDirFailed => {
+                let rec = read_gif_index_checked(dir)
+                if rec.state is .Valid { idx = move rec.index; return true }
+                return false
+            },
         }
-        return true
     }
     false
 }
 
 pub fn purge_trashed_gif(dir: str, mut idx: GifIndex, id: str) needs { std.sys.Fs } {
+    let pre = read_gif_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
     let prev_trash = idx.trash.clone()
+    let prev_pending = idx.pending_evictions.clone()
+    let found = false
     let kept: Vec<GifItem> = []
     for t in idx.trash {
         if t.id != id {
             kept.push(t.clone())
+        } else {
+            found = true
         }
     }
+    if !found {
+        return
+    }
     idx.trash = move kept
-    match save_gif_index_staged(dir, idx) {
-        .Committed => {
-            if !is_gif_id_active(idx, id) {
-                let _ = try { std.sys.Fs.remove(gif_file_path(dir, id))? } catch { std.sys.IoError { .. } => () }
-            }
+    let ev: Vec<str> = []
+    if !is_gif_id_active(idx, id) {
+        ev.push(gif_item_filename(id))
+    }
+    merge_gif_pending_evictions(mut idx, ev)
+    match write_gif_index_staged(dir, idx) {
+        .Committed => { retire_gif_pending_evictions(dir, mut idx) },
+        .FailedBeforePublish => {
+            idx.trash = move prev_trash
+            idx.pending_evictions = move prev_pending
         },
-        .FailedBeforePublish => { idx.trash = move prev_trash },
         .PublishedSyncDirFailed => {
             let rec = read_gif_index_checked(dir)
             if rec.state is .Valid { idx = move rec.index }
@@ -1508,21 +1711,29 @@ pub fn purge_trashed_gif(dir: str, mut idx: GifIndex, id: str) needs { std.sys.F
 }
 
 pub fn empty_gif_trash(dir: str, mut idx: GifIndex) needs { std.sys.Fs } {
+    let pre = read_gif_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
     let prev_trash = idx.trash.clone()
+    let prev_pending = idx.pending_evictions.clone()
     let to_remove: Vec<str> = []
     for t in prev_trash {
         if !is_gif_id_active(idx, t.id) {
-            to_remove.push(gif_file_path(dir, t.id))
+            to_remove.push(gif_item_filename(t.id))
         }
     }
     idx.trash = []
-    match save_gif_index_staged(dir, idx) {
-        .Committed => {
-            for p in to_remove {
-                let _ = try { std.sys.Fs.remove(p)? } catch { std.sys.IoError { .. } => () }
-            }
+    merge_gif_pending_evictions(mut idx, to_remove)
+    match write_gif_index_staged(dir, idx) {
+        .Committed => { retire_gif_pending_evictions(dir, mut idx) },
+        .FailedBeforePublish => {
+            idx.trash = move prev_trash
+            idx.pending_evictions = move prev_pending
         },
-        .FailedBeforePublish => { idx.trash = move prev_trash },
         .PublishedSyncDirFailed => {
             let rec = read_gif_index_checked(dir)
             if rec.state is .Valid { idx = move rec.index }

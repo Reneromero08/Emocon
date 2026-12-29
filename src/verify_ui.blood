@@ -478,7 +478,7 @@ fn click_at(x: i64, y: i64, button: str) needs { std.sys.Process } {
     let _ = run_sh(cmd)
 }
 
-fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, EmoconHost } {
     let cfg_path = std.path.join(std.path.join(std.path.join(tmp_home, ".config"), "emocon"), "config.json")
     let clip_dir = std.path.join(std.path.join(std.path.join(tmp_home, ".cache"), "emocon"), "clip")
     let sdir = std.path.join(clip_dir, "snippets")
@@ -567,7 +567,7 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process,
     true
 }
 
-pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, EmoconHost } {
     let my_pid = u64_str(std.sys.Process.pid().to_u64())
     let tmp = "/tmp/emocon-ui-test-"
     tmp.push(my_pid)

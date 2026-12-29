@@ -56,6 +56,7 @@ pub struct Config {
     pub klipy_key_confirmed: bool = false
     pub giphy_key_confirmed: bool = false
     pub gif_keys_confirmed: bool = false
+    pub gif_key_schema: u64 = 0
     pub gif_content_filter: str = "medium"
     pub window_x: Option<i64> = .None
     pub window_y: Option<i64> = .None
@@ -133,30 +134,12 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     cfg.klipy_api_key = cfg.klipy_api_key.trim()
     cfg.giphy_api_key = cfg.giphy_api_key.trim()
     cfg.gif_api_key = cfg.gif_api_key.trim()
-    // Never auto-activate an ambiguous legacy `gif_api_key` OR an unconfirmed pre-confirmation
-    // provider slot (including intermediate `32d4656` or `fbdb201` configs) into an active key!
+    // Never auto-activate an ambiguous legacy `gif_api_key` OR any unconfirmed pre-schema-2
+    // credential (including `32d4656`, `fbdb201`, OR historical global `gif_keys_confirmed: true`
+    // from `a07c03b`, which could be set while removing or switching providers!).
     // Per-provider confirmation flags (`klipy_key_confirmed` / `giphy_key_confirmed`) are the
-    // sole authorization to send credentials over the network, and dual-provider configs NEVER
-    // lose either confirmed or pending keys across save/reload cycles.
-    if cfg.gif_keys_confirmed {
-        // Conservative one-time upgrade from single-boolean confirmation (`a07c03b`):
-        // if BOTH slots are populated, confirm ONLY the active provider (never blindly trust an
-        // unverified secondary slot); if only one slot is populated, confirm that slot.
-        let has_k = !cfg.klipy_api_key.is_empty()
-        let has_g = !cfg.giphy_api_key.is_empty()
-        if has_k && has_g {
-            if cfg.gif_provider == "giphy" {
-                cfg.giphy_key_confirmed = true
-            } else {
-                cfg.klipy_key_confirmed = true
-            }
-        } else if has_k {
-            cfg.klipy_key_confirmed = true
-        } else if has_g {
-            cfg.giphy_key_confirmed = true
-        }
-        cfg.gif_keys_confirmed = false
-    }
+    // SOLE authorization to send credentials over the network!
+    cfg.gif_keys_confirmed = false
     if !prov_recognized {
         cfg.gif_api_key = ""
     } else if !cfg.gif_api_key.is_empty() {
@@ -173,6 +156,25 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     }
     if cfg.giphy_api_key.is_empty() {
         cfg.giphy_key_confirmed = false
+    }
+    // Pre-schema-2 single-key migration (`32d4656 -> fbdb201` or `a07c03b` global-flag removal):
+    // when `gif_key_schema < 2`, `gif_api_key` is empty, neither per-provider flag is confirmed,
+    // and EXACTLY ONE slot is populated, demote that single ambiguous pre-schema-2 key into
+    // dormant generic `gif_api_key` so the user can explicitly assign it to KLIPY or GIPHY.
+    // Once upgraded (`gif_key_schema >= 2`), provider-specific slots NEVER move across providers!
+    if cfg.gif_key_schema < 2 {
+        let has_k = !cfg.klipy_api_key.is_empty()
+        let has_g = !cfg.giphy_api_key.is_empty()
+        if prov_recognized && cfg.gif_api_key.is_empty() && !cfg.klipy_key_confirmed && !cfg.giphy_key_confirmed {
+            if has_k && !has_g {
+                cfg.gif_api_key = cfg.klipy_api_key.clone()
+                cfg.klipy_api_key = ""
+            } else if has_g && !has_k {
+                cfg.gif_api_key = cfg.giphy_api_key.clone()
+                cfg.giphy_api_key = ""
+            }
+        }
+        cfg.gif_key_schema = 2
     }
     if cfg.window_w is .Some(w) {
         cfg.window_w = .Some(std.num.clamp(w, 320, 1200))
@@ -586,8 +588,8 @@ pub fn png_crc32(raw: [u8], start: u64, len: u64) -> u64 {
 /// fully validates stored-deflate `BTYPE=00` blocks including `LEN/~NLEN`, exact scanline size,
 /// and exact Adler-32 checksum!), and terminating `IEND` (len 0) at exact EOF.
 pub fn is_valid_png_structure(raw: [u8]) -> bool {
-    // Minimal valid PNG is 8 sig + 25 IHDR + 19 IDAT(>=7B zlib) + 12 IEND = 64 bytes
-    if raw.len() < 64 {
+    // Minimal valid PNG is 8 sig + 25 IHDR + 19 IDAT(>=7B zlib) + 12 IEND = 64 bytes; cap at 25 MB.
+    if raw.len() < 64 || raw.len() > 26214400u64 {
         return false
     }
     if !(raw[0] == 0x89u8 && raw[1] == 0x50u8 && raw[2] == 0x4eu8 && raw[3] == 0x47u8
@@ -606,9 +608,8 @@ pub fn is_valid_png_structure(raw: [u8]) -> bool {
     let ihdr_ct: u64 = 0
     let ihdr_inter: u64 = 0
     let idat_buf: Vec<u8> = []
-    let chunks: u64 = 0
     while pos < raw.len() {
-        if pos + 12 > raw.len() || chunks > 4096 {
+        if pos + 12 > raw.len() {
             return false
         }
         let clen = (raw[pos].to_u64() << 24)
@@ -639,7 +640,7 @@ pub fn is_valid_png_structure(raw: [u8]) -> bool {
         if stored_crc != calc_crc {
             return false
         }
-        if chunks == 0 {
+        if !saw_ihdr {
             // First chunk MUST be IHDR (73, 72, 68, 82) with length 13
             if !(t0 == 73 && t1 == 72 && t2 == 68 && t3 == 82 && clen == 13) {
                 return false
@@ -690,7 +691,6 @@ pub fn is_valid_png_structure(raw: [u8]) -> bool {
             break
         }
         pos = pos + 12 + clen
-        chunks += 1
     }
     if !(saw_ihdr && saw_idat && saw_iend && pos == raw.len()) {
         return false
@@ -841,6 +841,7 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
     decoded.klipy_key_confirmed = false
     decoded.giphy_key_confirmed = false
     decoded.gif_keys_confirmed = false
+    decoded.gif_key_schema = 2
     let clean = sanitize_config(move decoded)
     // Preserve existing locally configured provider slots separately (if existing config is valid)
     if inspect_config_from(dst_cfg_path) is .Valid(existing) {
@@ -850,6 +851,7 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
         clean.klipy_key_confirmed = existing.klipy_key_confirmed
         clean.giphy_key_confirmed = existing.giphy_key_confirmed
         clean.gif_keys_confirmed = existing.gif_keys_confirmed
+        clean.gif_key_schema = existing.gif_key_schema
         if active_gif_api_key(clean).is_empty() && !active_gif_api_key(existing).is_empty() {
             clean.gif_provider = existing.gif_provider.clone()
         }
