@@ -1294,7 +1294,11 @@ static void gif_download_start(
         return;
     }
     char *clean_url = g_strstrip(g_strdup(url));
-    if (!(g_str_has_prefix(clean_url, "https://") || g_str_has_prefix(clean_url, "http://"))) {
+    bool url_ctrl_bad = false;
+    for (const unsigned char *p = (const unsigned char *)clean_url; *p; p++) {
+        if (*p <= 32) { url_ctrl_bad = true; break; }
+    }
+    if (url_ctrl_bad || !(g_str_has_prefix(clean_url, "https://") || g_str_has_prefix(clean_url, "http://"))) {
         g_free(clean_url);
         if (fallback_tex && ctx->running && ctx->clipboard_enabled) {
             emocon_save_clipboard_texture(ctx, fallback_tex);
@@ -1331,12 +1335,7 @@ static void gif_download_start(
      * Across ALL platforms (Wayland, X11, macOS), an unavailable/untracked pick-time destination (0)
      * becomes EMOCON_TARGET_INVALID so delayed online completion falls back to manual clipboard
      * rather than blindly committing into whatever window took focus during the download! */
-    if (auto_deliver) {
-        uint64_t tok = emocon_bridge_peek_target();
-        job->target_token = (tok == 0) ? EMOCON_TARGET_INVALID : tok;
-    } else {
-        job->target_token = 0;
-    }
+    job->target_token = auto_deliver ? emocon_bridge_capture_online_target() : 0;
     if (ctx->footer_label) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label),
             auto_deliver ? "Saving to vault & placing GIF…"

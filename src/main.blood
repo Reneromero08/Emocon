@@ -428,44 +428,12 @@ pub fn main() -> u8 {
                 } else {
                     resolve_asset_path_in("assets/emocon.svg", exe_dir, SYSTEM_SHARE_DIR)
                 }
-                if run_setup && !install_shortcuts && !is_gnome_session() {
-                    if pkg_mode {
-                        write_stdout_line("System package launcher already installed at /usr/bin/emocon-toggle ✓")
-                        exit_code = 0
-                    } else {
-                        let home_s = resolve_home_dir()
-                        let data_r = xdg_data_root()
-                        let cfg_d = config_dir()
-                        match inspect_integration_state_from(integration_state_path(cfg_d)) {
-                            .Unreadable => {
-                                write_stderr_line("emocon: existing integration.json is unreadable; refusing to run setup")
-                                provide { EmoconHost } { EmoconHost.release_instance_lock() }
-                                return 75
-                            },
-                            .Malformed => {
-                                write_stderr_line("emocon: existing integration.json is malformed; refusing to overwrite or discard prior state")
-                                provide { EmoconHost } { EmoconHost.release_instance_lock() }
-                                return 75
-                            },
-                            _ => (),
-                        }
-                        let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
-                        let app_d = resolve_app_dir_in(cwd_s, exe_dir)
-                        let res = install_launcher_and_shortcut_checked(home_s, data_r, cfg_d, app_d, logo_p, false, true, false)
-                        if !res.ok {
-                            write_stderr_line(res.msg)
-                            exit_code = 1
-                        } else {
-                            write_stdout_line("Desktop launcher & emocon-toggle installed ✓")
-                            exit_code = 0
-                        }
-                    }
-                } else {
-                    // All preflight checks run READ-ONLY BEFORE mutating any launcher file, integration state,
-                    // or GNOME keybinding; exit code 75 signals zero mutations occurred!
-                    let st_p_setup = integration_state_path(cfg_d_lock)
-                    let prev_int_exists = false
-                    let prev_int_raw: Vec<u8> = []
+                // Capture existing integration.json ONCE under the exclusive profile lock for BOTH
+                // GNOME and non-GNOME setup branches so every failure rolls back authoritatively!
+                let st_p_setup = integration_state_path(cfg_d_lock)
+                let prev_int_exists = false
+                let prev_int_raw: Vec<u8> = []
+                if !(run_setup && !install_shortcuts && !is_gnome_session() && pkg_mode) {
                     match inspect_integration_state_from(st_p_setup) {
                         .Absent => { prev_int_exists = false },
                         .Valid(_) => {
@@ -490,6 +458,40 @@ pub fn main() -> u8 {
                             return 75
                         },
                     }
+                }
+                if run_setup && !install_shortcuts && !is_gnome_session() {
+                    if pkg_mode {
+                        write_stdout_line("System package launcher already installed at /usr/bin/emocon-toggle ✓")
+                        exit_code = 0
+                    } else {
+                        let home_s = resolve_home_dir()
+                        let data_r = xdg_data_root()
+                        let cfg_d = config_dir()
+                        let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+                        let app_d = resolve_app_dir_in(cwd_s, exe_dir)
+                        let res = install_launcher_and_shortcut_checked(home_s, data_r, cfg_d, app_d, logo_p, false, true, false)
+                        if !res.ok {
+                            write_stderr_line(res.msg)
+                            if prev_int_exists {
+                                let rest_ok = try { std.sys.Fs.write(st_p_setup, prev_int_raw)?; true } catch { std.sys.IoError { .. } => false }
+                                if !rest_ok {
+                                    write_stderr_line("emocon: warning: failed to restore prior integration.json during rollback")
+                                }
+                            } else {
+                                let int_now = try { std.sys.Fs.exists(st_p_setup)? } catch { std.sys.IoError { .. } => true }
+                                if int_now {
+                                    let _ = try { std.sys.Fs.remove(st_p_setup)? } catch { std.sys.IoError { .. } => () }
+                                }
+                            }
+                            exit_code = 1
+                        } else {
+                            write_stdout_line("Desktop launcher & emocon-toggle installed ✓")
+                            exit_code = 0
+                        }
+                    }
+                } else {
+                    // All preflight checks run READ-ONLY BEFORE mutating any launcher file, integration state,
+                    // or GNOME keybinding; exit code 75 signals zero mutations occurred!
                     if run_setup && is_gnome_session() {
                         let pre_b = preflight_gnome_bridge_for_exe(exe_dir)
                         if !pre_b.ok {

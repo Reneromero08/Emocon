@@ -123,6 +123,11 @@ uint64_t emocon_bridge_peek_target(void) {
     return 0;
 }
 
+uint64_t emocon_bridge_capture_online_target(void) {
+    uint64_t tok = emocon_bridge_peek_target();
+    return (tok == 0) ? EMOCON_TARGET_INVALID : tok;
+}
+
 bool emocon_bridge_focus_last(void) {
     return false;
 }

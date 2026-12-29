@@ -22,6 +22,7 @@ bool emocon_ibus_has_pending(void);
 void emocon_ibus_restore_sync(void);
 uint64_t emocon_bridge_capture_target(void);
 uint64_t emocon_bridge_peek_target(void);
+uint64_t emocon_bridge_capture_online_target(void);
 bool emocon_bridge_focus_last(void);
 bool emocon_bridge_paste_clipboard(void);
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token);

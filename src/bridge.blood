@@ -1922,21 +1922,21 @@ pub fn handle_host_cmd(
                 undo_st.redo = []
             }
             record_gif_use(gif_dir, mut gif_idx, res.id)
-            if cfg.gif_paste_mode == "url" && !src_url.is_empty() {
-                let resp = inv.clone()
+            if cfg.gif_paste_mode == "url" && is_valid_http_url(src_url) {
+                let resp = dl_req_id.clone()
                 resp.push("\t")
-                resp.push(src_url)
+                resp.push(inv)
                 resp.push("\t")
-                resp.push(dl_req_id)
-                return reply_str("GIF_DELIVER_URL", resp)
+                resp.push(src_url.trim())
+                return reply_str("GIF_DELIVER_URL_TRACKED", resp)
             }
-            let resp = inv.clone()
+            let resp = dl_req_id.clone()
+            resp.push("\t")
+            resp.push(inv)
             resp.push("\t")
             resp.push(if cfg.gif_restore_clipboard { "1\t" } else { "0\t" })
             resp.push(gif_file_path(gif_dir, res.id))
-            resp.push("\t")
-            resp.push(dl_req_id)
-            return reply_str("GIF_DELIVER_FILE", resp)
+            return reply_str("GIF_DELIVER_FILE_TRACKED", resp)
         }
         let fmsg = dl_req_id.clone()
         fmsg.push("\tNot a valid GIF file (must be GIF87a/89a <= 25 MB)")

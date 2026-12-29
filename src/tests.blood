@@ -1396,7 +1396,7 @@ test "gif_recovery_duplicate_undo_and_browser_capture" {
         let _ = try { std.sys.Fs.write(pick_src, make_minimal_gif(200, 150, 99u8))? } catch { std.sys.IoError { .. } => () }
         let ip_cmd = "GIF_IMPORT_AND_PICK\t7\t0\t1\t"; ip_cmd.push(escape_tsv(pick_src)); ip_cmd.push("\tParty Cat\tReactions\tcat, online\thttps://media.giphy.com/p.gif")
         let (ipk, ipp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, ip_cmd))
-        assert ipk == "GIF_DELIVER_FILE" && ipp.starts_with("0\t1\t") && ipp.ends_with(".gif\t7")
+        assert ipk == "GIF_DELIVER_FILE_TRACKED" && ipp.starts_with("7\t0\t1\t") && ipp.ends_with(".gif")
         assert idx.items.len() == 2
 
         // 7. GIF_IMPORT_PIN saves & pins to Favorites in one command
@@ -1633,8 +1633,15 @@ test "gif_cache_pruning_trash_ghosts_and_html_edge_cases" {
         let _ = try { std.sys.Fs.write(url_src, make_minimal_gif(128, 128, 88u8))? } catch { std.sys.IoError { .. } => () }
         let ipu = "GIF_IMPORT_AND_PICK\t8\t1\t1\t"; ipu.push(escape_tsv(url_src)); ipu.push("\tURL Pick\tOnline\t\thttps://media.giphy.com/u.gif")
         let (uk, up) = reply_to_str(handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, ipu))
-        assert uk == "GIF_DELIVER_URL" && up == "1\thttps://media.giphy.com/u.gif\t8"
+        assert uk == "GIF_DELIVER_URL_TRACKED" && up == "8\t1\thttps://media.giphy.com/u.gif"
         assert gidx.items[0].category == "Reactions"
+
+        // Embedded tab in source URL MUST NOT emit GIF_DELIVER_URL_TRACKED (falls back safely to tracked file with req_id at field 0!)
+        let tab_src = std.path.join(tmp, "tab_url.gif")
+        let _ = try { std.sys.Fs.write(tab_src, make_minimal_gif(128, 128, 89u8))? } catch { std.sys.IoError { .. } => () }
+        let iptab = "GIF_IMPORT_AND_PICK\t9\t1\t1\t"; iptab.push(escape_tsv(tab_src)); iptab.push("\tTab URL\tOnline\t\t"); iptab.push(escape_tsv("https://media.giphy.com/a\tb.gif"))
+        let (tk, tp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, iptab))
+        assert tk == "GIF_DELIVER_FILE_TRACKED" && tp.starts_with("9\t1\t")
 
         let pin_src = std.path.join(tmp, "pin_undo.gif")
         let _ = try { std.sys.Fs.write(pin_src, make_minimal_gif(128, 128, 91u8))? } catch { std.sys.IoError { .. } => () }

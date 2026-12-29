@@ -434,11 +434,11 @@ jobs:
             g_enable_cb(eng);
             assert(g_commits == prev_commits);
             assert(g_fails == fails_before + 1 && strcmp(g_last_fail, "xwayland-retargeted") == 0);
-            /* 8. Native X11 untracked online GIF URL (peek==0 -> EMOCON_TARGET_INVALID) MUST produce 0 IBus commits! */
+            /* 8. Production emocon_bridge_capture_online_target() on native X11 returns EMOCON_TARGET_INVALID -> 0 IBus commits! */
             unsetenv("WAYLAND_DISPLAY");
-            uint64_t x11_tok = emocon_bridge_peek_target();
-            assert(x11_tok == 0);
-            uint64_t x11_online_tok = (x11_tok == 0) ? EMOCON_TARGET_INVALID : x11_tok;
+            assert(emocon_bridge_peek_target() == 0);
+            uint64_t x11_online_tok = emocon_bridge_capture_online_target();
+            assert(x11_online_tok == EMOCON_TARGET_INVALID);
             assert(emocon_ibus_commit_for_target("https://example.invalid/x11-gif.gif", x11_online_tok) == -1);
             assert(g_commits == prev_commits);
             printf("ok: IBus nested GlobalEngine + bus-fail + legacy-fail-closed + X11-online-invalid + overlapping restore + async target check verified\n");

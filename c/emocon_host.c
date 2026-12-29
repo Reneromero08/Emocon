@@ -5017,6 +5017,14 @@ uint64_t emocon_host_take_cmd(uint64_t handle, uint8_t *out, size_t cap) {
     return 0;
 }
 
+static uint64_t parse_strict_req_id(const char *s) {
+    if (!s || *s < '0' || *s > '9') return 0;
+    char *endp = NULL;
+    unsigned long long v = strtoull(s, &endp, 10);
+    if (!endp || *endp != '\0' || v == 0) return 0;
+    return (uint64_t)v;
+}
+
 void emocon_host_apply_response(
     uint64_t handle,
     const uint8_t *kind_b, size_t kind_len,
@@ -5050,56 +5058,48 @@ void emocon_host_apply_response(
         if (t1) {
             char *t2 = strchr(t1 + 1, '\t');
             if (t2) {
-                bool should_close = (buf[0] == '1');
-                bool rest = (t1[1] == '1');
-                char *path_s = t2 + 1;
-                char *t3 = strchr(path_s, '\t');
-                bool has_preset = false;
-                uint64_t preset_tok = 0;
-                if (t3) {
-                    *t3 = '\0';
-                    uint64_t req_id = (uint64_t)strtoull(t3 + 1, NULL, 10);
-                    uint64_t dl_tok = 0, dl_gen = 0;
-                    if (req_id > 0) {
-                        if (!emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen)
-                            || dl_gen != ctx->show_generation
-                            || !ctx->win || !gtk_widget_get_visible(ctx->win)) {
-                            g_free(buf);
-                            return;
-                        }
-                        has_preset = true;
-                        preset_tok = dl_tok;
-                    }
-                }
-                emocon_deliver_gif_file_for_target(ctx, path_s, should_close, rest, has_preset, preset_tok);
+                emocon_deliver_gif_file(ctx, t2 + 1, buf[0] == '1', t1[1] == '1');
+            }
+        }
+    }
+    else if (strcmp(kind, "GIF_DELIVER_FILE_TRACKED") == 0) {
+        /* Format: <req_id>\t<close>\t<restore>\t<path> — req_id is ALWAYS field 0 so embedded tabs
+         * in <path> can NEVER lose target identity or fall back to untracked delivery! */
+        char *t1 = strchr(buf, '\t');
+        if (t1) {
+            *t1 = '\0';
+            uint64_t req_id = parse_strict_req_id(buf);
+            uint64_t dl_tok = 0, dl_gen = 0;
+            bool had_req = (req_id > 0) && emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen);
+            char *t2 = strchr(t1 + 1, '\t');
+            char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+            if (had_req && t2 && t3
+                && dl_gen == ctx->show_generation
+                && ctx->win && gtk_widget_get_visible(ctx->win)) {
+                emocon_deliver_gif_file_for_target(ctx, t3 + 1, t1[1] == '1', t2[1] == '1', true, dl_tok);
             }
         }
     }
     else if (strcmp(kind, "GIF_DELIVER_URL") == 0) {
         char *t1 = strchr(buf, '\t');
+        if (t1 && ctx->win && gtk_widget_get_visible(ctx->win)) {
+            emocon_deliver_text(ctx, t1 + 1, buf[0] == '1');
+        }
+    }
+    else if (strcmp(kind, "GIF_DELIVER_URL_TRACKED") == 0) {
+        /* Format: <req_id>\t<close>\t<url> — req_id is ALWAYS field 0 so embedded tabs in <url>
+         * can NEVER lose target identity or fall back to untracked delivery! */
+        char *t1 = strchr(buf, '\t');
         if (t1) {
-            char *url_s = t1 + 1;
-            char *t2 = strchr(url_s, '\t');
-            bool has_preset = false;
-            uint64_t preset_tok = 0;
-            if (t2) {
-                *t2 = '\0';
-                uint64_t req_id = (uint64_t)strtoull(t2 + 1, NULL, 10);
-                uint64_t dl_tok = 0, dl_gen = 0;
-                if (req_id > 0) {
-                    /* Always consume req_id even if picker is now hidden so map entries never leak. */
-                    if (!emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen)
-                        || dl_gen != ctx->show_generation
-                        || !ctx->win || !gtk_widget_get_visible(ctx->win)) {
-                        g_free(buf);
-                        return;
-                    }
-                    has_preset = true;
-                    preset_tok = dl_tok;
-                }
-            }
-            if (ctx->win && gtk_widget_get_visible(ctx->win)) {
-                emocon_deliver_text_for_target(ctx, url_s, buf[0] == '1', has_preset, preset_tok);
+            *t1 = '\0';
+            uint64_t req_id = parse_strict_req_id(buf);
+            uint64_t dl_tok = 0, dl_gen = 0;
+            bool had_req = (req_id > 0) && emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen);
+            char *t2 = strchr(t1 + 1, '\t');
+            if (had_req && t2
+                && dl_gen == ctx->show_generation
+                && ctx->win && gtk_widget_get_visible(ctx->win)) {
+                emocon_deliver_text_for_target(ctx, t2 + 1, t1[1] == '1', true, dl_tok);
             }
         }
     }
@@ -5107,7 +5107,7 @@ void emocon_host_apply_response(
         char *t1 = strchr(buf, '\t');
         if (t1) {
             *t1 = '\0';
-            uint64_t req_id = (uint64_t)strtoull(buf, NULL, 10);
+            uint64_t req_id = parse_strict_req_id(buf);
             if (req_id > 0) {
                 emocon_gif_take_dl_target(ctx, req_id, NULL, NULL);
             }
