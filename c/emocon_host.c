@@ -20,6 +20,7 @@
 #include <unistd.h>
 #elif defined(_WIN32)
 #include <process.h>
+#include <wchar.h>
 #include <windows.h>
 #endif
 #include <glib/gstdio.h>
@@ -3715,7 +3716,7 @@ uint64_t emocon_host_acquire_instance_lock(const uint8_t *lock_path, size_t lock
     }
     g_inst_mutex = h;
     return 1;
-#else
+#elif defined(__linux__)
     if (g_inst_lock_fd >= 0) return 1;
     if (!lock_path || lock_path_len == 0) return 1;
     char *p = g_strndup((const char *)lock_path, lock_path_len);
@@ -3730,6 +3731,10 @@ uint64_t emocon_host_acquire_instance_lock(const uint8_t *lock_path, size_t lock
         return 0;
     }
     g_inst_lock_fd = fd;
+    return 1;
+#else
+    /* macOS experimental build does not yet have native IPC forwarding; do not lock out repeat launches. */
+    (void)lock_path; (void)lock_path_len;
     return 1;
 #endif
 }
@@ -3903,6 +3908,20 @@ static void register_single_instance_dbus(AppCtx *ctx) {
 }
 #endif
 
+#ifdef _WIN32
+static BOOL CALLBACK find_emocon_win32_cb(HWND hwnd, LPARAM lparam) {
+    wchar_t title[64] = {0};
+    wchar_t cls[64] = {0};
+    if (GetWindowTextW(hwnd, title, 64) > 0 && wcscmp(title, L"Emocon") == 0) {
+        if (GetClassNameW(hwnd, cls, 64) > 0 && wcsncmp(cls, L"gdk", 3) == 0) {
+            *(HWND *)lparam = hwnd;
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+#endif
+
 uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
 #ifdef __linux__
     if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 0;
@@ -3933,6 +3952,34 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
     }
     g_free(raw_s);
     g_object_unref(bus);
+    return ok ? 1 : 0;
+#elif defined(_WIN32)
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 0;
+    char *raw_s = (arg && arg_len > 0) ? g_strndup((const char *)arg, arg_len) : g_strdup("");
+    bool retry = false;
+    const char *send_s = raw_s;
+    if (strncmp(raw_s, "__retry__:", 10) == 0) {
+        retry = true;
+        send_s = raw_s + 10;
+    }
+    int attempts = retry ? 20 : 1;
+    HWND target = NULL;
+    for (int i = 0; i < attempts; i++) {
+        EnumWindows(find_emocon_win32_cb, (LPARAM)&target);
+        if (target && IsWindow(target)) break;
+        if (i + 1 < attempts) Sleep(50);
+    }
+    bool ok = false;
+    if (target && IsWindow(target)) {
+        if (strcmp(send_s, "__quit__") == 0) {
+            PostMessageW(target, WM_DESTROY, 0, 0);
+        } else {
+            ShowWindow(target, SW_SHOWNORMAL);
+            SetForegroundWindow(target);
+        }
+        ok = true;
+    }
+    g_free(raw_s);
     return ok ? 1 : 0;
 #else
     (void)arg; (void)arg_len;

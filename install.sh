@@ -14,6 +14,8 @@ _EMOCON_APP_DIR=""
 _EMOCON_CREATED_APP_DIR=0
 _EMOCON_PREV_TARGET=""
 _EMOCON_PREV_MANIFEST=""
+_EMOCON_BIN_LINK=""
+_EMOCON_CREATED_BIN_LINK=0
 _EMOCON_ROLLBACK_NEEDED=0
 
 _emocon_cleanup() {
@@ -22,11 +24,15 @@ _emocon_cleanup() {
             local rb_link="${_EMOCON_APP_DIR}/.current.rb.$$"
             ln -sfn "${_EMOCON_PREV_TARGET}" "$rb_link" 2>/dev/null || true
             mv -Tf "$rb_link" "${_EMOCON_APP_DIR}/current" 2>/dev/null || true
+            if [ -n "${_EMOCON_PREV_MANIFEST:-}" ] && [ -f "${_EMOCON_PREV_MANIFEST}" ]; then
+                cp "${_EMOCON_PREV_MANIFEST}" "${_EMOCON_APP_DIR}/install.json" 2>/dev/null || true
+            fi
         else
-            rm -f "${_EMOCON_APP_DIR}/current" 2>/dev/null || true
-        fi
-        if [ -n "${_EMOCON_PREV_MANIFEST:-}" ] && [ -f "${_EMOCON_PREV_MANIFEST}" ]; then
-            cp "${_EMOCON_PREV_MANIFEST}" "${_EMOCON_APP_DIR}/install.json" 2>/dev/null || true
+            # First-time install failed during --setup: remove newly written pointer, manifest & symlink
+            rm -f "${_EMOCON_APP_DIR}/current" "${_EMOCON_APP_DIR}/install.json" "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null || true
+            if [ "${_EMOCON_CREATED_BIN_LINK:-0}" -eq 1 ] && [ -n "${_EMOCON_BIN_LINK:-}" ]; then
+                rm -f "${_EMOCON_BIN_LINK}" 2>/dev/null || true
+            fi
         fi
     fi
     if [ -n "${_EMOCON_CAND_DIR:-}" ] && [ -d "${_EMOCON_CAND_DIR}" ]; then
@@ -596,8 +602,9 @@ EOF
             || die "Failed to download SHA256SUMS.txt for verification."
 
         # Strict exact-filename & 64-hex digest match, including unterminated final line
+        # (keep default IFS whitespace splitting so 'h' and 'f' split properly!)
         local EXPECTED_HASH="" MATCH_COUNT=0 h f
-        while IFS= read -r h f || [ -n "${h:-}" ]; do
+        while read -r h f || [ -n "${h:-}" ]; do
             [ -n "${h:-}" ] && [ -n "${f:-}" ] || continue
             f="${f#\*}"
             f="${f#./}"
@@ -761,6 +768,10 @@ EOF
         "$CLEAN_DIR" "$CLEAN_VER" "$VER_SLUG" "$VER_SLUG" > "$APP_DIR/install.json.tmp.$$"
     mv -f "$APP_DIR/install.json.tmp.$$" "$APP_DIR/install.json"
 
+    if [ ! -e "$BIN_DIR/emocon" ] && [ ! -L "$BIN_DIR/emocon" ]; then
+        _EMOCON_BIN_LINK="$BIN_DIR/emocon"
+        _EMOCON_CREATED_BIN_LINK=1
+    fi
     ln -sfn "$APP_DIR/current/emocon-blood" "$BIN_DIR/emocon"
 
     if [ "$NO_SHORTCUTS" -eq 0 ]; then
@@ -778,6 +789,7 @@ EOF
     _EMOCON_ROLLBACK_NEEDED=0
     _EMOCON_CAND_DIR=""
     _EMOCON_CREATED_APP_DIR=0
+    _EMOCON_CREATED_BIN_LINK=0
 
     # Clean up legacy top-level Emocon files (keep emocon-blood compat symlink if created above)
     if [ ! -L "$APP_DIR/emocon-blood" ]; then
