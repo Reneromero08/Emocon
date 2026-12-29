@@ -463,8 +463,47 @@ pub fn is_package_install_in(exe_dir: str, sys_toggle: str, sys_share: str) -> b
 }
 
 pub fn check_gnome_hotkey_bound() -> bool needs { std.sys.Process } {
-    let st = gnome_main_shortcut_status()
-    st == "bound" || st == "period_only"
+    gnome_main_shortcut_status() != "unbound"
+}
+
+pub fn gnome_tray_has_super_v() -> bool needs { std.sys.Process } {
+    let r = run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
+    r.ok && gsettings_list_contains(r.out, "<Super>v", true)
+}
+
+/// Single authoritative GNOME bridge capability classifier shared by `--doctor`, `--doctor --json`,
+/// `install.sh`, and the in-app first-run tip.
+pub fn classify_gnome_bridge_status(gnome_s: bool, sess_t: str, bridge_caps: u64, bridge_disk: str) -> str {
+    if !gnome_s {
+        return "not_applicable"
+    }
+    let bridge_im = (bridge_caps & 1) != 0
+    let bridge_seat = (bridge_caps & 2) != 0
+    let bridge_legacy = (bridge_caps & 4) != 0
+    let bridge_v2 = (bridge_caps & 8) != 0
+    let bridge_outdated = (bridge_caps & 16) != 0
+    if bridge_v2 && bridge_im && bridge_seat {
+        return "ready"
+    }
+    if bridge_v2 && (bridge_im || bridge_seat) {
+        return "partial"
+    }
+    if bridge_v2 {
+        return "unavailable"
+    }
+    if bridge_legacy || bridge_outdated {
+        return "outdated"
+    }
+    if bridge_disk == "disabled" {
+        return "disabled"
+    }
+    if bridge_disk == "user_extensions_disabled" {
+        return "user_extensions_disabled"
+    }
+    if bridge_disk == "installed" {
+        return if sess_t == "wayland" { "pending_login" } else { "installed_x11" }
+    }
+    "not_installed"
 }
 
 pub fn gnome_main_shortcut_status() -> str needs { std.sys.Process } {

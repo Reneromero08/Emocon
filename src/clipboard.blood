@@ -407,18 +407,26 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
         } else {
             let raw_opt = try { Option.Some(std.sys.Fs.read(full)?) } catch { std.sys.IoError { .. } => .None }
             if raw_opt is .Some(raw) {
-                if raw.is_empty() {
+                if !is_valid_png_structure(raw.view_of()) {
                     skipped_invalid += 1
                     continue
                 }
+                let pw = (raw[16].to_u64() << 24)
+                    | (raw[17].to_u64() << 16)
+                    | (raw[18].to_u64() << 8)
+                    | raw[19].to_u64()
+                let ph = (raw[20].to_u64() << 24)
+                    | (raw[21].to_u64() << 16)
+                    | (raw[22].to_u64() << 8)
+                    | raw[23].to_u64()
                 items.push(ClipItem {
                     id: cid,
                     preview: "Recovered image",
                     bytes: raw.len(),
                     pinned: false,
                     is_image: true,
-                    width: 0,
-                    height: 0,
+                    width: pw,
+                    height: ph,
                 })
             } else {
                 skipped_unreadable += 1
@@ -534,8 +542,36 @@ pub fn ingest_clip_text_with_budget(dir: str, mut idx: ClipIndex, text: str, lim
     }
 
     let pre_state = inspect_clip_index(dir)
+    let can_write_index = match pre_state {
+        .Valid => true,
+        .EmptyNew => true,
+        _ => false,
+    }
+    // Pause new writes BEFORE writing any payload to disk when index is damaged/unreadable
+    // so damaged clipboard indexes NEVER accumulate unbounded unindexed clipboard copies!
+    if !can_write_index {
+        return false
+    }
+    // Defensive reload guard (P1-1): if in-memory `idx` is empty while on-disk index.json is
+    // Valid and non-empty (e.g. index became readable mid-session), reload disk first!
+    if (pre_state is .Valid) && idx.items.is_empty() && idx.trash.is_empty() {
+        let disk_idx = load_clip_index(dir)
+        if !disk_idx.items.is_empty() || !disk_idx.trash.is_empty() {
+            idx = move disk_idx
+            rest = []
+            was_pinned = false
+            for it in idx.items {
+                if it.id == id { was_pinned = it.pinned } else { rest.push(it.clone()) }
+            }
+            if !was_pinned && text.len() > budget {
+                return false
+            }
+        }
+    }
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
-    let _ = try { std.sys.write_text(clip_file_path(dir, id), text)? } catch {
+    let dst = clip_file_path(dir, id)
+    let dst_existed = try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { .. } => true }
+    let _ = try { std.sys.write_text(dst, text)? } catch {
         std.sys.IoError { .. } => return false,
     }
 
@@ -559,14 +595,12 @@ pub fn ingest_clip_text_with_budget(dir: str, mut idx: ClipIndex, text: str, lim
     }
     idx.trash = move kept_trash
     let evicted = apply_clip_limits_collect_evicted(dir, mut idx, max_items, budget)
-    let can_write_index = match pre_state {
-        .Valid => true,
-        .EmptyNew => true,
-        _ => false,
-    }
-    if !can_write_index || !write_clip_index_raw(dir, idx) {
+    if !write_clip_index_raw(dir, idx) {
         idx.items = move prev_items
         idx.trash = move prev_trash
+        if !dst_existed {
+            let _ = try { std.sys.Fs.remove(dst)? } catch { std.sys.IoError { .. } => () }
+        }
         return false
     }
     for p in evicted {
@@ -597,7 +631,7 @@ pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width:
     if is_managed_clip_temp_path(dir, tmp_png) {
         let _ = try { std.sys.Fs.remove(tmp_png)? } catch { std.sys.IoError { .. } => () }
     }
-    if raw.is_empty() {
+    if !is_valid_png_structure(raw.view_of()) {
         return false
     }
     let max_items = if limit == 0 { DEFAULT_CLIP_LIMIT } else { limit }
@@ -618,8 +652,31 @@ pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width:
     }
 
     let pre_state = inspect_clip_index(dir)
+    let can_write_index = match pre_state {
+        .Valid => true,
+        .EmptyNew => true,
+        _ => false,
+    }
+    if !can_write_index {
+        return false
+    }
+    if (pre_state is .Valid) && idx.items.is_empty() && idx.trash.is_empty() {
+        let disk_idx = load_clip_index(dir)
+        if !disk_idx.items.is_empty() || !disk_idx.trash.is_empty() {
+            idx = move disk_idx
+            rest = []
+            was_pinned = false
+            for it in idx.items {
+                if it.id == id { was_pinned = it.pinned } else { rest.push(it.clone()) }
+            }
+            if !was_pinned && raw.len() > budget {
+                return false
+            }
+        }
+    }
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
     let dst = clip_media_path(dir, id, true)
+    let dst_existed = try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { .. } => true }
     let _ = try { std.sys.Fs.write(dst, raw)? } catch {
         std.sys.IoError { .. } => return false,
     }
@@ -652,14 +709,12 @@ pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width:
     }
     idx.trash = move kept_trash
     let evicted = apply_clip_limits_collect_evicted(dir, mut idx, max_items, budget)
-    let can_write_index = match pre_state {
-        .Valid => true,
-        .EmptyNew => true,
-        _ => false,
-    }
-    if !can_write_index || !write_clip_index_raw(dir, idx) {
+    if !write_clip_index_raw(dir, idx) {
         idx.items = move prev_items
         idx.trash = move prev_trash
+        if !dst_existed {
+            let _ = try { std.sys.Fs.remove(dst)? } catch { std.sys.IoError { .. } => () }
+        }
         return false
     }
     for p in evicted {
@@ -927,26 +982,79 @@ pub fn refresh_clip_from_edit_file(
     .Some(new_id)
 }
 
-pub fn clear_clip_history(dir: str, mut idx: ClipIndex) -> bool needs { std.sys.Fs } {
+pub struct ClipClearResult {
+    pub ok: bool
+    pub cleared_count: u64 = 0
+    pub failed_removals: u64 = 0
+    pub msg: str = ""
+}
+
+/// Clear all unpinned clipboard items while preserving pinned items and Trash.
+/// Verifies payload deletion honestly: any item whose on-disk file cannot be removed
+/// stays tracked in `index.json` (never silently dropped or resurrected later) and
+/// reports partial or full failure explicitly.
+pub fn clear_clip_history_checked(dir: str, mut idx: ClipIndex) -> ClipClearResult needs { std.sys.Fs } {
+    let st = inspect_clip_index(dir)
+    if st is .MissingWithPayloads || st is .Unreadable || st is .Malformed {
+        return ClipClearResult {
+            ok: false,
+            msg: "Couldn't clear clipboard history — clip/index.json is damaged or unreadable",
+        }
+    }
     let prev_items = idx.items.clone()
     let kept: Vec<ClipItem> = []
-    let to_remove: Vec<str> = []
+    let cleared: u64 = 0
+    let failed: u64 = 0
     for it in prev_items {
         if it.pinned {
             kept.push(it.clone())
-        } else if !is_id_in_trash(idx, it.id) {
-            to_remove.push(clip_media_path(dir, it.id, it.is_image))
+        } else if is_id_in_trash(idx, it.id) {
+            cleared += 1
+        } else {
+            let p = clip_media_path(dir, it.id, it.is_image)
+            let ex = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => true }
+            if !ex {
+                cleared += 1
+            } else {
+                let rm_ok = try { std.sys.Fs.remove(p)?; true } catch { std.sys.IoError { .. } => false }
+                if rm_ok {
+                    cleared += 1
+                } else {
+                    kept.push(it.clone())
+                    failed += 1
+                }
+            }
         }
     }
     idx.items = move kept
-    if !save_clip_index(dir, idx) {
+    if !write_clip_index_raw(dir, idx) {
         idx.items = move prev_items
-        return false
+        return ClipClearResult {
+            ok: false,
+            cleared_count: cleared,
+            failed_removals: failed,
+            msg: "Couldn't update clip/index.json after clearing — check permissions",
+        }
     }
-    for p in to_remove {
-        let _ = try { std.sys.Fs.remove(p)? } catch { std.sys.IoError { .. } => () }
+    if failed > 0 {
+        let m = "Cleared "
+        m.push(std.json.encode(cleared))
+        m.push(" item(s), but ")
+        m.push(std.json.encode(failed))
+        m.push(" clipboard file(s) could not be deleted — check permissions")
+        return ClipClearResult {
+            ok: false,
+            cleared_count: cleared,
+            failed_removals: failed,
+            msg: move m,
+        }
     }
-    true
+    ClipClearResult {
+        ok: true,
+        cleared_count: cleared,
+        failed_removals: 0,
+        msg: "Unpinned clipboard history cleared (pinned & Trash kept) ✓",
+    }
 }
 
 pub fn search_clip_items(idx: ClipIndex, query: str) -> Vec<u64> {

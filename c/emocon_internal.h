@@ -233,6 +233,9 @@ typedef struct {
     bool gnome_login_tip_ok;
     char *config_recovery_msg;
     char *config_status_msg;
+    char *clip_dir;
+    char *gif_dir;
+    char *gif_cache_dir;
 
     /* Runtime state */
     bool running;

@@ -53,12 +53,26 @@ _emocon_restore_desktop_item() {
         symlink)
             IFS= read -r want_link < "${base}.link" 2>/dev/null || true
             if [ -n "$want_link" ]; then
-                if [ -L "$dst" ]; then
-                    cur_link="$(readlink "$dst" 2>/dev/null || true)"
-                    [ "$cur_link" = "$want_link" ] && return 0
+                if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+                    rb_ok=0
+                elif [ -L "$dst" ] && [ "$(readlink "$dst" 2>/dev/null || true)" = "$want_link" ]; then
+                    return 0
+                else
+                    local sdir rb_link=""
+                    sdir="$(dirname "$dst")"
+                    if mkdir -p "$sdir" 2>/dev/null && [ -d "$sdir" ] && [ ! -L "$sdir" ]; then
+                        rb_link="${dst}.emocon-rblink.$$"
+                        rm -f "$rb_link" 2>/dev/null || true
+                        if ln -s "$want_link" "$rb_link" 2>/dev/null && mv -Tf -- "$rb_link" "$dst" 2>/dev/null; then
+                            :
+                        else
+                            rm -f "$rb_link" 2>/dev/null || true
+                            rb_ok=0
+                        fi
+                    else
+                        rb_ok=0
+                    fi
                 fi
-                mkdir -p "$(dirname "$dst")" 2>/dev/null || rb_ok=0
-                ln -sfn "$want_link" "$dst" 2>/dev/null || rb_ok=0
             fi
             ;;
         file)
@@ -67,7 +81,9 @@ _emocon_restore_desktop_item() {
                     IFS= read -r mode < "${base}.mode" 2>/dev/null || true
                 fi
                 [ -n "$mode" ] || mode="$default_mode"
-                if ! { [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "${base}.data" "$dst"; }; then
+                if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+                    rb_ok=0
+                elif ! { [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "${base}.data" "$dst"; }; then
                     local dst_dir rb_tmp=""
                     dst_dir="$(dirname "$dst")"
                     if mkdir -p "$dst_dir" 2>/dev/null && [ -d "$dst_dir" ] && [ ! -L "$dst_dir" ]; then
@@ -76,7 +92,7 @@ _emocon_restore_desktop_item() {
                             if [ -n "$mode" ]; then
                                 chmod "$mode" "$rb_tmp" 2>/dev/null || rb_ok=0
                             fi
-                            if ! mv -f "$rb_tmp" "$dst" 2>/dev/null; then
+                            if ! mv -Tf -- "$rb_tmp" "$dst" 2>/dev/null; then
                                 rm -f "$rb_tmp" 2>/dev/null || true
                                 rb_ok=0
                             fi
@@ -754,10 +770,10 @@ EOF
             done
             if [ -f "$d/data/emoji.json" ] && [ ! -L "$d/data/emoji.json" ]; then
                 h="$(file_sha256 "$d/data/emoji.json" || true)"
-                if is_known_shipped_legacy_sha256 ejson "$h" \
-                    || { [ "$(stat -c '%s' "$d/data/emoji.json" 2>/dev/null || echo 0)" -gt 500000 ] \
-                        && head -c 96 "$d/data/emoji.json" 2>/dev/null | grep -Fq '[{"hexcode":"1F600","chars":"😀","name":"grinning face","group":"Smileys & Emotion"'; }; then
+                if is_known_shipped_legacy_sha256 ejson "$h"; then
                     rm -f "$d/data/emoji.json" 2>/dev/null || true
+                else
+                    warn "Preserved customized or unrecognized legacy catalog '$d/data/emoji.json'."
                 fi
             fi
             if [ -f "$d/data/README.md" ] && [ ! -L "$d/data/README.md" ]; then
@@ -2130,8 +2146,8 @@ EOF
                     printf '\n  %sGNOME user extensions are globally disabled.%s\n' "${YELLOW}${BOLD}" "${RESET}"
                     printf '  Emocon works via IBus/clipboard; enable user extensions in GNOME Extensions for Wayland auto-paste.\n'
                     ;;
-                partial)
-                    printf '\n  %sGNOME integration is partially active%s — run %s%s/emocon --doctor%s for details.\n' "${YELLOW}${BOLD}" "${RESET}" "${BOLD}" "$BIN_DIR" "${RESET}"
+                partial|unavailable)
+                    printf '\n  %sGNOME integration is partially active or unavailable%s — run %s%s/emocon --doctor%s for details.\n' "${YELLOW}${BOLD}" "${RESET}" "${BOLD}" "$BIN_DIR" "${RESET}"
                     ;;
                 *)
                     printf '\n  %sLog out and back in once to activate GNOME integration.%s\n' "${YELLOW}${BOLD}" "${RESET}"

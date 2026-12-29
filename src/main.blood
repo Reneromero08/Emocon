@@ -301,23 +301,7 @@ pub fn main() -> u8 {
             let bridge_outdated = (bridge_caps & 16) != 0
             let bridge_proto_ver: u64 = if bridge_v2 { 2 } else if bridge_legacy || bridge_outdated { 1 } else { 0 }
             let bridge_disk = if gnome_s { gnome_bridge_disk_state() } else { "not_applicable" }
-            let bridge_st = if !gnome_s {
-                "not_applicable"
-            } else if bridge_v2 && bridge_im && bridge_seat {
-                "ready"
-            } else if bridge_v2 && (bridge_im || bridge_seat) {
-                "partial"
-            } else if bridge_legacy || bridge_outdated {
-                "outdated"
-            } else if bridge_disk == "disabled" {
-                "disabled"
-            } else if bridge_disk == "user_extensions_disabled" {
-                "user_extensions_disabled"
-            } else if bridge_disk == "installed" {
-                if sess_t == "wayland" { "pending_login" } else { "installed_x11" }
-            } else {
-                "not_installed"
-            }
+            let bridge_st = classify_gnome_bridge_status(gnome_s, sess_t, bridge_caps, bridge_disk)
             let input_ok = provide { EmoconHost } { EmoconHost.check_ibus_ready() != 0 }
             let ibus_ok = (plat_id == 0) && input_ok
             let no_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
@@ -499,6 +483,8 @@ pub fn main() -> u8 {
                     "  ✓ GNOME integration     Active (v2 target-aware)"
                 } else if bridge_st == "partial" {
                     "  ! GNOME integration     Partially active (v2 missing text or paste capability)"
+                } else if bridge_st == "unavailable" {
+                    "  ! GNOME integration     Loaded (v2) but GNOME input/seat backends unavailable"
                 } else if bridge_st == "pending_login" {
                     "  ! GNOME integration     Waiting for next login"
                 } else if bridge_st == "installed_x11" {
@@ -699,11 +685,35 @@ pub fn main() -> u8 {
                     exit_code = 0
                 } else {
                     let fix_ok = true
+                    // Snapshot existing launcher/desktop/icon files BEFORE mutating so a failed
+                    // repair rolls back BOTH files AND integration.json cleanly!
+                    let h_s = resolve_home_dir()
+                    let dr_s = xdg_data_root()
+                    let tog_p_rb = std.path.join(std.path.join(std.path.join(h_s, ".local"), "bin"), "emocon-toggle")
+                    let desk_p_rb = std.path.join(std.path.join(dr_s, "applications"), "emocon.desktop")
+                    let icon_p_rb = std.path.join(
+                        std.path.join(std.path.join(dr_s, "icons"), "hicolor"),
+                        std.path.join("scalable", std.path.join("apps", "emocon.svg")),
+                    )
+                    let prev_tog_ex = false
+                    let prev_tog_b: Vec<u8> = []
+                    let prev_desk_ex = false
+                    let prev_desk_b: Vec<u8> = []
+                    let prev_icon_ex = false
+                    let prev_icon_b: Vec<u8> = []
                     if need_launcher_fix {
-                        let h_s = resolve_home_dir()
+                        if try { Option.Some(std.sys.Fs.read(tog_p_rb)?) } catch { std.sys.IoError { .. } => .None } is .Some(b) {
+                            prev_tog_ex = true; prev_tog_b = move b
+                        }
+                        if try { Option.Some(std.sys.Fs.read(desk_p_rb)?) } catch { std.sys.IoError { .. } => .None } is .Some(b) {
+                            prev_desk_ex = true; prev_desk_b = move b
+                        }
+                        if try { Option.Some(std.sys.Fs.read(icon_p_rb)?) } catch { std.sys.IoError { .. } => .None } is .Some(b) {
+                            prev_icon_ex = true; prev_icon_b = move b
+                        }
                         let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
                         let app_d = resolve_app_dir_in(cwd_s, exe_dir)
-                        let rl = install_launcher_and_shortcut_checked(h_s, xdg_data_root(), cfg_d_lock, app_d, logo_p, false, true, false)
+                        let rl = install_launcher_and_shortcut_checked(h_s, dr_s, cfg_d_lock, app_d, logo_p, false, true, false)
                         write_stdout_line(rl.msg)
                         if !rl.ok { fix_ok = false }
                     }
@@ -713,6 +723,25 @@ pub fn main() -> u8 {
                         if !rb.ok { fix_ok = false }
                     }
                     if !fix_ok {
+                        if need_launcher_fix {
+                            if prev_tog_ex {
+                                let _ = try { std.sys.Fs.write(tog_p_rb, prev_tog_b)? } catch { std.sys.IoError { .. } => () }
+                                let chmod_c = std.sys.command("chmod"); std.sys.arg(mut chmod_c, "0755"); std.sys.arg(mut chmod_c, tog_p_rb)
+                                let _ = try { let _ = std.sys.Process.run(chmod_c)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
+                            } else {
+                                let _ = try { std.sys.Fs.remove(tog_p_rb)? } catch { std.sys.IoError { .. } => () }
+                            }
+                            if prev_desk_ex {
+                                let _ = try { std.sys.Fs.write(desk_p_rb, prev_desk_b)? } catch { std.sys.IoError { .. } => () }
+                            } else {
+                                let _ = try { std.sys.Fs.remove(desk_p_rb)? } catch { std.sys.IoError { .. } => () }
+                            }
+                            if prev_icon_ex {
+                                let _ = try { std.sys.Fs.write(icon_p_rb, prev_icon_b)? } catch { std.sys.IoError { .. } => () }
+                            } else {
+                                let _ = try { std.sys.Fs.remove(icon_p_rb)? } catch { std.sys.IoError { .. } => () }
+                            }
+                        }
                         if prev_int_exists_f {
                             let rest_ok = try { std.sys.Fs.write(st_p_fix, prev_int_raw_f)?; true } catch { std.sys.IoError { .. } => false }
                             if !rest_ok {
@@ -898,7 +927,11 @@ pub fn main() -> u8 {
                             attempted_cfg_save = true
                             let saved = try { save_config(cfg_sc)?; true } catch { std.sys.IoError { .. } => false }
                             if saved {
-                                write_stdout_line("Kept/restored GNOME Super+V notification-tray binding (--no-snips-shortcut) ✓")
+                                if !run_gs_setup || gnome_tray_has_super_v() {
+                                    write_stdout_line("Kept/restored GNOME Super+V notification-tray binding (--no-snips-shortcut) ✓")
+                                } else {
+                                    write_stdout_line("Disabled Emocon Super+V binding (--no-snips-shortcut) ✓ (GNOME notification tray is currently unbound on Super+V; restore in GNOME Settings → Keyboard if desired)")
+                                }
                             } else {
                                 ok_all = false
                             }
@@ -1149,38 +1182,46 @@ pub fn main() -> u8 {
 
         let clip_dir = clip_cache_dir()
         let clip_idx_state = inspect_clip_index(clip_dir)
+        let clip_trusted = (clip_idx_state is .Valid || clip_idx_state is .EmptyNew)
         let clip_idx = load_clip_index(clip_dir)
         let gif_dir = gif_vault_dir()
+        let gif_cache_d = gif_cache_dir()
         let gif_idx_state = inspect_gif_index(gif_dir)
+        let gif_trusted = (gif_idx_state is .Valid || gif_idx_state is .EmptyNew)
         let gif_idx = load_gif_index(gif_dir)
         let undo_st = UndoState {
             config_read_only: cfg_read_only,
             config_recovery_reason: cfg_recovery_reason.clone(),
+            gif_index_trusted: gif_trusted,
+            clip_index_trusted: clip_trusted,
         }
-        if !cfg_read_only && cfg.clipboard_clear_on_startup {
-            let _ = clear_clip_history(clip_dir, mut clip_idx)
+        if !cfg_read_only && clip_trusted && cfg.clipboard_clear_on_startup {
+            let clr_r = clear_clip_history_checked(clip_dir, mut clip_idx)
+            if !clr_r.ok {
+                let wm = "emocon: warning: startup clipboard clear incomplete: "
+                wm.push(clr_r.msg)
+                write_stderr_line(wm)
+            }
         }
 
         provide { EmoconHost } {
             let kv = encode_config_kv(cfg)
-            let gif_damaged = !(gif_idx_state is .Valid || gif_idx_state is .EmptyNew)
-            let clip_damaged = !(clip_idx_state is .Valid || clip_idx_state is .EmptyNew)
+            // Pass Blood's authoritative resolved storage directories to C so Windows legacy-root
+            // profiles and POSIX XDG overrides ALWAYS use the exact same directories for temp capture!
+            kv.push_str("clip_dir="); kv.push_str(escape_tsv(clip_dir)); kv.push_str("\n")
+            kv.push_str("gif_dir="); kv.push_str(escape_tsv(gif_dir)); kv.push_str("\n")
+            kv.push_str("gif_cache_dir="); kv.push_str(escape_tsv(gif_cache_d)); kv.push_str("\n")
+            let gif_damaged = !gif_trusted
+            let clip_damaged = !clip_trusted
             kv.push_str("gif_index_damaged="); kv.push_str(if gif_damaged { "1\n" } else { "0\n" })
             kv.push_str("clip_index_damaged="); kv.push_str(if clip_damaged { "1\n" } else { "0\n" })
             let tip_ok = false
             if plat_id == 0 && !cfg_read_only && !cfg.gnome_login_tip_seen && is_gnome_session()
                 && (std.sys.Env.var("WAYLAND_DISPLAY") is .Some(_)) && (std.sys.Env.var("EMOCON_SELFTEST") is .None) {
                 let b_caps = EmoconHost.check_bridge_ready()
-                let b_v2 = (b_caps & 8) != 0
-                let b_outdated = (b_caps & 4) != 0 || (b_caps & 16) != 0
                 let b_disk = gnome_bridge_disk_state()
-                if b_v2 {
-                    // Already active v2 — never show login tip
-                    tip_ok = false
-                } else if b_outdated || b_disk == "installed" {
-                    // Eligible ONLY when installed & NOT disabled / NOT globally user-extensions-disabled!
-                    tip_ok = true
-                }
+                let b_st = classify_gnome_bridge_status(true, "wayland", b_caps, b_disk)
+                tip_ok = (b_st == "pending_login" || b_st == "outdated")
             }
             kv.push_str("gnome_login_tip_ok="); kv.push_str(if tip_ok { "1\n" } else { "0\n" })
             if cfg_read_only {

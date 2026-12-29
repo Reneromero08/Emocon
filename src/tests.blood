@@ -429,7 +429,7 @@ test "clipboard_disk_backed_budget_unpin_trash_and_orphan_recovery" {
 
         // 6. Image clipboard ingest (PNG saved intact + dimensions + dedup + oversized rejected)
         let img_tmp = std.path.join(dir, ".test-img.png")
-        let fake_png: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 1u8, 2u8, 3u8, 4u8]
+        let fake_png: Vec<u8> = make_minimal_png(1920, 1080, 1u8)
         let _ = try { std.sys.Fs.write(img_tmp, fake_png)? } catch { std.sys.IoError { .. } => () }
         assert ingest_clip_image_file(dir, mut idx, img_tmp, 1920, 1080, 25, MAX_CLIP_CACHE_BYTES)
         assert idx.items[0].is_image
@@ -437,7 +437,7 @@ test "clipboard_disk_backed_budget_unpin_trash_and_orphan_recovery" {
         assert idx.items[0].height == 1080
         let img_id = idx.items[0].id.clone()
         let img_bytes = try { std.sys.Fs.read(clip_media_path(dir, img_id, true))? } catch { std.sys.IoError { .. } => [] }
-        assert img_bytes.len() == 12
+        assert img_bytes.len() == fake_png.len()
 
         // Multi-word search & image dimension search
         assert ingest_clip_text(dir, mut idx, "hello brave new world", 25)
@@ -693,8 +693,8 @@ test "host_protocol_end_to_end_edge_cases" {
 
         // 4. Image clips: quick-save two images -> distinct titles, pin normalizes, INFO returns tags,
         //    CLIP_PICK_IMG forwards invert_close, global search emits snippet_img, TRASH_PURGE deletes PNG!
-        let fake_png1: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 1u8, 1u8, 1u8, 1u8]
-        let fake_png2: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 2u8, 2u8, 2u8, 2u8]
+        let fake_png1: Vec<u8> = make_minimal_png(640, 480, 1u8)
+        let fake_png2: Vec<u8> = make_minimal_png(1280, 720, 2u8)
         let t1 = std.path.join(clip_dir, ".in1.png")
         let t2 = std.path.join(clip_dir, ".in2.png")
         let _ = try { std.sys.Fs.write(t1, fake_png1)? } catch { std.sys.IoError { .. } => () }
@@ -754,7 +754,7 @@ test "host_protocol_end_to_end_edge_cases" {
 
         // Failed config save for a brand-new image removes the newly written PNG and rolls back cfg
         let t3 = tmp.clone(); t3.push("/in3.png")
-        let fake_png3: Vec<u8> = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8, 0x03u8]
+        let fake_png3: Vec<u8> = make_minimal_png(320, 240, 3u8)
         let _ = try { std.sys.Fs.write(t3, fake_png3)? } catch { std.sys.IoError { .. } => () }
         let ci3 = "CLIP_INGEST_IMG\t"; ci3.push(t3); ci3.push("\t320\t240")
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, ci3)
@@ -770,7 +770,7 @@ test "host_protocol_end_to_end_edge_cases" {
 
         // Pre-existing mismatched valid PNG at destination must be rejected and NEVER deleted!
         let _ = try { std.sys.Fs.make_dir_all(sdir_chk)? } catch { std.sys.IoError { .. } => () }
-        let other_valid_png: Vec<u8> = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8, 0x99u8, 0x99u8]
+        let other_valid_png: Vec<u8> = make_minimal_png(16, 16, 0x99u8)
         let _ = try { std.sys.Fs.write(new_png_path, other_valid_png)? } catch { std.sys.IoError { .. } => () }
         let qs3_mismatch = "CLIP_SAVE_SNIP\t"; qs3_mismatch.push(img_id3); qs3_mismatch.push("\tMismatch")
         let (fkm, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, qs3_mismatch))
@@ -778,7 +778,7 @@ test "host_protocol_end_to_end_edge_cases" {
         assert !has_snippet_title(cfg, "Mismatch")
         assert (try { std.sys.Fs.exists(new_png_path)? } catch { std.sys.IoError { .. } => false })
         let kept_bytes = try { std.sys.Fs.read(new_png_path)? } catch { std.sys.IoError { .. } => [] }
-        assert kept_bytes.len() == 10 && kept_bytes[8] == 0x99u8
+        assert kept_bytes == other_valid_png
         let _ = try { std.sys.Fs.remove(new_png_path)? } catch { std.sys.IoError { .. } => () }
 
         // Failed config save on TRASH_PURGE must NOT delete the PNG and must roll back snippet_trash
@@ -857,7 +857,7 @@ test "host_protocol_undo_rename_tones_and_backup" {
         let clip_idx = ClipIndex {}
         let gif_idx = GifIndex {}
         let undo_st = UndoState {}
-        let fake_png1: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 1u8, 1u8, 1u8, 1u8]
+        let fake_png1: Vec<u8> = make_minimal_png(640, 480, 1u8)
         let t1 = std.path.join(clip_dir, ".in1.png")
         let _ = try { std.sys.Fs.write(t1, fake_png1)? } catch { std.sys.IoError { .. } => () }
         let ci1 = "CLIP_INGEST_IMG\t"; ci1.push(t1); ci1.push("\t640\t480")
@@ -1098,15 +1098,34 @@ test "view_payloads_settings_and_adversarial_queries" {
     }
 }
 
+fn make_minimal_png(w: u64, h: u64, marker: u8) -> Vec<u8> {
+    // Structurally valid PNG: 8B sig + 25B IHDR (w x h RGB 8-bit) + 13B tEXt (unique marker) + 24B IDAT + 12B IEND
+    [
+        0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8,
+        0u8, 0u8, 0u8, 13u8, 73u8, 72u8, 68u8, 82u8, // IHDR len=13
+        ((w >> 24) & 255).to_u8(), ((w >> 16) & 255).to_u8(), ((w >> 8) & 255).to_u8(), (w & 255).to_u8(),
+        ((h >> 24) & 255).to_u8(), ((h >> 16) & 255).to_u8(), ((h >> 8) & 255).to_u8(), (h & 255).to_u8(),
+        8u8, 2u8, 0u8, 0u8, 0u8,
+        0x90u8, 0x77u8, 0x53u8, 0xdeu8,
+        0u8, 0u8, 0u8, 1u8, 116u8, 69u8, 88u8, 116u8, marker, 0u8, 0u8, 0u8, 0u8, // tEXt marker
+        0u8, 0u8, 0u8, 12u8, 73u8, 68u8, 65u8, 84u8, // IDAT len=12
+        120u8, 156u8, 99u8, 96u8, 20u8, 209u8, 0u8, 0u8, 0u8, 87u8, 0u8, 62u8,
+        128u8, 147u8, 94u8, 255u8,
+        0u8, 0u8, 0u8, 0u8, 73u8, 69u8, 78u8, 68u8, 0xaeu8, 0x42u8, 0x60u8, 0x82u8, // IEND
+    ]
+}
+
 fn make_minimal_gif(w: u64, h: u64, marker: u8) -> Vec<u8> {
-    // Valid 14+ byte GIF89a header with LE width/height + unique marker byte for distinct content hash
+    // Spec-compliant 35-byte GIF89a: header + 2-color GCT (unique marker) + 1x1 Image Descriptor + LZW + trailer
     [
         71u8, 73u8, 70u8, 56u8, 57u8, 97u8, // "GIF89a"
         (w & 255).to_u8(), ((w >> 8) & 255).to_u8(),
         (h & 255).to_u8(), ((h >> 8) & 255).to_u8(),
-        0u8, 0u8, 0u8,
-        marker,
-        59u8, // GIF trailer ';'
+        0x80u8, 0u8, 0u8, // GCT flag=1, 2 entries
+        0u8, 0u8, 0u8, marker, 255u8, 255u8, // 6-byte GCT (unique content hash per marker)
+        0x2cu8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 1u8, 0u8, 0u8, // Image Descriptor (1x1)
+        0x02u8, 0x02u8, 0x4cu8, 0x01u8, 0x00u8, // LZW min code size 2 + sub-block + terminator
+        0x3bu8, // GIF trailer ';'
     ]
 }
 
@@ -1174,11 +1193,15 @@ test "gif_vault_parser_protocol_and_online_parsers" {
         assert idx.items.len() == 1
         assert idx.items[0].tags.len() == 2
         assert idx.items[0].source_url == "https://cdn.example.com/party.gif"
-        // Non-GIF rejected and temp file removed when remove_src=true
-        let bad_tmp = std.path.join(tmp, ".bad.gif")
+        // Non-GIF rejected: managed temp inside gif_dir removed when remove_src=true; non-managed file preserved! (P2-9)
+        let bad_tmp = std.path.join(gif_dir, ".incoming-99-1.gif")
         let _ = try { std.sys.write_text(bad_tmp, "<html>404</html>")? } catch { std.sys.IoError { .. } => () }
         assert ingest_gif_file(gif_dir, mut idx, bad_tmp, "Bad", "Reactions", [], "", true) is .None
         assert !(try { std.sys.Fs.exists(bad_tmp)? } catch { std.sys.IoError { .. } => true })
+        let non_managed_bad = std.path.join(tmp, ".bad.gif")
+        let _ = try { std.sys.write_text(non_managed_bad, "<html>404</html>")? } catch { std.sys.IoError { .. } => () }
+        assert ingest_gif_file(gif_dir, mut idx, non_managed_bad, "Bad", "Reactions", [], "", true) is .None
+        assert (try { std.sys.Fs.exists(non_managed_bad)? } catch { std.sys.IoError { .. } => false })
 
         // 4. Second GIF + ranked/fuzzy/pin search
         let src2 = std.path.join(tmp, "ship_it.gif")
@@ -1563,32 +1586,40 @@ test "gif_cache_pruning_trash_ghosts_and_html_edge_cases" {
         assert ingest_clip_text(clip_dir, mut cidx, "ephemeral text", 25)
         assert cidx.items.len() == 1 && cidx.trash.is_empty()
 
-        // 2. prune_gif_cache deletes stale .search-*.json, corrupt <14B thumbs, and evicts oldest by count & byte budget
-        let stale_json = std.path.join(cache_dir, ".search-99.json")
+        // 2. prune_gif_cache deletes ONLY managed stale .search-<pid>-<seq>.json, corrupt <14B emocon_thumb_*,
+        //    and evicts oldest managed thumbs by count & byte budget while preserving unrelated user files! (P2-9)
+        let stale_json = std.path.join(cache_dir, ".search-99-1.json")
         let _ = try { std.sys.write_text(stale_json, "{}")? } catch { std.sys.IoError { .. } => () }
-        let bad_thumb = std.path.join(thumbs_dir, "corrupt.gif")
+        let user_json = std.path.join(cache_dir, ".search-notes.json")
+        let _ = try { std.sys.write_text(user_json, "{}")? } catch { std.sys.IoError { .. } => () }
+        let bad_thumb = std.path.join(thumbs_dir, "emocon_thumb_corrupt.gif")
         let _ = try { std.sys.write_text(bad_thumb, "tiny")? } catch { std.sys.IoError { .. } => () }
+        let user_thumb = std.path.join(thumbs_dir, "user_keep.gif")
+        let _ = try { std.sys.write_text(user_thumb, "tiny")? } catch { std.sys.IoError { .. } => () }
         let blob: Vec<u8> = make_minimal_gif(64, 64, 1u8)
-        for _ in 0..185 { blob.push(0u8) } // 200 bytes each
+        while blob.len() < 200 { blob.push(0u8) } // 200 bytes each
         let tpaths: Vec<str> = []
         for ti in 0..5 {
-            let fnm = "t"; fnm.push(std.json.encode(ti)); fnm.push(".gif")
+            let fnm = "emocon_thumb_"; fnm.push(std.json.encode(ti)); fnm.push(".gif")
             let tp = std.path.join(thumbs_dir, fnm)
             let _ = try { std.sys.Fs.write(tp, blob)? } catch { std.sys.IoError { .. } => () }
             tpaths.push(tp)
             std.sys.Clock.sleep(std.time.millis(25))
         }
-        // Freshly created in-flight .search-*.json and partial thumb (<60s old) MUST NOT be deleted!
+        // Freshly created in-flight .search-<pid>-<seq>.json and partial thumb (<60s old) MUST NOT be deleted!
         let r0 = prune_gif_cache(cache_dir, 100, 10000, 60)
         assert r0 == 0
         assert (try { std.sys.Fs.exists(stale_json)? } catch { std.sys.IoError { .. } => false })
         assert (try { std.sys.Fs.exists(bad_thumb)? } catch { std.sys.IoError { .. } => false })
 
-        // Once stale (min_stale_secs = 0), stale json, corrupt thumb, and oldest excess thumbs are evicted
+        // Once stale (min_stale_secs = 0), stale json, corrupt thumb, and oldest excess thumbs are evicted;
+        // unrelated user files MUST survive untouched!
         let r1 = prune_gif_cache(cache_dir, 3, 10000, 0)
         assert r1 == 4 // 1 stale json + 1 corrupt thumb + 2 oldest thumbs
         assert !(try { std.sys.Fs.exists(stale_json)? } catch { std.sys.IoError { .. } => true })
         assert !(try { std.sys.Fs.exists(bad_thumb)? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.exists(user_json)? } catch { std.sys.IoError { .. } => false })
+        assert (try { std.sys.Fs.exists(user_thumb)? } catch { std.sys.IoError { .. } => false })
         assert !(try { std.sys.Fs.exists(tpaths[0])? } catch { std.sys.IoError { .. } => true })
         assert !(try { std.sys.Fs.exists(tpaths[1])? } catch { std.sys.IoError { .. } => true })
         assert (try { std.sys.Fs.exists(tpaths[2])? } catch { std.sys.IoError { .. } => false })
@@ -3090,16 +3121,17 @@ test "corrupt_and_missing_storage_index_survival_and_recovery" {
         let idx_rec = load_gif_index(gif_dir)
         assert idx_rec.items.is_empty()
 
-        // 4. Import B while index is corrupt -> must NOT write partial index, must preserve both A.gif & B.gif on disk!
+        // 4. Import B while index is corrupt -> P2-5 refuses BEFORE writing unindexed B.gif, preserves A.gif!
         let res_b = ingest_gif_file(gif_dir, mut idx_rec, src_b, "Gif B", "Reactions", ["b"], "", false)
         assert res_b is .None
         assert (match inspect_gif_index(gif_dir) { .Malformed => true, _ => false })
 
-        // Compute B's content id so we can assert its payload exists
+        // Compute B's content id and assert NO unindexed B.gif was written while index was corrupt!
         let id_b = fnv1a_hex(make_minimal_gif(120, 90, 22u8).view_of())
+        assert !(try { std.sys.Fs.exists(gif_file_path(gif_dir, id_b))? } catch { std.sys.IoError { .. } => true })
 
         // 4b. Incomplete recovery guard: temporarily make A.gif unreadable -> recovery MUST abort
-        //     without replacing index.json -> restore readability -> restart TWICE -> BOTH A and B survive!
+        //     without replacing index.json -> restore readability -> restart TWICE -> A survives!
         let ch0 = std.sys.command("chmod"); std.sys.arg(mut ch0, "0000"); std.sys.arg(mut ch0, gif_file_path(gif_dir, id_a))
         let _ = try { let _ = std.sys.Process.run(ch0)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
         let abort_rec = recover_gif_index_checked(gif_dir)
@@ -3109,32 +3141,36 @@ test "corrupt_and_missing_storage_index_survival_and_recovery" {
         let ch6 = std.sys.command("chmod"); std.sys.arg(mut ch6, "0644"); std.sys.arg(mut ch6, gif_file_path(gif_dir, id_a))
         let _ = try { let _ = std.sys.Process.run(ch6)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
 
-        // 5. Restart TWICE -> BOTH A and B must survive!
+        // 5. Restart TWICE -> A and user dotfile survive, and NO unindexed B.gif exists!
         let _ = load_gif_index(gif_dir)
         let _ = load_gif_index(gif_dir)
         assert (try { std.sys.Fs.exists(gif_file_path(gif_dir, id_a))? } catch { std.sys.IoError { .. } => false })
-        assert (try { std.sys.Fs.exists(gif_file_path(gif_dir, id_b))? } catch { std.sys.IoError { .. } => false })
         assert (try { std.sys.Fs.exists(user_dot)? } catch { std.sys.IoError { .. } => false })
 
-        // 6. Explicit recovery -> backs up corrupt index and rebuilds valid index with BOTH A and B!
+        // 6. Explicit recovery -> backs up corrupt index and rebuilds valid index with A!
         let rebuilt = recover_gif_index_checked(gif_dir)
-        assert rebuilt.ok && rebuilt.index.items.len() == 2
+        assert rebuilt.ok && rebuilt.index.items.len() == 1
         let gbak = try { std.sys.Fs.read_text(std.path.join(gif_dir, "index.json.corrupt.bak"))? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
         assert gbak == cor_raw
         let after_g = load_gif_index(gif_dir)
+        assert after_g.items.len() == 1
+        // Now that index is healthy, importing B succeeds!
+        assert ingest_gif_file(gif_dir, mut after_g, src_b, "Gif B", "Reactions", ["b"], "", false) is .Some(_)
         assert after_g.items.len() == 2
         assert (try { std.sys.Fs.exists(user_dot)? } catch { std.sys.IoError { .. } => false })
 
-        // 7. Missing index.json with existing payloads (.MissingWithPayloads)
+        // 7. Missing index.json with existing payloads (.MissingWithPayloads) refuses writing C.gif!
         let _ = try { std.sys.Fs.remove(gif_index_path(gif_dir))? } catch { std.sys.IoError { .. } => () }
         assert (match inspect_gif_index(gif_dir) { .MissingWithPayloads => true, _ => false })
         let idx_miss = load_gif_index(gif_dir)
         assert idx_miss.items.is_empty()
         assert ingest_gif_file(gif_dir, mut idx_miss, src_c, "Gif C", "Reactions", ["c"], "", false) is .None
+        let id_c = fnv1a_hex(make_minimal_gif(140, 100, 33u8).view_of())
+        assert !(try { std.sys.Fs.exists(gif_file_path(gif_dir, id_c))? } catch { std.sys.IoError { .. } => true })
         let _ = load_gif_index(gif_dir)
         let _ = load_gif_index(gif_dir)
         let rebuilt_c = recover_gif_index_checked(gif_dir)
-        assert rebuilt_c.ok && rebuilt_c.index.items.len() == 3
+        assert rebuilt_c.ok && rebuilt_c.index.items.len() == 2
 
         // 8. Unreadable index.json (occupied by a directory) blocks save & recovery safely
         let un_gdir = std.path.join(tmp, "gifs_unread")
@@ -3151,7 +3187,7 @@ test "corrupt_and_missing_storage_index_survival_and_recovery" {
         let cid_a = cidx.items[0].id.clone()
         assert toggle_clip_pin(clip_dir, mut cidx, cid_a, 20, 1048576)
         let tmp_png = std.path.join(tmp, "img_b.png")
-        let fake_png: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 70u8, 65u8, 75u8, 69u8]
+        let fake_png: Vec<u8> = make_minimal_png(64, 48, 7u8)
         let _ = try { std.sys.Fs.write(tmp_png, fake_png)? } catch { std.sys.IoError { .. } => () }
         assert ingest_clip_image_file(clip_dir, mut cidx, tmp_png, 64, 48, 20, 1048576)
         let cid_b = cidx.items[0].id.clone()
@@ -3171,11 +3207,18 @@ test "corrupt_and_missing_storage_index_survival_and_recovery" {
         let _ = try { std.sys.write_text(clip_index_path(clip_dir), cor_clip)? } catch { std.sys.IoError { .. } => () }
         assert (match inspect_clip_index(clip_dir) { .Malformed => true, _ => false })
 
-        // Load recovered state, attempt ingest D, make A temporarily unreadable -> recovery aborts cleanly!
+        // Load recovered state, attempt ingest D (text + image) -> P1-4 writes ZERO new unindexed payloads!
         let c_rec = load_clip_index(clip_dir)
         assert c_rec.items.is_empty()
         assert !ingest_clip_text_with_budget(clip_dir, mut c_rec, "New text D", 20, 1048576)
         let cid_d = fnv1a_hex(std.bytes.of_str("New text D"))
+        assert !(try { std.sys.Fs.exists(clip_media_path(clip_dir, cid_d, false))? } catch { std.sys.IoError { .. } => true })
+        let tmp_png_d = std.path.join(tmp, "img_d.png")
+        let png_d_bytes = make_minimal_png(32, 32, 88u8)
+        let _ = try { std.sys.Fs.write(tmp_png_d, png_d_bytes)? } catch { std.sys.IoError { .. } => () }
+        assert !ingest_clip_image_file(clip_dir, mut c_rec, tmp_png_d, 32, 32, 20, 1048576)
+        let cid_img_d = fnv1a_hex(png_d_bytes.view_of())
+        assert !(try { std.sys.Fs.exists(clip_media_path(clip_dir, cid_img_d, true))? } catch { std.sys.IoError { .. } => true })
         let cch0 = std.sys.command("chmod"); std.sys.arg(mut cch0, "0000"); std.sys.arg(mut cch0, clip_media_path(clip_dir, cid_a, false))
         let _ = try { let _ = std.sys.Process.run(cch0)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
         let abort_crec = recover_clip_index_checked(clip_dir)
@@ -3187,23 +3230,29 @@ test "corrupt_and_missing_storage_index_survival_and_recovery" {
         assert (try { std.sys.Fs.exists(clip_media_path(clip_dir, cid_a, false))? } catch { std.sys.IoError { .. } => false })
         assert (try { std.sys.Fs.exists(clip_media_path(clip_dir, cid_b, true))? } catch { std.sys.IoError { .. } => false })
         assert (try { std.sys.Fs.exists(clip_media_path(clip_dir, cid_c, false))? } catch { std.sys.IoError { .. } => false })
-        assert (try { std.sys.Fs.exists(clip_media_path(clip_dir, cid_d, false))? } catch { std.sys.IoError { .. } => false })
 
-        // Recover clipboard index -> all 4 payloads recovered!
+        // Recover clipboard index -> all 3 pre-existing payloads recovered with real PNG IHDR dims!
         let crec = recover_clip_index_checked(clip_dir)
-        assert crec.ok && crec.index.items.len() == 4
+        assert crec.ok && crec.index.items.len() == 3
+        let found_img_dims = false
+        for ci in crec.index.items {
+            if ci.id == cid_b && ci.is_image && ci.width == 64 && ci.height == 48 { found_img_dims = true }
+        }
+        assert found_img_dims
         let cbak = try { std.sys.Fs.read_text(std.path.join(clip_dir, "index.json.corrupt.bak"))? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
         assert cbak == cor_clip
 
-        // Missing clipboard index.json with payloads (.MissingWithPayloads)
+        // Missing clipboard index.json with payloads (.MissingWithPayloads) refuses writing E!
         let _ = try { std.sys.Fs.remove(clip_index_path(clip_dir))? } catch { std.sys.IoError { .. } => () }
         assert (match inspect_clip_index(clip_dir) { .MissingWithPayloads => true, _ => false })
         let c_miss = load_clip_index(clip_dir)
         assert !ingest_clip_text_with_budget(clip_dir, mut c_miss, "New text E", 20, 1048576)
+        let cid_e = fnv1a_hex(std.bytes.of_str("New text E"))
+        assert !(try { std.sys.Fs.exists(clip_media_path(clip_dir, cid_e, false))? } catch { std.sys.IoError { .. } => true })
         let _ = load_clip_index(clip_dir)
         let _ = load_clip_index(clip_dir)
         let crec2 = recover_clip_index_checked(clip_dir)
-        assert crec2.ok && crec2.index.items.len() == 5
+        assert crec2.ok && crec2.index.items.len() == 3
 
         // Unreadable clipboard index blocks save and clear_clip_history safely
         let un_cdir = std.path.join(tmp, "clip_unread")
@@ -3322,7 +3371,7 @@ test "transactional_snippet_persistence_and_tab_backup_paths" {
         let _ = try { std.sys.Fs.write(good_gif, make_minimal_gif(80, 60, 42u8))? } catch { std.sys.IoError { .. } => () }
         let gimp = "GIF_IMPORT\t"; gimp.push(escape_tsv(good_gif)); gimp.push("\tValid\tReactions\ttest\t\t0")
         let (gik, gip) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, bad_gif_dir, gimp))
-        assert gik == "STATUS" && gip.contains("index.json") && !gip.contains("Not a valid GIF")
+        assert gik == "STATUS" && gip.contains("index") && !gip.contains("Not a valid GIF")
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
@@ -3578,6 +3627,178 @@ test "historical_launcher_ownership_and_manifest_validation" {
         mf_ok.push(root_canon); mf_ok.push("\",\"active\":\"v1\",\"owned_versions\":[\"v1\"]}\n")
         let _ = try { std.sys.write_text(std.path.join(p_root, "install.json"), mf_ok)? } catch { std.sys.IoError { .. } => () }
         assert resolve_app_dir_in(base, v1_dir) == cur_link
+
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "astra_p1_p2_hardening_invariants" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let (tp, ts) = std.sys.Fs.temp_seed("p1p2")
+        let base = "/tmp/emocon-test-p1p2-"
+        base.push(std.json.encode(tp)); base.push("-"); base.push(std.json.encode(ts))
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        let cfg_dir = std.path.join(base, "cfg")
+        let cfg_path = std.path.join(cfg_dir, "config.json")
+        let clip_dir = std.path.join(base, "clip")
+        let gif_dir = std.path.join(base, "gifs")
+        let _ = try { std.sys.Fs.make_dir_all(cfg_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(clip_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(gif_dir)? } catch { std.sys.IoError { .. } => () }
+
+        // ==== 1. P1-1: Unreadable-at-startup -> mid-session readable -> zero data loss ====
+        let g_seed = GifIndex {}
+        let ga = std.path.join(base, "a.gif")
+        let gb = std.path.join(base, "b.gif")
+        let gc = std.path.join(base, "c.gif")
+        let _ = try { std.sys.Fs.write(ga, make_minimal_gif(120, 90, 1u8))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.write(gb, make_minimal_gif(140, 100, 2u8))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.write(gc, make_minimal_gif(160, 110, 3u8))? } catch { std.sys.IoError { .. } => () }
+        let gid_a = if ingest_gif_file(gif_dir, mut g_seed, ga, "Keep Title A", "Memes", ["vip"], "", false) is .Some(r) { r.id } else { "" }
+        let gid_b = if ingest_gif_file(gif_dir, mut g_seed, gb, "Keep Trash B", "Reactions", ["old"], "", false) is .Some(r) { r.id } else { "" }
+        assert !gid_a.is_empty() && !gid_b.is_empty()
+        assert toggle_gif_pin(gif_dir, mut g_seed, gid_a)
+        assert trash_gif_item(gif_dir, mut g_seed, gid_b)
+
+        let c_seed = ClipIndex {}
+        assert ingest_clip_text_with_budget(clip_dir, mut c_seed, "Clip Keep A", 25, MAX_CLIP_CACHE_BYTES)
+        let cid_a = c_seed.items[0].id.clone()
+        assert toggle_clip_pin(clip_dir, mut c_seed, cid_a, 25, MAX_CLIP_CACHE_BYTES)
+        assert ingest_clip_text_with_budget(clip_dir, mut c_seed, "Clip Trash B", 25, MAX_CLIP_CACHE_BYTES)
+        let cid_b = c_seed.items[0].id.clone()
+        assert trash_clip_item(clip_dir, mut c_seed, cid_b)
+
+        // Path A: Simulate startup with unreadable indexes (empty in-memory idx + *_index_trusted=false),
+        // then disk becomes readable -> GIF_RECOVER_INDEX / CLIP_RECOVER_INDEX reload A & B intact!
+        let cfg = sanitize_config(Config {})
+        let stale_gif = GifIndex {}
+        let stale_clip = ClipIndex {}
+        let undo_a = UndoState { gif_index_trusted: false, clip_index_trusted: false }
+        let (grk, grp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut stale_clip, mut stale_gif, mut undo_a, cfg_path, clip_dir, gif_dir, "GIF_RECOVER_INDEX"))
+        assert grk == "CONFIG" && grp.contains("gif_index_damaged=0")
+        assert undo_a.gif_index_trusted && stale_gif.items.len() == 1 && stale_gif.items[0].title == "Keep Title A" && stale_gif.items[0].pinned && stale_gif.trash.len() == 1
+        let (crk, crp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut stale_clip, mut stale_gif, mut undo_a, cfg_path, clip_dir, gif_dir, "CLIP_RECOVER_INDEX"))
+        assert crk == "CONFIG" && crp.contains("clip_index_damaged=0")
+        assert undo_a.clip_index_trusted && stale_clip.items.len() == 1 && stale_clip.items[0].id == cid_a && stale_clip.items[0].pinned && stale_clip.trash.len() == 1
+        assert !(try { std.sys.Fs.exists(std.path.join(gif_dir, "index.json.corrupt.bak"))? } catch { std.sys.IoError { .. } => true })
+
+        // Path B: Direct mutation (GIF_IMPORT C + CLIP_INGEST C) when stale empty in-memory indexes started untrusted
+        // MUST reload A & B FIRST -> append C -> restart twice -> A, B (trash), AND C ALL survive with pins/metadata!
+        let stale_gif2 = GifIndex {}
+        let stale_clip2 = ClipIndex {}
+        let undo_b = UndoState { gif_index_trusted: false, clip_index_trusted: false }
+        let imp_c = "GIF_IMPORT\t"; imp_c.push(gc); imp_c.push("\tNew C\tReactions\tfresh\t\t0")
+        let _ = handle_host_cmd(cat, mut cfg, mut stale_clip2, mut stale_gif2, mut undo_b, cfg_path, clip_dir, gif_dir, imp_c)
+        assert undo_b.gif_index_trusted && stale_gif2.items.len() == 2 && stale_gif2.trash.len() == 1
+        let tmp_clip_c = std.path.join(clip_dir, ".incoming-99-1.txt")
+        let _ = try { std.sys.write_text(tmp_clip_c, "Clip New C")? } catch { std.sys.IoError { .. } => () }
+        let cing = "CLIP_INGEST\t"; cing.push(tmp_clip_c)
+        let _ = handle_host_cmd(cat, mut cfg, mut stale_clip2, mut stale_gif2, mut undo_b, cfg_path, clip_dir, gif_dir, cing)
+        assert undo_b.clip_index_trusted && stale_clip2.items.len() == 2 && stale_clip2.trash.len() == 1
+        // Restart twice to prove zero orphan-pruning!
+        let g_re1 = load_gif_index(gif_dir)
+        let g_re2 = load_gif_index(gif_dir)
+        assert g_re1.items.len() == 2 && g_re2.items.len() == 2 && g_re2.trash.len() == 1
+        assert is_gif_pinned(g_re2, gid_a)
+        assert (try { std.sys.Fs.exists(gif_file_path(gif_dir, gid_b))? } catch { std.sys.IoError { .. } => false })
+        let c_re1 = load_clip_index(clip_dir)
+        let c_re2 = load_clip_index(clip_dir)
+        assert c_re1.items.len() == 2 && c_re2.items.len() == 2 && c_re2.trash.len() == 1
+        assert is_clip_pinned(c_re2, cid_a)
+        assert (try { std.sys.Fs.exists(clip_media_path(clip_dir, cid_b, false))? } catch { std.sys.IoError { .. } => false })
+
+        // ==== 2. P1-3: Intermediate 32d4656 auto-migrated configs MUST pause until confirmed ====
+        let mig_k_p = std.path.join(base, "migrated_32d4_klipy.json")
+        let _ = try { std.sys.write_text(mig_k_p, "{\"gif_provider\":\"klipy\",\"gif_api_key\":\"SYNTH_32D4_K\",\"klipy_api_key\":\"SYNTH_32D4_K\",\"giphy_api_key\":\"\"}\n")? } catch { std.sys.IoError { .. } => () }
+        let mig_k = load_config_from(mig_k_p)
+        assert has_pending_legacy_gif_key(mig_k) && active_gif_api_key(mig_k).is_empty() && mig_k.klipy_api_key.is_empty()
+        let (mk_q, mk_p) = reply_to_str(handle_host_cmd(cat, mut mig_k, mut c_re2, mut g_re2, mut undo_b, mig_k_p, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t1\t0"))
+        assert mk_q == "STATUS" && !mk_p.contains("SYNTH_32D4_K")
+        let (mk_c, mk_cp) = reply_to_str(handle_host_cmd(cat, mut mig_k, mut c_re2, mut g_re2, mut undo_b, mig_k_p, clip_dir, gif_dir, "CONFIRM_LEGACY_GIF_KEY\tgiphy"))
+        assert mk_c == "GIF_PROVIDER_STATE" && mk_cp.starts_with("giphy\t0\t1\t")
+        let mig_k_reloaded = load_config_from(mig_k_p)
+        assert mig_k_reloaded.gif_keys_confirmed && !has_pending_legacy_gif_key(mig_k_reloaded) && mig_k_reloaded.giphy_api_key == "SYNTH_32D4_K"
+
+        let mig_g_p = std.path.join(base, "migrated_32d4_giphy.json")
+        let _ = try { std.sys.write_text(mig_g_p, "{\"gif_provider\":\"giphy\",\"gif_api_key\":\"SYNTH_32D4_G\",\"klipy_api_key\":\"\",\"giphy_api_key\":\"SYNTH_32D4_G\"}\n")? } catch { std.sys.IoError { .. } => () }
+        let mig_g = load_config_from(mig_g_p)
+        assert has_pending_legacy_gif_key(mig_g) && active_gif_api_key(mig_g).is_empty() && mig_g.giphy_api_key.is_empty()
+
+        // ==== 3. P2-1: EXPORT MUST refuse overwriting active config.json or integration.json ====
+        let damaged_cfg = "{corrupt_user_config_keep_me"
+        let integ_p = integration_state_path(cfg_dir)
+        let integ_raw = "{\"schema\":1,\"managed\":true}\n"
+        let _ = try { std.sys.write_text(cfg_path, damaged_cfg)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(integ_p, integ_raw)? } catch { std.sys.IoError { .. } => () }
+        let undo_ro = UndoState { config_read_only: true, config_recovery_reason: "Damaged config" }
+        let exp_cfg = "EXPORT\t"; exp_cfg.push(cfg_path)
+        let (ek1, ep1) = reply_to_str(dispatch_host_cmd_checked(cat, mut cfg, mut c_re2, mut g_re2, mut undo_ro, cfg_path, clip_dir, gif_dir, exp_cfg, true, base))
+        assert ek1 == "STATUS" && ep1.contains("Refusing")
+        let after_cfg = try { std.sys.Fs.read_text(cfg_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        assert after_cfg == damaged_cfg
+        let exp_int = "EXPORT\t"; exp_int.push(integ_p)
+        let (ek2, ep2) = reply_to_str(dispatch_host_cmd_checked(cat, mut cfg, mut c_re2, mut g_re2, mut undo_ro, cfg_path, clip_dir, gif_dir, exp_int, true, base))
+        assert ek2 == "STATUS" && ep2.contains("Refusing")
+        let after_int = try { std.sys.Fs.read_text(integ_p)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        assert after_int == integ_raw
+
+        // ==== 4. P2-2: Strict PNG & GIF structural validators reject 12B FAKE PNG & 15B header-only GIF ====
+        let bad_png_12: Vec<u8> = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8, 70u8, 65u8, 75u8, 69u8]
+        assert !is_valid_png_structure(bad_png_12.view_of())
+        let good_png = make_minimal_png(64, 48, 5u8)
+        assert is_valid_png_structure(good_png.view_of())
+        let trailing_png = good_png.clone(); trailing_png.push(0x41u8)
+        assert !is_valid_png_structure(trailing_png.view_of())
+
+        let bad_gif_15: Vec<u8> = [71u8, 73u8, 70u8, 56u8, 57u8, 97u8, 100u8, 0u8, 80u8, 0u8, 0u8, 0u8, 0u8, 1u8, 59u8]
+        assert is_valid_gif_structure(bad_gif_15.view_of()) is .None
+        assert is_valid_gif_structure(make_minimal_gif(100, 80, 1u8).view_of()) is .Some(_)
+
+        // Corrupt recovery with invalid managed payload MUST abort cleanly!
+        let bad_gdir = std.path.join(base, "bad_grec")
+        let _ = try { std.sys.Fs.make_dir_all(bad_gdir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.write(std.path.join(bad_gdir, "0123456789abcdef.gif"), bad_gif_15)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(gif_index_path(bad_gdir), "{corrupt")? } catch { std.sys.IoError { .. } => () }
+        let bg_r = recover_gif_index_checked(bad_gdir)
+        assert !bg_r.ok && bg_r.msg.contains("aborted")
+
+        let bad_cdir = std.path.join(base, "bad_crec")
+        let _ = try { std.sys.Fs.make_dir_all(bad_cdir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.write(std.path.join(bad_cdir, "0123456789abcdef.png"), bad_png_12)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(clip_index_path(bad_cdir), "{corrupt")? } catch { std.sys.IoError { .. } => () }
+        let bc_r = recover_clip_index_checked(bad_cdir)
+        assert !bc_r.ok && bc_r.msg.contains("aborted")
+
+        // ==== 5. P2-4: clear_clip_history_checked retains unremovable payload in index.json honestly ====
+        let clr_dir = std.path.join(base, "clr_partial")
+        let _ = try { std.sys.Fs.make_dir_all(clr_dir)? } catch { std.sys.IoError { .. } => () }
+        let clr_idx = ClipIndex {}
+        assert ingest_clip_text_with_budget(clr_dir, mut clr_idx, "Removable Item", 25, MAX_CLIP_CACHE_BYTES)
+        assert ingest_clip_text_with_budget(clr_dir, mut clr_idx, "Blocked Item", 25, MAX_CLIP_CACHE_BYTES)
+        let blk_id = clr_idx.items[0].id.clone()
+        let blk_path = clip_media_path(clr_dir, blk_id, false)
+        // Replace blocked item's payload file with a non-empty directory so Fs.remove fails!
+        let _ = try { std.sys.Fs.remove(blk_path)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(blk_path)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(blk_path, "lock"), "x")? } catch { std.sys.IoError { .. } => () }
+        let clr_res = clear_clip_history_checked(clr_dir, mut clr_idx)
+        assert !clr_res.ok && clr_res.failed_removals == 1
+        assert clr_idx.items.len() == 1 && clr_idx.items[0].id == blk_id
+        let clr_disk = load_clip_index(clr_dir)
+        assert clr_disk.items.len() == 1 && clr_disk.items[0].id == blk_id
+
+        // ==== 6. P2-6: Unified GNOME bridge status classifier ====
+        assert classify_gnome_bridge_status(true, "wayland", 11, "enabled") == "ready"
+        assert classify_gnome_bridge_status(true, "wayland", 9, "enabled") == "partial"
+        assert classify_gnome_bridge_status(true, "wayland", 10, "enabled") == "partial"
+        assert classify_gnome_bridge_status(true, "wayland", 8, "enabled") == "unavailable"
+        assert classify_gnome_bridge_status(true, "wayland", 4, "enabled") == "outdated"
+        assert classify_gnome_bridge_status(false, "wayland", 0, "missing") == "not_applicable"
 
         let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
     }

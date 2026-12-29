@@ -220,6 +220,8 @@ pub struct UndoState {
     pub gif_cache_gen: u64 = 1
     pub config_read_only: bool = false
     pub config_recovery_reason: str = ""
+    pub gif_index_trusted: bool = true
+    pub clip_index_trusted: bool = true
 }
 
 fn push_item_line(mut b: std.bytes.Bytes, kind: str, val_id: str, chars: str, hover: str, span: u64, tone_cap: bool) {
@@ -1109,9 +1111,7 @@ fn managed_snippets_dir(gif_dir: str, clip_dir: str) -> str {
 }
 
 fn is_valid_png_bytes(bytes: Vec<u8>) -> bool {
-    bytes.len() >= 8
-        && bytes[0] == 0x89u8 && bytes[1] == 0x50u8 && bytes[2] == 0x4eu8 && bytes[3] == 0x47u8
-        && bytes[4] == 0x0du8 && bytes[5] == 0x0au8 && bytes[6] == 0x1au8 && bytes[7] == 0x0au8
+    is_valid_png_structure(bytes.view_of())
 }
 
 fn is_direct_png_child(path: str, dir: str) -> bool {
@@ -1198,6 +1198,21 @@ pub fn handle_host_cmd(
         return .None
     }
     let op = parts[0]
+    // Session-scoped index trust reconciliation (P1-1): if an index failed to load at startup
+    // (e.g. temporarily unreadable) and has since become Valid on disk, reload its real contents
+    // BEFORE any mutation or view can touch it — NEVER overwrite disk with a stale empty list!
+    if !undo_st.gif_index_trusted && op != "GIF_RECOVER_INDEX" {
+        if inspect_gif_index(gif_dir) is .Valid {
+            gif_idx = load_gif_index(gif_dir)
+            undo_st.gif_index_trusted = true
+        }
+    }
+    if !undo_st.clip_index_trusted && op != "CLIP_RECOVER_INDEX" {
+        if inspect_clip_index(clip_dir) is .Valid {
+            clip_idx = load_clip_index(clip_dir)
+            undo_st.clip_index_trusted = true
+        }
+    }
     if op == "VIEW" && parts.len() >= 5 {
         let payload = build_view_payload(cat, cfg, clip_idx, clip_dir, gif_idx, gif_dir, parts[1], unescape_tsv(parts[2]), unescape_tsv(parts[3]))
         let kind = if parts[4] == "1" { "VIEW_KEEP" } else { "VIEW" }
@@ -1241,6 +1256,7 @@ pub fn handle_host_cmd(
         let prev_api = cfg.gif_api_key.clone()
         let prev_k = cfg.klipy_api_key.clone()
         let prev_g = cfg.giphy_api_key.clone()
+        let prev_conf = cfg.gif_keys_confirmed
         let target_p = if parts[1] == "giphy" { "giphy" } else { "klipy" }
         let new_key = unescape_tsv(parts[2]).trim()
         cfg.gif_provider = target_p
@@ -1249,13 +1265,15 @@ pub fn handle_host_cmd(
         } else {
             cfg.klipy_api_key = new_key.clone()
         }
-        // Clear any dormant legacy key once user explicitly configures a provider slot
+        // Clear any dormant legacy key and mark provider credentials explicitly confirmed
         cfg.gif_api_key = ""
+        cfg.gif_keys_confirmed = true
         if !persist_config_ok(cfg, cfg_path, undo_st) {
             cfg.gif_provider = move prev_prov
             cfg.gif_api_key = move prev_api
             cfg.klipy_api_key = move prev_k
             cfg.giphy_api_key = move prev_g
+            cfg.gif_keys_confirmed = prev_conf
             return reply_str("STATUS", "Couldn't save GIF provider settings")
         }
         online_gif_cache_clear(mut undo_st.gif_online_cache)
@@ -1286,6 +1304,7 @@ pub fn handle_host_cmd(
         let prev_api = cfg.gif_api_key.clone()
         let prev_k = cfg.klipy_api_key.clone()
         let prev_g = cfg.giphy_api_key.clone()
+        let prev_conf = cfg.gif_keys_confirmed
         let target_p = if parts[1] == "giphy" { "giphy" } else { "klipy" }
         let leg = cfg.gif_api_key.trim()
         cfg.gif_provider = target_p
@@ -1295,11 +1314,13 @@ pub fn handle_host_cmd(
             cfg.klipy_api_key = leg
         }
         cfg.gif_api_key = ""
+        cfg.gif_keys_confirmed = true
         if !persist_config_ok(cfg, cfg_path, undo_st) {
             cfg.gif_provider = move prev_prov
             cfg.gif_api_key = move prev_api
             cfg.klipy_api_key = move prev_k
             cfg.giphy_api_key = move prev_g
+            cfg.gif_keys_confirmed = prev_conf
             return reply_str("STATUS", "Couldn't confirm legacy GIF API key")
         }
         online_gif_cache_clear(mut undo_st.gif_online_cache)
@@ -1350,11 +1371,14 @@ pub fn handle_host_cmd(
         return reply_str("GIF_PROVIDER_STATE", resp)
     } else if op == "SET" && parts.len() >= 3 {
         if parts[1] == "clear_clipboard" {
-            if clear_clip_history(clip_dir, mut clip_idx) {
-                prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
-                return reply_str("STATUS", "Unpinned clipboard history cleared (pinned & Trash kept) ✓")
+            if !undo_st.clip_index_trusted {
+                return reply_str("STATUS", "Clipboard index needs repair before clearing — rebuild history in Settings → System")
             }
-            return reply_str("STATUS", "Couldn't clear clipboard history — check clip/index.json permissions")
+            let r = clear_clip_history_checked(clip_dir, mut clip_idx)
+            if r.ok {
+                prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
+            }
+            return reply_str("STATUS", r.msg)
         } else {
             if undo_st.config_read_only {
                 return reply_str("STATUS", "Read-only recovery mode: fix or reset config.json before saving settings")
@@ -1387,10 +1411,10 @@ pub fn handle_host_cmd(
             }
         }
     } else if op == "CLIP_INGEST" && parts.len() >= 2 {
-        if !undo_st.config_read_only && cfg.clipboard_enabled {
+        if !undo_st.config_read_only && undo_st.clip_index_trusted && cfg.clipboard_enabled {
             let ok = ingest_clip_file(clip_dir, mut clip_idx, unescape_tsv(parts[1]), cfg.clipboard_limit)
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
-            if ok && cfg.clipboard_auto_gif_url && !clip_idx.items.is_empty() && !clip_idx.items[0].is_image && clip_idx.items[0].bytes <= 2048 {
+            if ok && undo_st.gif_index_trusted && cfg.clipboard_auto_gif_url && !clip_idx.items.is_empty() && !clip_idx.items[0].is_image && clip_idx.items[0].bytes <= 2048 {
                 let prev = clip_idx.items[0].preview
                 if prev.starts_with("http://") || prev.starts_with("https://") {
                     let full_u = load_clip_text(clip_dir, clip_idx.items[0].id).trim()
@@ -1405,7 +1429,7 @@ pub fn handle_host_cmd(
     } else if op == "CLIP_CHECK_HTML_GIF" && parts.len() >= 2 {
         let seq = if parts.len() >= 3 { parts[1].clone() } else { "" }
         let raw_html = unescape_tsv(if parts.len() >= 3 { parts[2] } else { parts[1] })
-        if !undo_st.config_read_only && cfg.clipboard_enabled && cfg.clipboard_auto_gif_url {
+        if !undo_st.config_read_only && undo_st.clip_index_trusted && undo_st.gif_index_trusted && cfg.clipboard_enabled && cfg.clipboard_auto_gif_url {
             if extract_gif_url_from_html(raw_html) is .Some(hit) {
                 let resp = escape_tsv(hit.url)
                 resp.push("\t")
@@ -1419,7 +1443,7 @@ pub fn handle_host_cmd(
         }
         return reply_str("CLIP_FALLBACK_IMG", seq)
     } else if op == "CLIP_INGEST_IMG" && parts.len() >= 4 {
-        if !undo_st.config_read_only && cfg.clipboard_enabled {
+        if !undo_st.config_read_only && undo_st.clip_index_trusted && cfg.clipboard_enabled {
             let w = try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
             let h = try { std.num.parse_u64(parts[3])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
             let _ = ingest_clip_image_file(clip_dir, mut clip_idx, unescape_tsv(parts[1]), w, h, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
@@ -1447,11 +1471,14 @@ pub fn handle_host_cmd(
             undo_st.redo = []
         }
     } else if op == "CLIP_CLEAR" {
-        if clear_clip_history(clip_dir, mut clip_idx) {
-            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
-            return reply_str("STATUS", "Unpinned clipboard history cleared (pinned & Trash kept) ✓")
+        if !undo_st.clip_index_trusted {
+            return reply_str("STATUS", "Clipboard index needs repair before clearing — rebuild history in Settings → System")
         }
-        return reply_str("STATUS", "Couldn't clear clipboard history — check clip/index.json permissions")
+        let r = clear_clip_history_checked(clip_dir, mut clip_idx)
+        if r.ok {
+            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
+        }
+        return reply_str("STATUS", r.msg)
     } else if op == "CLIP_SAVE_SNIP" && parts.len() >= 2 {
         let clip_id = resolve_clip_id(clip_idx, undo_st, parts[1])
         let is_img = false
@@ -2337,6 +2364,15 @@ pub fn handle_host_cmd(
         return reply_bytes("GIF_ONLINE_RESULTS", format_online_gif_reply(seq, app, page.next_cursor, rows_tsv))
     } else if op == "EXPORT" && parts.len() >= 2 {
         let exp_path = unescape_tsv(parts[1])
+        // Refuse overwriting the active config.json or integration.json (protects damaged recovery config too!)
+        let cfg_p_dir = try { std.path.parent(cfg_path)? } catch { std.NotFound { .. } => "" }
+        let int_p = if !cfg_p_dir.is_empty() { std.path.join(cfg_p_dir, "integration.json") } else { "" }
+        let exp_canon = try { std.path.resolve(exp_path)? } catch { std.sys.IoError { .. } => exp_path.clone() }
+        let cfg_canon = try { std.path.resolve(cfg_path)? } catch { std.sys.IoError { .. } => cfg_path.clone() }
+        let int_canon = if !int_p.is_empty() { try { std.path.resolve(int_p)? } catch { std.sys.IoError { .. } => int_p.clone() } } else { "" }
+        if exp_path == cfg_path || exp_canon == cfg_canon || (!int_p.is_empty() && (exp_path == int_p || exp_canon == int_canon)) {
+            return reply_str("STATUS", "Refusing to overwrite active Emocon config or integration file — choose a separate backup path")
+        }
         let exp_ok = try { export_backup(cfg, exp_path)?; true } catch { std.sys.IoError { .. } => false }
         return reply_str("STATUS", if exp_ok { "Backup exported ✓" } else { "Failed to export backup" })
     } else if op == "IMPORT" && parts.len() >= 2 {
@@ -2388,9 +2424,25 @@ pub fn handle_host_cmd(
         kv.push_str(") ✓\n")
         return reply_bytes("CONFIG", move kv)
     } else if op == "GIF_RECOVER_INDEX" {
+        if !undo_st.gif_index_trusted && (inspect_gif_index(gif_dir) is .Valid) {
+            // Disk index became readable again mid-session: reload existing metadata intact!
+            gif_idx = load_gif_index(gif_dir)
+            undo_st.gif_index_trusted = true
+            let kv = encode_config_kv(cfg)
+            if undo_st.config_read_only {
+                kv.push_str("config_read_only=1\n")
+                kv.push_str("config_recovery_msg="); kv.push_str(escape_tsv(undo_st.config_recovery_reason)); kv.push_str("\n")
+            }
+            let cd = inspect_clip_index(clip_dir)
+            kv.push_str("gif_index_damaged=0\n")
+            kv.push_str("clip_index_damaged="); kv.push_str(if cd is .Valid || cd is .EmptyNew { "0\n" } else { "1\n" })
+            kv.push_str("config_status_msg=GIF Vault index reloaded cleanly from disk ✓\n")
+            return reply_bytes("CONFIG", move kv)
+        }
         let r = recover_gif_index_checked(gif_dir)
         if r.ok {
             gif_idx = move r.index
+            undo_st.gif_index_trusted = true
             let nu: Vec<UndoOp> = []
             for uo in undo_st.undo { if uo.kind != "gif" { nu.push(uo.clone()) } }
             undo_st.undo = move nu
@@ -2408,11 +2460,39 @@ pub fn handle_host_cmd(
             kv.push_str("config_status_msg="); kv.push_str(escape_tsv(r.msg)); kv.push_str("\n")
             return reply_bytes("CONFIG", move kv)
         }
+        let st_now = inspect_gif_index(gif_dir)
+        if st_now is .Valid || st_now is .EmptyNew {
+            let kv = encode_config_kv(cfg)
+            if undo_st.config_read_only {
+                kv.push_str("config_read_only=1\n")
+                kv.push_str("config_recovery_msg="); kv.push_str(escape_tsv(undo_st.config_recovery_reason)); kv.push_str("\n")
+            }
+            let cd = inspect_clip_index(clip_dir)
+            kv.push_str("gif_index_damaged=0\n")
+            kv.push_str("clip_index_damaged="); kv.push_str(if cd is .Valid || cd is .EmptyNew { "0\n" } else { "1\n" })
+            kv.push_str("config_status_msg="); kv.push_str(escape_tsv(r.msg)); kv.push_str("\n")
+            return reply_bytes("CONFIG", move kv)
+        }
         return reply_str("STATUS", r.msg)
     } else if op == "CLIP_RECOVER_INDEX" {
+        if !undo_st.clip_index_trusted && (inspect_clip_index(clip_dir) is .Valid) {
+            clip_idx = load_clip_index(clip_dir)
+            undo_st.clip_index_trusted = true
+            let kv = encode_config_kv(cfg)
+            if undo_st.config_read_only {
+                kv.push_str("config_read_only=1\n")
+                kv.push_str("config_recovery_msg="); kv.push_str(escape_tsv(undo_st.config_recovery_reason)); kv.push_str("\n")
+            }
+            let gd = inspect_gif_index(gif_dir)
+            kv.push_str("gif_index_damaged="); kv.push_str(if gd is .Valid || gd is .EmptyNew { "0\n" } else { "1\n" })
+            kv.push_str("clip_index_damaged=0\n")
+            kv.push_str("config_status_msg=Clipboard index reloaded cleanly from disk ✓\n")
+            return reply_bytes("CONFIG", move kv)
+        }
         let r = recover_clip_index_checked(clip_dir)
         if r.ok {
             clip_idx = move r.index
+            undo_st.clip_index_trusted = true
             let nu: Vec<UndoOp> = []
             for uo in undo_st.undo { if uo.kind != "clip" { nu.push(uo.clone()) } }
             undo_st.undo = move nu
@@ -2424,6 +2504,19 @@ pub fn handle_host_cmd(
                 undo_st.active_edit_id = ""
                 undo_st.active_edit_file = ""
             }
+            let kv = encode_config_kv(cfg)
+            if undo_st.config_read_only {
+                kv.push_str("config_read_only=1\n")
+                kv.push_str("config_recovery_msg="); kv.push_str(escape_tsv(undo_st.config_recovery_reason)); kv.push_str("\n")
+            }
+            let gd = inspect_gif_index(gif_dir)
+            kv.push_str("gif_index_damaged="); kv.push_str(if gd is .Valid || gd is .EmptyNew { "0\n" } else { "1\n" })
+            kv.push_str("clip_index_damaged=0\n")
+            kv.push_str("config_status_msg="); kv.push_str(escape_tsv(r.msg)); kv.push_str("\n")
+            return reply_bytes("CONFIG", move kv)
+        }
+        let st_now = inspect_clip_index(clip_dir)
+        if st_now is .Valid || st_now is .EmptyNew {
             let kv = encode_config_kv(cfg)
             if undo_st.config_read_only {
                 kv.push_str("config_read_only=1\n")

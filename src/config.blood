@@ -53,6 +53,7 @@ pub struct Config {
     pub gif_api_key: str = ""
     pub klipy_api_key: str = ""
     pub giphy_api_key: str = ""
+    pub gif_keys_confirmed: bool = false
     pub gif_content_filter: str = "medium"
     pub window_x: Option<i64> = .None
     pub window_y: Option<i64> = .None
@@ -131,11 +132,21 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     cfg.giphy_api_key = cfg.giphy_api_key.trim()
     cfg.gif_api_key = cfg.gif_api_key.trim()
     // Never auto-activate an ambiguous legacy `gif_api_key` into an active provider slot!
-    // If the provider was unrecognized, discard the unknown legacy key outright. If either
-    // provider-scoped slot is already populated, clear the redundant legacy plaintext field
-    // so new configs never re-serialize redundant copies. Otherwise keep `gif_api_key` strictly
-    // dormant (paused until explicit user confirmation via Settings → GIFs & Clips).
-    if !prov_recognized || !cfg.klipy_api_key.is_empty() || !cfg.giphy_api_key.is_empty() {
+    // Also detect intermediate pre-confirmation auto-migrations (where `gif_keys_confirmed`
+    // is false and `gif_api_key` duplicates a populated slot) and pause them for one-time
+    // explicit user confirmation. Unrecognized legacy providers discard the key outright.
+    if !prov_recognized {
+        cfg.gif_api_key = ""
+    } else if !cfg.gif_keys_confirmed && !cfg.gif_api_key.is_empty() {
+        let dup_k = !cfg.klipy_api_key.is_empty() && cfg.klipy_api_key == cfg.gif_api_key
+        let dup_g = !cfg.giphy_api_key.is_empty() && cfg.giphy_api_key == cfg.gif_api_key
+        if dup_k || dup_g {
+            if dup_k { cfg.klipy_api_key = "" }
+            if dup_g { cfg.giphy_api_key = "" }
+        } else if !cfg.klipy_api_key.is_empty() || !cfg.giphy_api_key.is_empty() {
+            cfg.gif_api_key = ""
+        }
+    } else if !cfg.klipy_api_key.is_empty() || !cfg.giphy_api_key.is_empty() {
         cfg.gif_api_key = ""
     }
     if cfg.window_w is .Some(w) {
@@ -402,6 +413,83 @@ pub fn has_pending_legacy_gif_key(cfg: Config) -> bool {
     !cfg.gif_api_key.trim().is_empty() && cfg.klipy_api_key.trim().is_empty() && cfg.giphy_api_key.trim().is_empty()
 }
 
+/// Strict structural PNG validator: checks 8-byte PNG signature, mandatory leading `IHDR`
+/// (13 bytes, valid 1..=16384 dimensions, valid bit depth & color type), exact bounded chunk
+/// framing across the entire buffer, at least one `IDAT` chunk, and terminating `IEND` (len 0).
+pub fn is_valid_png_structure(raw: [u8]) -> bool {
+    // Minimal valid PNG is 8 sig + 25 IHDR + 12 IDAT + 12 IEND = 57 bytes
+    if raw.len() < 57 {
+        return false
+    }
+    if !(raw[0] == 0x89u8 && raw[1] == 0x50u8 && raw[2] == 0x4eu8 && raw[3] == 0x47u8
+        && raw[4] == 0x0du8 && raw[5] == 0x0au8 && raw[6] == 0x1au8 && raw[7] == 0x0au8) {
+        return false
+    }
+    let pos: u64 = 8
+    let saw_ihdr = false
+    let saw_idat = false
+    let saw_iend = false
+    let chunks: u64 = 0
+    while pos < raw.len() {
+        if pos + 12 > raw.len() || chunks > 4096 {
+            return false
+        }
+        let clen = (raw[pos].to_u64() << 24)
+            | (raw[pos + 1].to_u64() << 16)
+            | (raw[pos + 2].to_u64() << 8)
+            | raw[pos + 3].to_u64()
+        let t0 = raw[pos + 4]
+        let t1 = raw[pos + 5]
+        let t2 = raw[pos + 6]
+        let t3 = raw[pos + 7]
+        let alpha_ok = ((t0 >= 65 && t0 <= 90) || (t0 >= 97 && t0 <= 122))
+            && ((t1 >= 65 && t1 <= 90) || (t1 >= 97 && t1 <= 122))
+            && ((t2 >= 65 && t2 <= 90) || (t2 >= 97 && t2 <= 122))
+            && ((t3 >= 65 && t3 <= 90) || (t3 >= 97 && t3 <= 122))
+        if !alpha_ok {
+            return false
+        }
+        if clen > raw.len() - (pos + 12) {
+            return false
+        }
+        let data_off = pos + 8
+        if chunks == 0 {
+            // First chunk MUST be IHDR (73, 72, 68, 82) with length 13
+            if !(t0 == 73 && t1 == 72 && t2 == 68 && t3 == 82 && clen == 13) {
+                return false
+            }
+            let w = (raw[data_off].to_u64() << 24)
+                | (raw[data_off + 1].to_u64() << 16)
+                | (raw[data_off + 2].to_u64() << 8)
+                | raw[data_off + 3].to_u64()
+            let h = (raw[data_off + 4].to_u64() << 24)
+                | (raw[data_off + 5].to_u64() << 16)
+                | (raw[data_off + 6].to_u64() << 8)
+                | raw[data_off + 7].to_u64()
+            let bd = raw[data_off + 8]
+            let ct = raw[data_off + 9]
+            let comp = raw[data_off + 10]
+            let filt = raw[data_off + 11]
+            let inter = raw[data_off + 12]
+            if w == 0 || w > 16384 || h == 0 || h > 16384 { return false }
+            let bd_ok = (bd == 1 || bd == 2 || bd == 4 || bd == 8 || bd == 16)
+            let ct_ok = (ct == 0 || ct == 2 || ct == 3 || ct == 4 || ct == 6)
+            if !bd_ok || !ct_ok || comp != 0 || filt != 0 || inter > 1 { return false }
+            saw_ihdr = true
+        } else if t0 == 73 && t1 == 68 && t2 == 65 && t3 == 84 { // IDAT
+            saw_idat = true
+        } else if t0 == 73 && t1 == 69 && t2 == 78 && t3 == 68 { // IEND
+            if clen != 0 { return false }
+            saw_iend = true
+            pos = pos + 12
+            break
+        }
+        pos = pos + 12 + clen
+        chunks += 1
+    }
+    saw_ihdr && saw_idat && saw_iend && pos == raw.len()
+}
+
 pub fn backup_corrupt_file_checked(path: str) -> Option<str> needs { std.sys.Fs } {
     let raw_opt = try { Option.Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
     let base = path.clone()
@@ -455,12 +543,14 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
     decoded.gif_api_key = ""
     decoded.klipy_api_key = ""
     decoded.giphy_api_key = ""
+    decoded.gif_keys_confirmed = false
     let clean = sanitize_config(move decoded)
     // Preserve existing locally configured provider slots separately (if existing config is valid)
     if inspect_config_from(dst_cfg_path) is .Valid(existing) {
         clean.klipy_api_key = existing.klipy_api_key.clone()
         clean.giphy_api_key = existing.giphy_api_key.clone()
         clean.gif_api_key = existing.gif_api_key.clone()
+        clean.gif_keys_confirmed = existing.gif_keys_confirmed
         if active_gif_api_key(clean).is_empty() && !active_gif_api_key(existing).is_empty() {
             clean.gif_provider = existing.gif_provider.clone()
         }

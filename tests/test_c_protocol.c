@@ -236,9 +236,30 @@ int main(void) {
     g_free(esc);
     g_free(unesc);
 
+    /* 13. Authoritative storage dir + index-damaged KV parsing (P1-2 / P1-4) and preservation across updates */
+    emocon_parse_config_kv(ctx,
+        "clip_dir=C:\\\\Users\\\\Me\\\\.cache\\\\emocon\\\\clip\n"
+        "gif_dir=/tmp/my\\tgifs\n"
+        "gif_cache_dir=/tmp/my\\ncache\n"
+        "clip_index_damaged=1\n"
+        "gif_index_damaged=1\n");
+    assert(ctx->clip_dir && strcmp(ctx->clip_dir, "C:\\Users\\Me\\.cache\\emocon\\clip") == 0);
+    assert(ctx->gif_dir && strcmp(ctx->gif_dir, "/tmp/my\tgifs") == 0);
+    assert(ctx->gif_cache_dir && strcmp(ctx->gif_cache_dir, "/tmp/my\ncache") == 0);
+    assert(ctx->clip_index_damaged == true && ctx->gif_index_damaged == true);
+    /* Subsequent CONFIG update omitting dirs preserves authoritative dirs while clearing damaged flags */
+    emocon_parse_config_kv(ctx, "theme=dark\nclip_index_damaged=0\ngif_index_damaged=0\n");
+    assert(ctx->clip_dir && strcmp(ctx->clip_dir, "C:\\Users\\Me\\.cache\\emocon\\clip") == 0);
+    assert(ctx->gif_dir && strcmp(ctx->gif_dir, "/tmp/my\tgifs") == 0);
+    assert(ctx->gif_cache_dir && strcmp(ctx->gif_cache_dir, "/tmp/my\ncache") == 0);
+    assert(ctx->clip_index_damaged == false && ctx->gif_index_damaged == false);
+
+    g_free(ctx->clip_dir);
+    g_free(ctx->gif_dir);
+    g_free(ctx->gif_cache_dir);
     g_hash_table_destroy(ctx->gif_dl_targets);
     g_queue_clear_full(&ctx->cmd_queue, g_free);
     g_free(ctx);
-    printf("ok: all 12 production-C tracked-response, queue, and TSV transport cases passed!\n");
+    printf("ok: all 13 production-C tracked-response, queue, KV dir, and TSV transport cases passed!\n");
     return 0;
 }

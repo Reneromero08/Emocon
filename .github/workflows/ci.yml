@@ -227,6 +227,33 @@ jobs:
           HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 "$T_FRESH_HOME/.local/bin/emocon" --doctor --fix >/dev/null 2>&1 || FIX_RC=$?
           test "$FIX_RC" -eq 75
           grep -qx '{damaged_integration' "$T_FRESH_HOME/.config/emocon/integration.json"
+          # Symlinked integration.json MUST ALSO fail closed with exit 75 and leave symlink + target untouched!
+          printf 'keep-outside-target\n' > "$T_RUN/outside_integ.json"
+          ln -sfn "$T_RUN/outside_integ.json" "$T_FRESH_HOME/.config/emocon/integration.json"
+          FIX_SYM_RC=0
+          HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 "$T_FRESH_HOME/.local/bin/emocon" --doctor --fix >/dev/null 2>&1 || FIX_SYM_RC=$?
+          test "$FIX_SYM_RC" -eq 75
+          test -L "$T_FRESH_HOME/.config/emocon/integration.json"
+          grep -qx 'keep-outside-target' "$T_RUN/outside_integ.json"
+          # (d2) P1-5: Customized >500 KB legacy data/emoji.json (identical prefix, 1-byte mutation) MUST be preserved on upgrade!
+          T_LEG_HOME="$T_RUN/legacy_custom_home"
+          T_LEG_DIR="$T_LEG_HOME/.local/share/emocon-app"
+          mkdir -p "$T_LEG_DIR/data" "$T_LEG_DIR/assets"
+          cp emocon-blood "$T_LEG_DIR/emocon-blood"
+          cp assets/emocon.svg "$T_LEG_DIR/assets/emocon.svg"
+          python3 -c '
+          import pathlib
+          src = bytearray(pathlib.Path("data/emoji.json").read_bytes())
+          assert len(src) > 500000
+          mid = len(src) // 2
+          src[mid] = ord("X") if src[mid] != ord("X") else ord("Y")
+          pathlib.Path("'"$T_LEG_DIR"'/data/emoji.json").write_bytes(bytes(src))
+          '
+          LEG_SHA_BEFORE="$(sha256sum "$T_LEG_DIR/data/emoji.json" | awk '{print $1}')"
+          HOME="$T_LEG_HOME" EMOCON_NO_GSETTINGS=1 bash ./install.sh --local --no-shortcuts
+          test -f "$T_LEG_DIR/data/emoji.json"
+          test "$(sha256sum "$T_LEG_DIR/data/emoji.json" | awk '{print $1}')" = "$LEG_SHA_BEFORE"
+          test ! -e "$T_LEG_DIR/assets/emocon.svg"
           # (e) End-to-end stock v2.1.1 launcher upgrade succeeds, customized desktop entry fails closed & is preserved!
           T_HIST_HOME="$T_RUN/hist_v211_home"
           mkdir -p "$T_HIST_HOME/.local/bin" "$T_HIST_HOME/.local/share/applications"
@@ -591,7 +618,7 @@ jobs:
             $(pkg-config --libs ibus-1.0 gio-2.0) \
             -Wl,--wrap=ibus_init,--wrap=ibus_bus_new,--wrap=ibus_bus_is_connected,--wrap=ibus_bus_get_connection,--wrap=ibus_factory_new,--wrap=ibus_engine_new,--wrap=ibus_bus_register_component,--wrap=ibus_bus_request_name,--wrap=g_signal_connect_data,--wrap=g_timeout_add,--wrap=g_source_remove,--wrap=ibus_bus_set_global_engine_async,--wrap=ibus_bus_set_global_engine_async_finish,--wrap=ibus_bus_set_global_engine,--wrap=ibus_engine_commit_text,--wrap=g_dbus_connection_call_sync,--wrap=g_bus_get_sync,--wrap=g_dbus_connection_is_closed
           G_DEBUG=fatal-warnings "$T_ACC/test_ibus"
-          # Production-C 10-case tracked-response + lossless command transport suite (G_DEBUG=fatal-warnings)
+          # Production-C 13-case tracked-response + lossless command transport + KV dir suite (G_DEBUG=fatal-warnings)
           clang -DG_DISABLE_CAST_CHECKS -Wall -Wextra -Wno-unused-parameter -I c \
             $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0 libsoup-3.0) \
             tests/test_c_protocol.c c/emocon_host.c c/emocon_gif.c c/emocon_draw.c c/emocon_sheet.c \

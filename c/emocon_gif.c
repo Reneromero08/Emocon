@@ -1042,7 +1042,8 @@ static bool gif_c_is_abs(const char *p) {
 #endif
 }
 
-static char *gif_data_dir_path(void) {
+static char *gif_data_dir_path(AppCtx *ctx) {
+    if (ctx && ctx->gif_dir && ctx->gif_dir[0]) return g_strdup(ctx->gif_dir);
     const char *xdg = g_getenv("XDG_DATA_HOME");
     if (gif_c_is_abs(xdg)) return g_build_filename(xdg, "emocon", "gifs", NULL);
 #ifdef _WIN32
@@ -1052,7 +1053,8 @@ static char *gif_data_dir_path(void) {
     return g_build_filename(g_get_home_dir(), ".local", "share", "emocon", "gifs", NULL);
 }
 
-static char *gif_cache_dir_path(void) {
+static char *gif_cache_dir_path(AppCtx *ctx) {
+    if (ctx && ctx->gif_cache_dir && ctx->gif_cache_dir[0]) return g_strdup(ctx->gif_cache_dir);
     const char *xdg = g_getenv("XDG_CACHE_HOME");
     if (gif_c_is_abs(xdg)) return g_build_filename(xdg, "emocon", "gif-cache", NULL);
 #ifdef _WIN32
@@ -1270,7 +1272,7 @@ static void on_gif_url_sent(GObject *src, GAsyncResult *res, gpointer data) {
         return;
     }
 
-    char *dir = gif_data_dir_path();
+    char *dir = gif_data_dir_path(job->ctx);
     g_mkdir_with_parents(dir, 0700);
     job->ctx->gif_dl_seq++;
     char fname[64];
@@ -1510,7 +1512,7 @@ static void on_gif_search_sent(GObject *src, GAsyncResult *res, gpointer data) {
         gif_search_job_free(job);
         return;
     }
-    char *cdir = gif_cache_dir_path();
+    char *cdir = gif_cache_dir_path(job->ctx);
     g_mkdir_with_parents(cdir, 0700);
     job->ctx->gif_dl_seq++;
     char fn[64];
@@ -1819,7 +1821,7 @@ static void render_online_results(AppCtx *ctx, char *buf) {
         }
     }
 
-    char *cdir = gif_cache_dir_path();
+    char *cdir = gif_cache_dir_path(ctx);
     char *tdir = g_build_filename(cdir, "thumbs", NULL);
     g_mkdir_with_parents(tdir, 0700);
     SoupSession *sess = get_soup_session(ctx);

@@ -183,6 +183,111 @@ pub fn parse_gif_header(data: [u8]) -> Option<GifDims> {
     parse_gif_header_prefix(data)
 }
 
+/// Strict structural GIF87a/89a validator: verifies header + dimensions, global/local color tables,
+/// extension & image sub-block framing strictly within bounds, at least one Image Descriptor (`0x2C`)
+/// with valid LZW minimum code size (`2..=12`), and terminating GIF trailer (`0x3B`).
+pub fn is_valid_gif_structure(data: [u8]) -> Option<GifDims> {
+    let dims = parse_gif_header(data)?
+    if dims.width > 16384 || dims.height > 16384 {
+        return .None
+    }
+    let pos: u64 = 13
+    let packed = data[10]
+    if (packed & 0x80u8) != 0 {
+        let gct_sz: u64 = 3u64 * (1u64 << ((packed & 0x07u8).to_u64() + 1u64))
+        if pos + gct_sz > data.len() {
+            return .None
+        }
+        pos += gct_sz
+    }
+    let saw_image = false
+    let saw_trailer = false
+    let blocks: u64 = 0
+    while pos < data.len() {
+        if blocks > 65536 {
+            return .None
+        }
+        blocks += 1
+        let sep = data[pos]
+        pos += 1
+        if sep == 0x3Bu8 { // Trailer ';'
+            saw_trailer = true
+            break
+        } else if sep == 0x2Cu8 { // Image Descriptor ','
+            if pos + 9 > data.len() {
+                return .None
+            }
+            let iw = data[pos + 4].to_u64() | (data[pos + 5].to_u64() << 8)
+            let ih = data[pos + 6].to_u64() | (data[pos + 7].to_u64() << 8)
+            let ipacked = data[pos + 8]
+            if iw == 0 || ih == 0 {
+                return .None
+            }
+            pos += 9
+            if (ipacked & 0x80u8) != 0 {
+                let lct_sz: u64 = 3u64 * (1u64 << ((ipacked & 0x07u8).to_u64() + 1u64))
+                if pos + lct_sz > data.len() {
+                    return .None
+                }
+                pos += lct_sz
+            }
+            if pos >= data.len() {
+                return .None
+            }
+            let lzw_min = data[pos]
+            if lzw_min < 2 || lzw_min > 12 {
+                return .None
+            }
+            pos += 1
+            // Walk LZW data sub-blocks to terminator 0x00
+            let terminated = false
+            while pos < data.len() {
+                let sub_len = data[pos].to_u64()
+                pos += 1
+                if sub_len == 0 {
+                    terminated = true
+                    break
+                }
+                if pos + sub_len > data.len() {
+                    return .None
+                }
+                pos += sub_len
+            }
+            if !terminated {
+                return .None
+            }
+            saw_image = true
+        } else if sep == 0x21u8 { // Extension Introducer '!'
+            if pos >= data.len() {
+                return .None
+            }
+            pos += 1 // Extension label
+            let terminated = false
+            while pos < data.len() {
+                let sub_len = data[pos].to_u64()
+                pos += 1
+                if sub_len == 0 {
+                    terminated = true
+                    break
+                }
+                if pos + sub_len > data.len() {
+                    return .None
+                }
+                pos += sub_len
+            }
+            if !terminated {
+                return .None
+            }
+        } else if sep == 0x00u8 {
+            // Padding zero byte occasionally seen before trailer in real GIF encoders
+            continue
+        } else {
+            return .None
+        }
+    }
+    if saw_image && saw_trailer { .Some(dims) } else { .None }
+}
+
 pub fn is_valid_gif_header_words(lo: u64, hi: u64) -> bool {
     let buf: Vec<u8> = [
         (lo & 0xFFu64).to_u8(),
@@ -622,13 +727,42 @@ struct ThumbCacheEntry {
     path: str
 }
 
+fn is_managed_gif_temp_path(dir: str, p: str) -> bool needs { std.sys.Fs } {
+    let fname = try { std.path.file_name(p)? } catch { std.NotFound { .. } => return false }
+    if !is_managed_gif_temp_filename(fname) {
+        return false
+    }
+    let par = try { std.path.parent(p)? } catch { std.NotFound { .. } => return false }
+    let d_canon = try { std.path.resolve(dir)? } catch { std.sys.IoError { .. } => dir.clone() }
+    let p_canon = try { std.path.resolve(par)? } catch { std.sys.IoError { .. } => par.clone() }
+    d_canon == p_canon
+}
+
+fn is_managed_gif_search_filename(nm: str) -> bool {
+    if !nm.starts_with(".search-") || !nm.ends_with(".json") || nm.len() <= 13 {
+        return false
+    }
+    let body_end = nm.len() - 5
+    let dash = body_end
+    for i in 8..body_end {
+        let c = nm.byte(i)
+        if c == 45 {
+            if dash != body_end { return false }
+            dash = i
+        } else if c < 48 || c > 57 {
+            return false
+        }
+    }
+    dash > 8 && dash + 1 < body_end
+}
+
 pub fn prune_gif_cache(cache_dir: str, max_thumbs: u64, max_bytes: u64, min_stale_secs: u64) -> u64 needs { std.sys.Fs, std.sys.Clock } {
     let removed: u64 = 0
     let now_ns = std.sys.Clock.wall().ns
     let stale_ns = min_stale_secs.to_i64() * 1000000000i64
     let root_entries = try { std.sys.Fs.list(cache_dir)? } catch { std.sys.IoError { .. } => [] }
     for ent in root_entries {
-        if ent.kind == std.sys.FileKind.File && ent.name.starts_with(".search-") && ent.name.ends_with(".json") {
+        if ent.kind == std.sys.FileKind.File && is_managed_gif_search_filename(ent.name) {
             let full = std.path.join(cache_dir, ent.name)
             let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
             if st_opt is .Some(st) {
@@ -651,13 +785,19 @@ pub fn prune_gif_cache(cache_dir: str, max_thumbs: u64, max_bytes: u64, min_stal
         let full = std.path.join(tdir, ent.name)
         let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(full)?) } catch { std.sys.IoError { .. } => .None }
         if st_opt is .Some(st) {
-            if st.len < 14 || ent.name.starts_with(".tmp-") {
+            if is_managed_gif_temp_filename(ent.name) {
                 let is_stale = (min_stale_secs == 0) || (now_ns - st.modified.ns >= stale_ns)
                 if is_stale {
                     let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
                     if ok { removed += 1 }
                 }
-            } else {
+            } else if st.len < 14 && (ent.name.starts_with("emocon_thumb_") || is_hex_payload_filename(ent.name, ".gif")) {
+                let is_stale = (min_stale_secs == 0) || (now_ns - st.modified.ns >= stale_ns)
+                if is_stale {
+                    let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
+                    if ok { removed += 1 }
+                }
+            } else if ent.name.starts_with("emocon_thumb_") || is_hex_payload_filename(ent.name, ".gif") {
                 total_bytes += st.len
                 meta.push(ThumbCacheEntry { modified: st.modified, bytes: st.len, path: full })
             }
@@ -795,7 +935,7 @@ pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.F
                 skipped_invalid += 1
                 continue
             }
-            if parse_gif_header(raw.view_of()) is .Some(dims) {
+            if is_valid_gif_structure(raw.view_of()) is .Some(dims) {
                 let stem = std.bytes.Bytes.with_capacity(16)
                 for i in 0..16 { stem.push_byte(ent.name.byte(i)) }
                 let gid = try { stem.to_str()? } catch { std.Malformed { .. } => { skipped_invalid += 1; continue } }
@@ -865,25 +1005,45 @@ pub fn ingest_gif_file_checked(
 ) -> GifIngestOutcome needs { std.sys.Fs } {
     let raw = try { std.sys.Fs.read(src_path)? } catch {
         std.sys.IoError { .. } => {
-            if remove_src {
+            if remove_src && is_managed_gif_temp_path(dir, src_path) {
                 let _ = try { std.sys.Fs.remove(src_path)? } catch { std.sys.IoError { .. } => () }
             }
             return GifIngestOutcome { ok: false, err_msg: "Couldn't read GIF file" }
         },
     }
-    if remove_src {
+    if remove_src && is_managed_gif_temp_path(dir, src_path) {
         let _ = try { std.sys.Fs.remove(src_path)? } catch { std.sys.IoError { .. } => () }
     }
     if raw.is_empty() || raw.len() > MAX_GIF_FILE_BYTES {
         return GifIngestOutcome { ok: false, err_msg: "Not a valid GIF file (must be GIF87a/89a <= 25 MB)" }
     }
-    let dims = if parse_gif_header(raw.view_of()) is .Some(d) {
+    let dims = if is_valid_gif_structure(raw.view_of()) is .Some(d) {
         d
     } else {
         return GifIngestOutcome { ok: false, err_msg: "Not a valid GIF file (must be GIF87a/89a <= 25 MB)" }
     }
     let id = fnv1a_hex(raw.view_of())
     let pre_state = inspect_gif_index(dir)
+    let can_write_index = match pre_state {
+        .Valid => true,
+        .EmptyNew => true,
+        _ => false,
+    }
+    if !can_write_index {
+        return GifIngestOutcome {
+            ok: false,
+            err_msg: "GIF Vault index needs repair before saving new GIFs — existing files are safe; use Settings → System → Rebuild GIF index",
+        }
+    }
+    // Defensive reload guard (P1-1): if in-memory `idx` is empty (e.g. loaded while index.json
+    // was temporarily unreadable) while disk index.json is now Valid and non-empty, reload disk
+    // first so importing a new GIF can NEVER replace existing A/B metadata and cause orphan loss!
+    if (pre_state is .Valid) && idx.items.is_empty() && idx.trash.is_empty() {
+        let disk_idx = load_gif_index(dir)
+        if !disk_idx.items.is_empty() || !disk_idx.trash.is_empty() {
+            idx = move disk_idx
+        }
+    }
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch {
         std.sys.IoError { .. } => return GifIngestOutcome {
             ok: false,
@@ -891,6 +1051,7 @@ pub fn ingest_gif_file_checked(
         },
     }
     let dst = gif_file_path(dir, id)
+    let dst_existed = try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { .. } => true }
     let _ = try { std.sys.Fs.write(dst, raw)? } catch {
         std.sys.IoError { .. } => return GifIngestOutcome {
             ok: false,
@@ -984,17 +1145,17 @@ pub fn ingest_gif_file_checked(
         }
     }
     idx.trash = move kept_trash
-    let can_write_index = match pre_state {
-        .Valid => true,
-        .EmptyNew => true,
-        _ => false,
-    }
-    if !can_write_index || !write_gif_index_raw(dir, idx) {
+    if !write_gif_index_raw(dir, idx) {
         idx.items = move prev_items
         idx.trash = move prev_trash
+        // Remove ONLY a newly created payload file so we never leave orphan-prunable files behind
+        // while NEVER touching pre-existing vault files!
+        if !dst_existed {
+            let _ = try { std.sys.Fs.remove(dst)? } catch { std.sys.IoError { .. } => () }
+        }
         return GifIngestOutcome {
             ok: false,
-            err_msg: "GIF file was preserved, but gifs/index.json couldn't be updated — use Settings → System → Rebuild GIF index",
+            err_msg: "Couldn't save GIF to vault index — check disk space or permissions",
         }
     }
     GifIngestOutcome { ok: true, id: id, added_new: !existed }

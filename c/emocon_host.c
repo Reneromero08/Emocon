@@ -343,6 +343,18 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
             g_free(ctx->config_status_msg);
             ctx->config_status_msg = emocon_unescape_tsv(v);
         }
+        else if (strcmp(k, "clip_dir") == 0) {
+            g_free(ctx->clip_dir);
+            ctx->clip_dir = emocon_unescape_tsv(v);
+        }
+        else if (strcmp(k, "gif_dir") == 0) {
+            g_free(ctx->gif_dir);
+            ctx->gif_dir = emocon_unescape_tsv(v);
+        }
+        else if (strcmp(k, "gif_cache_dir") == 0) {
+            g_free(ctx->gif_cache_dir);
+            ctx->gif_cache_dir = emocon_unescape_tsv(v);
+        }
     }
     g_free(dup);
     ctx->has_saved_pos = (got_x && got_y);
@@ -909,11 +921,13 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
         g_free(text);
         return;
     }
-    if (!text || !*text || !ctx || !ctx->running || ctx->config_read_only || !ctx->clipboard_enabled) {
+    if (!text || !*text || !ctx || !ctx->running || ctx->config_read_only || ctx->clip_index_damaged || !ctx->clipboard_enabled) {
         g_free(text);
         return;
     }
-    char *dir = host_storage_subdir("XDG_CACHE_HOME", "LOCALAPPDATA", ".cache", NULL, "clip");
+    char *dir = (ctx->clip_dir && ctx->clip_dir[0])
+        ? g_strdup(ctx->clip_dir)
+        : host_storage_subdir("XDG_CACHE_HOME", "LOCALAPPDATA", ".cache", NULL, "clip");
     g_mkdir_with_parents(dir, 0700);
     ctx->clip_seq++;
     char fname[64];
@@ -933,10 +947,12 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
 }
 
 void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex) {
-    if (!tex || !ctx || !ctx->running || ctx->config_read_only || !ctx->clipboard_enabled) return;
+    if (!tex || !ctx || !ctx->running || ctx->config_read_only || ctx->clip_index_damaged || !ctx->clipboard_enabled) return;
     int w = gdk_texture_get_width(tex);
     int h = gdk_texture_get_height(tex);
-    char *dir = host_storage_subdir("XDG_CACHE_HOME", "LOCALAPPDATA", ".cache", NULL, "clip");
+    char *dir = (ctx->clip_dir && ctx->clip_dir[0])
+        ? g_strdup(ctx->clip_dir)
+        : host_storage_subdir("XDG_CACHE_HOME", "LOCALAPPDATA", ".cache", NULL, "clip");
     g_mkdir_with_parents(dir, 0700);
     ctx->clip_seq++;
     char fname[64];
@@ -978,7 +994,7 @@ typedef struct {
 static void on_clipboard_gif_copied(bool ok, bool oversize, gsize written, gpointer data) {
     ClipGifCopyJob *job = (ClipGifCopyJob *)data;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
-        && job->ctx && job->ctx->running && !job->ctx->config_read_only && job->ctx->clipboard_enabled;
+        && job->ctx && job->ctx->running && !job->ctx->config_read_only && !job->ctx->clip_index_damaged && !job->ctx->gif_index_damaged && job->ctx->clipboard_enabled;
     if (alive && ok && written > 14) {
         char *ep = emocon_escape_tsv(job->tmp_path);
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t\tClipboard\tclipboard\t\t1", ep);
@@ -1010,11 +1026,13 @@ static void on_clipboard_gif_ready(GObject *src, GAsyncResult *res, gpointer dat
         if (is) g_object_unref(is);
         return;
     }
-    if (!is || !ctx || !ctx->running || ctx->config_read_only || !ctx->clipboard_enabled) {
+    if (!is || !ctx || !ctx->running || ctx->config_read_only || ctx->clip_index_damaged || ctx->gif_index_damaged || !ctx->clipboard_enabled) {
         if (is) g_object_unref(is);
         return;
     }
-    char *dir = host_storage_subdir("XDG_DATA_HOME", "LOCALAPPDATA", ".local", "share", "gifs");
+    char *dir = (ctx->gif_dir && ctx->gif_dir[0])
+        ? g_strdup(ctx->gif_dir)
+        : host_storage_subdir("XDG_DATA_HOME", "LOCALAPPDATA", ".local", "share", "gifs");
     g_mkdir_with_parents(dir, 0700);
     ctx->clip_seq++;
     char fname[64];
@@ -1079,7 +1097,7 @@ uint64_t emocon_stash_clip_fallback(AppCtx *ctx, GdkTexture *tex) {
 static void clip_html_job_maybe_finish(ClipHtmlCaptureJob *job) {
     if (!job || !job->html_done || !job->tex_done) return;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
-        && job->ctx && job->ctx->running && !job->ctx->config_read_only && job->ctx->clipboard_enabled;
+        && job->ctx && job->ctx->running && !job->ctx->config_read_only && !job->ctx->clip_index_damaged && job->ctx->clipboard_enabled;
     if (!alive) {
         clip_html_job_free(job);
         return;
@@ -1219,7 +1237,7 @@ static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
     }
     /* An external copy replaced the clipboard — cancel any delayed GIF restore so we never overwrite it! */
     emocon_gif_cancel_pending_restore(ctx);
-    if (ctx->config_read_only || !ctx->clipboard_enabled) return;
+    if (ctx->config_read_only || ctx->clip_index_damaged || !ctx->clipboard_enabled) return;
 
     GdkContentFormats *fmts = gdk_clipboard_get_formats(cb);
     if (fmts) {
@@ -1228,7 +1246,7 @@ static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
             return;
         }
         /* Capture animated GIFs natively into the Local GIF Vault without flattening to static PNG */
-        if (gdk_content_formats_contain_mime_type(fmts, "image/gif")) {
+        if (!ctx->gif_index_damaged && gdk_content_formats_contain_mime_type(fmts, "image/gif")) {
             if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
             const char *mimes[2] = { "image/gif", NULL };
             gdk_clipboard_read_async(cb, mimes, G_PRIORITY_DEFAULT, ctx->gif_cancellable, on_clipboard_gif_ready, ctx);
@@ -5178,6 +5196,12 @@ uint64_t emocon_host_open(
     const char *init_footer = "Ctrl+Arrows to move · Enter to pick · Right-click for more";
     if (ctx->config_read_only && ctx->config_recovery_msg && ctx->config_recovery_msg[0]) {
         init_footer = ctx->config_recovery_msg;
+    } else if (ctx->clip_index_damaged && ctx->gif_index_damaged) {
+        init_footer = "Clipboard & GIF indexes need repair (existing files are safe). Rebuild in Settings → System.";
+    } else if (ctx->clip_index_damaged) {
+        init_footer = "Clipboard history is paused because its index needs repair. Your existing copies are safe. Rebuild in Settings → System.";
+    } else if (ctx->gif_index_damaged) {
+        init_footer = "GIF Vault index needs repair. Your saved GIFs are safe. Rebuild in Settings → System.";
     }
 #ifdef __linux__
     else if (ctx->gnome_login_tip_ok && !ctx->gnome_login_tip_seen && !ctx->config_read_only) {
@@ -5733,5 +5757,8 @@ void emocon_host_close(uint64_t handle) {
     g_free(ctx->initial_query);
     g_free(ctx->config_recovery_msg);
     g_free(ctx->config_status_msg);
+    g_free(ctx->clip_dir);
+    g_free(ctx->gif_dir);
+    g_free(ctx->gif_cache_dir);
     g_free(ctx);
 }
