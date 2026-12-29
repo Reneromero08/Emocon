@@ -2139,8 +2139,9 @@ test "snips_super_v_shortcut_default_and_gsettings_merge" {
         // 2. Toggle script supports both --snips (SIGUSR2) and default (SIGUSR1) + cold-start passthrough
         let script = build_toggle_script("/dir with spaces/Emocon")
         assert script.contains("\"$1\" = \"--snips\"")
-        assert script.contains("pkill -USR2 -x emocon-blood")
-        assert script.contains("pkill -USR1 -x emocon-blood")
+        assert script.contains("pgrep -u \"$$UID_NOW\" -x emocon-blood")
+        assert script.contains("pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood")
+        assert script.contains("pkill -u \"$$UID_NOW\" -USR1 -x emocon-blood")
         assert script.contains("cd '/dir with spaces/Emocon'")
         assert script.contains("exec ./emocon-blood \"$@\"")
         assert build_snips_gnome_command("/home/u/.local/bin/emocon-toggle") == "/home/u/.local/bin/emocon-toggle --snips"
@@ -2186,7 +2187,7 @@ test "snips_super_v_shortcut_default_and_gsettings_merge" {
         assert on_msg.contains("Super+V") && on_msg.contains("enabled")
         let tog_p = std.path.join(std.path.join(std.path.join(fake_home, ".local"), "bin"), "emocon-toggle")
         let tog_txt = try { std.sys.Fs.read_text(tog_p)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-        assert tog_txt.contains("pkill -USR2 -x emocon-blood")
+        assert tog_txt.contains("pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood")
         let off_msg = install_snips_shortcut_in(fake_home, "/tmp", false, false)
         assert off_msg.contains("Super+V") && off_msg.contains("disabled")
 

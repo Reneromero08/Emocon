@@ -43,13 +43,14 @@ pub fn format_desktop_exec(path: str) -> str {
 }
 
 pub fn build_toggle_script(cwd: str) -> str {
-    let b = std.bytes.Bytes.with_capacity(cwd.len() + 256)
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 300)
     b.push_str("#!/usr/bin/env bash\nset -e\n")
-    b.push_str("if pgrep -x emocon-blood >/dev/null 2>&1; then\n")
+    b.push_str("UID_NOW=\"$(id -u)\"\n")
+    b.push_str("if pgrep -u \"$$UID_NOW\" -x emocon-blood >/dev/null 2>&1; then\n")
     b.push_str("    if [ \"$1\" = \"--snips\" ]; then\n")
-    b.push_str("        pkill -USR2 -x emocon-blood\n")
+    b.push_str("        pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood\n")
     b.push_str("    else\n")
-    b.push_str("        pkill -USR1 -x emocon-blood\n")
+    b.push_str("        pkill -u \"$$UID_NOW\" -USR1 -x emocon-blood\n")
     b.push_str("    fi\n")
     b.push_str("    exit 0\nfi\n")
     b.push_str("cd ")

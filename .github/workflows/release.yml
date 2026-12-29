@@ -74,11 +74,12 @@ jobs:
           cat > "$DEB_ROOT/usr/bin/emocon-toggle" <<'EOF'
           #!/usr/bin/env bash
           set -e
-          if pgrep -x emocon-blood >/dev/null 2>&1; then
+          UID_NOW="$(id -u)"
+          if pgrep -u "$UID_NOW" -x emocon-blood >/dev/null 2>&1; then
               if [ "$1" = "--snips" ]; then
-                  pkill -USR2 -x emocon-blood
+                  pkill -u "$UID_NOW" -USR2 -x emocon-blood
               else
-                  pkill -USR1 -x emocon-blood
+                  pkill -u "$UID_NOW" -USR1 -x emocon-blood
               fi
               exit 0
           fi

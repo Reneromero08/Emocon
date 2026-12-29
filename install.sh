@@ -299,7 +299,10 @@ fi
 # Tailored desktop environment tips
 DE_LC="$(printf '%s %s' "${XDG_CURRENT_DESKTOP:-}" "${DESKTOP_SESSION:-}" | tr '[:upper:]' '[:lower:]')"
 printf '\n%sReady to use!%s\n' "${BOLD}" "${RESET}"
-if printf '%s' "$DE_LC" | grep -Eq 'gnome|ubuntu'; then
+if [ "$NO_SHORTCUTS" -eq 1 ]; then
+    printf '  • Run %s%s/emocon%s to launch Emocon\n' "${BOLD}" "$BIN_DIR" "${RESET}"
+    printf '  • Enable desktop launcher, shortcuts & GNOME bridge anytime with: %s%s/emocon --setup%s\n' "${BOLD}" "$BIN_DIR" "${RESET}"
+elif printf '%s' "$DE_LC" | grep -Eq 'gnome|ubuntu'; then
     printf '  • Press %sSuper+.%s (or %sSuper+;%s) for Emoji / Kaomoji / Symbols / GIFs\n' "${BOLD}" "${RESET}" "${BOLD}" "${RESET}"
     printf '  • Press %sSuper+V%s to jump straight to Snips & Clipboard\n' "${BOLD}" "${RESET}"
     if [ "${XDG_SESSION_TYPE:-}" = "wayland" ] && [ "$NO_SHORTCUTS" -eq 0 ] && [ -z "${EMOCON_NO_GSETTINGS:-}" ]; then
@@ -328,7 +331,7 @@ case ":${PATH}:" in
         ;;
 esac
 
-if pgrep -x emocon-blood >/dev/null 2>&1; then
+if pgrep -u "$(id -u)" -x emocon-blood >/dev/null 2>&1; then
     printf '  • %sTip:%s Emocon is currently running — press %sCtrl+Q%s in Emocon once to load the new version.\n' "${YELLOW}${BOLD}" "${RESET}" "${BOLD}" "${RESET}"
 fi
 if [ -x "$APP_DIR/install.sh" ]; then
