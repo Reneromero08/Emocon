@@ -450,14 +450,18 @@ pub fn encode_integration_state_bytes(st: IntegrationState) -> Vec<u8> {
     std.bytes.of_str(out)
 }
 
-pub fn save_integration_state_to(st: IntegrationState, path: str) -> bool needs { std.sys.Fs } {
+pub fn save_integration_state_staged(st: IntegrationState, path: str) -> AtomicWriteOutcome needs { std.sys.Fs } {
     let parent = try { std.path.parent(path)? } catch { std.NotFound { .. } => "" }
     if !parent.is_empty() {
-        let _ = try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => return false }
+        let _ = try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => return .FailedBeforePublish }
     }
     let out = std.json.encode(st)
     out.push("\n")
-    try { std.sys.write_text(path, out)?; true } catch { std.sys.IoError { .. } => false }
+    write_atomic_text_staged(path, out)
+}
+
+pub fn save_integration_state_to(st: IntegrationState, path: str) -> bool needs { std.sys.Fs } {
+    save_integration_state_staged(st, path) is .Committed
 }
 
 pub fn is_package_install_in(exe_dir: str, sys_toggle: str, sys_share: str) -> bool needs { std.sys.Fs } {
@@ -583,18 +587,45 @@ pub fn gnome_bridge_disk_state() -> str needs { std.sys.Env, std.sys.Fs, std.sys
     "installed"
 }
 
-/// True when the on-disk GNOME bridge extension (`extension.js`) already contains the v2
-/// target-aware D-Bus interface (`InsertTextForTarget`).
+/// True when the on-disk GNOME bridge extension (`extension.js` + `bridge_impl.js`) already
+/// contains the v2 target-aware D-Bus interface (`InsertTextForTarget`).
 pub fn gnome_bridge_disk_is_v2() -> bool needs { std.sys.Env, std.sys.Fs } {
-    let ext_js = std.path.join(
-        std.path.join(std.path.join(std.path.join(xdg_data_root(), "gnome-shell"), "extensions"), BRIDGE_UUID),
-        "extension.js",
-    )
-    let raw = try { std.sys.Fs.read_text(ext_js)? } catch {
+    let ext_dir = std.path.join(std.path.join(std.path.join(xdg_data_root(), "gnome-shell"), "extensions"), BRIDGE_UUID)
+    let raw = try { std.sys.Fs.read_text(std.path.join(ext_dir, "extension.js"))? } catch {
         std.sys.IoError { .. } => return false,
         std.Malformed { .. } => return false,
     }
-    raw.contains("InsertTextForTarget")
+    if !raw.contains("InsertTextForTarget") {
+        return false
+    }
+    let impl_raw = try { std.sys.Fs.read_text(std.path.join(ext_dir, "bridge_impl.js"))? } catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    impl_raw.contains("InsertTextForTarget")
+}
+
+/// Human-facing `--doctor` recommendation for a GNOME bridge state + on-disk v2 status (P2-E).
+pub fn gnome_bridge_doctor_recommendation(bridge_st: str, bridge_disk_v2: bool, sess_t: str) -> str {
+    if bridge_st == "pending_login" || bridge_st == "outdated" {
+        if bridge_disk_v2 {
+            return "Log out and back in once to activate the updated GNOME Shell bridge (Emocon is usable now)"
+        }
+        return "Run `emocon --install-bridge` to update the GNOME Shell bridge files to v2, then log out and back in once"
+    }
+    if bridge_st == "partial" {
+        return "GNOME Shell bridge v2 is only partially capable (check GNOME Shell logs or log out and back in)"
+    }
+    if bridge_st == "not_installed" && sess_t == "wayland" {
+        return "Run `emocon --setup` or `emocon --install-bridge` to install the GNOME Wayland bridge"
+    }
+    if bridge_st == "disabled" {
+        return "GNOME bridge extension is currently disabled in GNOME Shell (re-enable via Extensions app or `gnome-extensions enable emocon-bridge@emocon` if desired)"
+    }
+    if bridge_st == "user_extensions_disabled" {
+        return "GNOME user extensions are globally disabled (enable user extensions in GNOME Extensions for Wayland auto-paste)"
+    }
+    ""
 }
 
 @derive(std.Json)
@@ -1255,7 +1286,7 @@ pub fn install_launcher_and_shortcut_checked(
                     return SysResult { ok: false, msg: "Failed to read Emocon SVG icon asset" }
                 }
                 let wi_ok = try { std.sys.Fs.write(icon_dst, svg)?; true } catch { std.sys.IoError { .. } => false }
-                if !wi_ok {
+                if !wi_ok || !run_prog_checked2("chmod", "0644", icon_dst).ok {
                     return SysResult { ok: false, msg: "Failed to install emocon.svg icon" }
                 }
                 st.created_icon = true
@@ -1263,7 +1294,7 @@ pub fn install_launcher_and_shortcut_checked(
             }
             let desk_txt = build_desktop_entry(user_toggle)
             let wd_ok = try { std.sys.write_text(desk_path, desk_txt)?; true } catch { std.sys.IoError { .. } => false }
-            if !wd_ok {
+            if !wd_ok || !run_prog_checked2("chmod", "0644", desk_path).ok {
                 return SysResult { ok: false, msg: "Failed to write emocon.desktop launcher" }
             }
             st.created_desktop = true
@@ -1273,13 +1304,13 @@ pub fn install_launcher_and_shortcut_checked(
         if run_gsettings {
             let cur = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
             if !cur.ok || cur.out.is_empty() {
-                let _ = save_integration_state_to(st, st_path)
-                return SysResult { ok: false, msg: "Failed to read GNOME custom-keybindings (gsettings unavailable)" }
+                let wrote_b: Vec<u8> = if save_integration_state_staged(st, st_path) is .FailedBeforePublish { [] } else { encode_integration_state_bytes(st) }
+                return SysResult { ok: false, msg: "Failed to read GNOME custom-keybindings (gsettings unavailable)", written_integration_bytes: move wrote_b }
             }
             if !slot_safe_to_write(GNOME_KB_PERIOD, st.installed_main_cmd, false)
                 || !slot_safe_to_write(GNOME_KB_SEMICOLON, st.installed_main_cmd, false) {
-                let _ = save_integration_state_to(st, st_path)
-                return SysResult { ok: false, msg: "Refusing to overwrite non-Emocon GNOME custom keybinding slot" }
+                let wrote_b: Vec<u8> = if save_integration_state_staged(st, st_path) is .FailedBeforePublish { [] } else { encode_integration_state_bytes(st) }
+                return SysResult { ok: false, msg: "Refusing to overwrite non-Emocon GNOME custom keybinding slot", written_integration_bytes: move wrote_b }
             }
             let list_val = gsettings_list_add(cur.out, GNOME_KB_PERIOD, false)
             list_val = gsettings_list_add(list_val, GNOME_KB_SEMICOLON, false)
@@ -1301,19 +1332,28 @@ pub fn install_launcher_and_shortcut_checked(
                     st.bound_main_shortcuts = true
                     st.installed_main_cmd = cmd_plain
                 }
-                let _ = save_integration_state_to(st, st_path)
-                return SysResult { ok: false, msg: "Failed to configure GNOME Super+. / Super+; shortcuts" }
+                let wrote_b: Vec<u8> = if save_integration_state_staged(st, st_path) is .FailedBeforePublish { [] } else { encode_integration_state_bytes(st) }
+                return SysResult { ok: false, msg: "Failed to configure GNOME Super+. / Super+; shortcuts", written_integration_bytes: move wrote_b }
             }
             st.bound_main_shortcuts = true
             st.installed_main_cmd = cmd_plain
         }
-        if !save_integration_state_to(st, st_path) {
-            return SysResult { ok: false, msg: "Failed to persist Emocon integration state" }
-        }
-        return SysResult {
-            ok: true,
-            msg: "Super+. / Super+; shortcut enabled ✓",
-            written_integration_bytes: encode_integration_state_bytes(st),
+        let int_bytes = encode_integration_state_bytes(st)
+        match save_integration_state_staged(st, st_path) {
+            .Committed => return SysResult {
+                ok: true,
+                msg: "Super+. / Super+; shortcut enabled ✓",
+                written_integration_bytes: move int_bytes,
+            },
+            .PublishedSyncDirFailed => return SysResult {
+                ok: false,
+                msg: "Failed to durably sync Emocon integration state",
+                written_integration_bytes: move int_bytes,
+            },
+            .FailedBeforePublish => return SysResult {
+                ok: false,
+                msg: "Failed to persist Emocon integration state",
+            },
         }
     }
 

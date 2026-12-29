@@ -1721,10 +1721,10 @@ pub fn purge_trashed_gif(dir: str, mut idx: GifIndex, id: str) needs { std.sys.F
     }
 }
 
-pub fn empty_gif_trash(dir: str, mut idx: GifIndex) -> bool needs { std.sys.Fs } {
+pub fn empty_gif_trash(dir: str, mut idx: GifIndex) -> TrashEmptyOutcome needs { std.sys.Fs } {
     let pre = read_gif_index_checked(dir)
     if !(pre.state is .Valid || pre.state is .EmptyNew) {
-        return false
+        return .IndexError
     }
     if pre.state is .Valid {
         idx = move pre.index
@@ -1742,16 +1742,17 @@ pub fn empty_gif_trash(dir: str, mut idx: GifIndex) -> bool needs { std.sys.Fs }
     match write_gif_index_staged(dir, idx) {
         .Committed => {
             retire_gif_pending_evictions(dir, mut idx)
-            true
+            if idx.pending_evictions.is_empty() { .Emptied } else { .UnlinkPending }
         },
         .FailedBeforePublish => {
             idx.trash = move prev_trash
             idx.pending_evictions = move prev_pending
-            false
+            .IndexError
         },
         .PublishedSyncDirFailed => {
             let rec = read_gif_index_checked(dir)
-            if rec.state is .Valid { idx = move rec.index; true } else { false }
+            if rec.state is .Valid { idx = move rec.index }
+            if idx.pending_evictions.is_empty() { .Emptied } else { .UnlinkPending }
         },
     }
 }

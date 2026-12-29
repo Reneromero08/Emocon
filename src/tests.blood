@@ -4382,9 +4382,9 @@ test "astra_final_five_gates_and_fault_injection" {
         let (fck, fcp) = reply_to_str(handle_host_cmd(cat, mut fbdb_cfg, mut c_empty, mut g_mem, mut undo_1, fbdb_p, clip_dir, gif_dir, "CONFIRM_LEGACY_GIF_KEY\tgiphy"))
         assert fck == "GIF_PROVIDER_STATE" && fcp.starts_with("giphy\t0\t1\t") && fcp.ends_with("\t0")
         assert fbdb_cfg.giphy_api_key == "SYNTH_FBDB_KEY" && fbdb_cfg.giphy_key_confirmed && fbdb_cfg.klipy_api_key.is_empty()
-        // Dual-provider schema-2: confirmed GIPHY + unconfirmed duplicate legacy KLIPY survives 2 save/reload cycles!
+        // Dual-provider schema-3: confirmed GIPHY + unconfirmed duplicate legacy KLIPY survives 2 save/reload cycles!
         let dual_p = std.path.join(base, "dual_cfg.json")
-        let _ = try { std.sys.write_text(dual_p, "{\"gif_provider\":\"giphy\",\"gif_api_key\":\"SYNTH_PEND_K\",\"klipy_api_key\":\"SYNTH_PEND_K\",\"giphy_api_key\":\"SYNTH_CONF_G\",\"giphy_key_confirmed\":true,\"klipy_key_confirmed\":false,\"gif_key_schema\":2}\n")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(dual_p, "{\"gif_provider\":\"giphy\",\"gif_api_key\":\"SYNTH_PEND_K\",\"klipy_api_key\":\"SYNTH_PEND_K\",\"giphy_api_key\":\"SYNTH_CONF_G\",\"giphy_key_confirmed\":true,\"klipy_key_confirmed\":false,\"gif_key_schema\":3}\n")? } catch { std.sys.IoError { .. } => () }
         let d1 = load_config_from(dual_p)
         assert active_gif_api_key(d1) == "SYNTH_CONF_G" && has_pending_legacy_gif_key(d1) && d1.gif_api_key == "SYNTH_PEND_K"
         let _ = try { save_config_to(d1, dual_p)? } catch { std.sys.IoError { .. } => () }
@@ -4524,26 +4524,26 @@ test "astra_final_five_gates_and_fault_injection" {
         let nre_p = std.path.join(base, "no_reassignment.json")
         let _ = try { std.sys.write_text(nre_p, "{\"gif_provider\":\"giphy\",\"klipy_api_key\":\"K_PEND_STAY\",\"giphy_api_key\":\"G_PEND_TEMP\"}\n")? } catch { std.sys.IoError { .. } => () }
         let nre_c = load_config_from(nre_p)
-        assert nre_c.gif_key_schema == 2
+        assert nre_c.gif_key_schema == 3
         let (nr1k, _) = reply_to_str(handle_host_cmd(cat, mut nre_c, mut c_empty, mut g_mem, mut undo_1, nre_p, clip_dir, gif_dir, "CONFIRM_LEGACY_GIF_KEY\tgiphy"))
         assert nr1k == "GIF_PROVIDER_STATE" && nre_c.giphy_key_confirmed && !nre_c.klipy_key_confirmed
         let (nr2k, _) = reply_to_str(handle_host_cmd(cat, mut nre_c, mut c_empty, mut g_mem, mut undo_1, nre_p, clip_dir, gif_dir, "SET_GIF_PROVIDER_KEY\tgiphy\t"))
         assert nr2k == "GIF_PROVIDER_STATE" && nre_c.giphy_api_key.is_empty() && nre_c.klipy_api_key == "K_PEND_STAY"
-        // Reload from disk -> schema=2 keeps K_PEND_STAY strictly in KLIPY slot (never demotes to gif_api_key)!
+        // Reload from disk -> schema=3 keeps K_PEND_STAY strictly in KLIPY slot (never demotes to gif_api_key)!
         let nre_re = load_config_from(nre_p)
-        assert nre_re.gif_key_schema == 2 && nre_re.klipy_api_key == "K_PEND_STAY" && nre_re.gif_api_key.is_empty()
+        assert nre_re.gif_key_schema == 3 && nre_re.klipy_api_key == "K_PEND_STAY" && nre_re.gif_api_key.is_empty()
         let (nr3k, nr3p) = reply_to_str(handle_host_cmd(cat, mut nre_re, mut c_empty, mut g_mem, mut undo_1, nre_p, clip_dir, gif_dir, "CONFIRM_LEGACY_GIF_KEY\tgiphy"))
         assert nr3k == "STATUS" && nr3p.contains("switch to KLIPY")
         assert nre_re.giphy_api_key.is_empty() && !nre_re.giphy_key_confirmed && nre_re.klipy_api_key == "K_PEND_STAY" && !nre_re.klipy_key_confirmed
         let (nr4k, nr4p) = reply_to_str(handle_host_cmd(cat, mut nre_re, mut c_empty, mut g_mem, mut undo_1, nre_p, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t3\t0"))
         assert nr4k == "STATUS" && !nr4p.contains("K_PEND_STAY")
 
-        // P1-2 (intermediate 5054b28 upgrade): pre-schema-2 `klipy_key_confirmed: true` without
-        // `gif_key_schema: 2` MUST require renewed explicit confirmation (ZERO auto-activation)!
+        // P1-2 (intermediate 5054b28 upgrade): pre-schema-3 `klipy_key_confirmed: true` without
+        // `gif_key_schema: 3` MUST require renewed explicit confirmation (ZERO auto-activation)!
         let inter_p = std.path.join(base, "inter_5054_inferred.json")
         let _ = try { std.sys.write_text(inter_p, "{\"gif_provider\":\"klipy\",\"klipy_api_key\":\"INFERRED_5054_K\",\"klipy_key_confirmed\":true,\"giphy_api_key\":\"\",\"giphy_key_confirmed\":false}\n")? } catch { std.sys.IoError { .. } => () }
         let inter_c = load_config_from(inter_p)
-        assert inter_c.gif_key_schema == 2 && !inter_c.klipy_key_confirmed && active_gif_api_key(inter_c).is_empty() && has_pending_legacy_gif_key(inter_c)
+        assert inter_c.gif_key_schema == 3 && !inter_c.klipy_key_confirmed && active_gif_api_key(inter_c).is_empty() && has_pending_legacy_gif_key(inter_c)
         assert inter_c.klipy_api_key == "INFERRED_5054_K" && inter_c.gif_api_key.is_empty()
         let (iqk, iqp) = reply_to_str(handle_host_cmd(cat, mut inter_c, mut c_empty, mut g_mem, mut undo_1, inter_p, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t4\t0"))
         assert iqk == "STATUS" && !iqp.contains("INFERRED_5054_K")
@@ -4553,14 +4553,14 @@ test "astra_final_five_gates_and_fault_injection" {
         let inter_rem_p = std.path.join(base, "inter_5054_removed.json")
         let _ = try { std.sys.write_text(inter_rem_p, "{\"gif_provider\":\"giphy\",\"klipy_api_key\":\"PEND_5054_K\",\"klipy_key_confirmed\":false,\"giphy_api_key\":\"\",\"giphy_key_confirmed\":false}\n")? } catch { std.sys.IoError { .. } => () }
         let inter_rem = load_config_from(inter_rem_p)
-        assert inter_rem.gif_key_schema == 2 && inter_rem.klipy_api_key == "PEND_5054_K" && inter_rem.gif_api_key.is_empty()
+        assert inter_rem.gif_key_schema == 3 && inter_rem.klipy_api_key == "PEND_5054_K" && inter_rem.gif_api_key.is_empty()
         let (irk, irp) = reply_to_str(handle_host_cmd(cat, mut inter_rem, mut c_empty, mut g_mem, mut undo_1, inter_rem_p, clip_dir, gif_dir, "CONFIRM_LEGACY_GIF_KEY\tgiphy"))
         assert irk == "STATUS" && irp.contains("switch to KLIPY")
         assert inter_rem.giphy_api_key.is_empty() && !inter_rem.giphy_key_confirmed && inter_rem.klipy_api_key == "PEND_5054_K" && !inter_rem.klipy_key_confirmed
 
         // Confirming GIPHY when GIPHY is ALREADY confirmed and a pending generic gif_api_key exists MUST refuse overwrite!
         let ov_p = std.path.join(base, "refuse_overwrite.json")
-        let _ = try { std.sys.write_text(ov_p, "{\"gif_provider\":\"giphy\",\"gif_api_key\":\"LEG_OTHER\",\"giphy_api_key\":\"KEEP_G\",\"giphy_key_confirmed\":true,\"gif_key_schema\":2}\n")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(ov_p, "{\"gif_provider\":\"giphy\",\"gif_api_key\":\"LEG_OTHER\",\"giphy_api_key\":\"KEEP_G\",\"giphy_key_confirmed\":true,\"gif_key_schema\":3}\n")? } catch { std.sys.IoError { .. } => () }
         let ov_c = load_config_from(ov_p)
         let (ovk, ovp) = reply_to_str(handle_host_cmd(cat, mut ov_c, mut c_empty, mut g_mem, mut undo_1, ov_p, clip_dir, gif_dir, "CONFIRM_LEGACY_GIF_KEY\tgiphy"))
         assert ovk == "STATUS" && ovp.contains("already has a confirmed") && ov_c.giphy_api_key == "KEEP_G" && ov_c.gif_api_key == "LEG_OTHER"
@@ -4819,7 +4819,7 @@ test "astra_final_five_gates_and_fault_injection" {
         let _ = try { std.sys.Fs.write(int_rb_p, int_orig)? } catch { std.sys.IoError { .. } => () }
         let snap_int1 = snapshot_doctor_file(int_rb_p)
         let _ = try { std.sys.Fs.write(int_rb_p, int_conc)? } catch { std.sys.IoError { .. } => () }
-        rollback_doctor_file(int_rb_p, snap_int1, int_gen, 420u16, "0644")
+        rollback_doctor_file(int_rb_p, snap_int1, int_gen, 384u16, "0600")
         let int_after = try { std.sys.Fs.read(int_rb_p)? } catch { std.sys.IoError { .. } => [] }
         assert int_after == int_conc
 
@@ -4999,6 +4999,242 @@ test "astra_final_five_gates_and_fault_injection" {
             assert still_b == conc_b
         }
     }
+}
+
+test "final_delta_p1_p2_regressions" {
+    let cat_shared = provide { std.sys.Host } {
+        try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+    }
+    provide { std.sys.Host, EmoconHost } {
+        let base = std.path.join(std.sys.temp_dir(), "emocon-test-final-delta")
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(base)? } catch { std.sys.IoError { .. } => () }
+        let cat = cat_shared
+        let clip_dir = std.path.join(base, "clip")
+        let gif_dir = std.path.join(base, "gifs")
+        let cfg_path = std.path.join(base, "config.json")
+        let _ = try { std.sys.Fs.make_dir_all(clip_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(gif_dir)? } catch { std.sys.IoError { .. } => () }
+        let cfg = sanitize_config(Config {})
+        let c_empty = ClipIndex {}
+        let g_mem = GifIndex {}
+        let undo_1 = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+
+        // P1-B (multi-build c3594a4 resaved schema-2 profile): inferred confirmation resaved under
+        // schema 2 MUST be reset on upgrade to schema 3 (ZERO auto-activation / ZERO GIF_HTTP_SEARCH)!
+        let c359_p = std.path.join(base, "inter_c359_schema2.json")
+        let _ = try { std.sys.write_text(c359_p, "{\"gif_provider\":\"klipy\",\"klipy_api_key\":\"RESAVED_C359_K\",\"klipy_key_confirmed\":true,\"giphy_api_key\":\"\",\"giphy_key_confirmed\":false,\"gif_key_schema\":2}\n")? } catch { std.sys.IoError { .. } => () }
+        let c359_c = load_config_from(c359_p)
+        assert c359_c.gif_key_schema == 3 && !c359_c.klipy_key_confirmed && active_gif_api_key(c359_c).is_empty() && has_pending_legacy_gif_key(c359_c)
+        assert c359_c.klipy_api_key == "RESAVED_C359_K" && c359_c.gif_api_key.is_empty()
+        let (c3qk, c3qp) = reply_to_str(handle_host_cmd(cat, mut c359_c, mut c_empty, mut g_mem, mut undo_1, c359_p, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t5\t0"))
+        assert c3qk == "STATUS" && !c3qp.contains("RESAVED_C359_K")
+
+        // P1-C (already-demoted generic gif_api_key under schema 2): requires explicit reassignment
+        // with clear disclosure that original provider is unknown!
+        let dem_p = std.path.join(base, "inter_c359_demoted.json")
+        let _ = try { std.sys.write_text(dem_p, "{\"gif_provider\":\"giphy\",\"gif_api_key\":\"DEMOTED_C359_KEY\",\"gif_key_schema\":2}\n")? } catch { std.sys.IoError { .. } => () }
+        let dem_c = load_config_from(dem_p)
+        assert dem_c.gif_key_schema == 3 && active_gif_api_key(dem_c).is_empty() && has_pending_legacy_gif_key(dem_c)
+        let (dck, dcp) = reply_to_str(handle_host_cmd(cat, mut dem_c, mut c_empty, mut g_mem, mut undo_1, dem_p, clip_dir, gif_dir, "CONFIRM_LEGACY_GIF_KEY\tgiphy"))
+        assert dck == "GIF_PROVIDER_STATE" && dcp.contains("original provider unknown") && dem_c.gif_key_schema == 3 && dem_c.giphy_api_key == "DEMOTED_C359_KEY" && dem_c.giphy_key_confirmed
+
+        // P2-A (changed-bytes .Present + .Missing concurrent chmod protection)
+        let rb_dir = std.path.join(base, "rb_p2a")
+        let _ = try { std.sys.Fs.make_dir_all(rb_dir)? } catch { std.sys.IoError { .. } => () }
+        let rb_tog = std.path.join(rb_dir, "emocon-toggle")
+        let owned_b = std.bytes.of_str("#!/usr/bin/env bash\necho emocon-v1\n")
+        let newer_b = std.bytes.of_str("#!/usr/bin/env bash\necho emocon-v2\n")
+        let _ = try { std.sys.Fs.write(rb_tog, owned_b)? } catch { std.sys.IoError { .. } => () }
+        let ch700 = std.sys.command("chmod"); std.sys.arg(mut ch700, "0700"); std.sys.arg(mut ch700, rb_tog)
+        let ch700_ok = try { let _ = std.sys.Process.run(ch700)?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+        if ch700_ok {
+            let snap_diff = snapshot_doctor_file(rb_tog)
+            let _ = try { std.sys.Fs.write(rb_tog, newer_b)? } catch { std.sys.IoError { .. } => () }
+            let ch600_d = std.sys.command("chmod"); std.sys.arg(mut ch600_d, "0600"); std.sys.arg(mut ch600_d, rb_tog)
+            let _ = try { let _ = std.sys.Process.run(ch600_d)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
+            rollback_doctor_file(rb_tog, snap_diff, newer_b, 493u16, "0755")
+            let st_diff_c = try { Option.Some(std.sys.Fs.lstat(rb_tog)?) } catch { std.sys.IoError { .. } => .None }
+            if st_diff_c is .Some(stdf) {
+                assert (stdf.mode & 511u16) == 384u16
+            }
+            assert (try { std.sys.Fs.read(rb_tog)? } catch { std.sys.IoError { .. } => [] }) == newer_b
+            let ch755_d = std.sys.command("chmod"); std.sys.arg(mut ch755_d, "0755"); std.sys.arg(mut ch755_d, rb_tog)
+            let _ = try { let _ = std.sys.Process.run(ch755_d)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
+            rollback_doctor_file(rb_tog, snap_diff, newer_b, 493u16, "0755")
+            let st_diff_r = try { Option.Some(std.sys.Fs.lstat(rb_tog)?) } catch { std.sys.IoError { .. } => .None }
+            if st_diff_r is .Some(stdr) {
+                assert (stdr.mode & 511u16) == 448u16
+            }
+            assert (try { std.sys.Fs.read(rb_tog)? } catch { std.sys.IoError { .. } => [] }) == owned_b
+
+            let rb_new = std.path.join(rb_dir, "emocon-new-toggle")
+            let snap_miss = snapshot_doctor_file(rb_new)
+            assert snap_miss is .Missing
+            let _ = try { std.sys.Fs.write(rb_new, newer_b)? } catch { std.sys.IoError { .. } => () }
+            let ch600_n = std.sys.command("chmod"); std.sys.arg(mut ch600_n, "0600"); std.sys.arg(mut ch600_n, rb_new)
+            let _ = try { let _ = std.sys.Process.run(ch600_n)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
+            rollback_doctor_file(rb_new, snap_miss, newer_b, 493u16, "0755")
+            assert (try { std.sys.Fs.exists(rb_new)? } catch { std.sys.IoError { .. } => false })
+            let ch755_n = std.sys.command("chmod"); std.sys.arg(mut ch755_n, "0755"); std.sys.arg(mut ch755_n, rb_new)
+            let _ = try { let _ = std.sys.Process.run(ch755_n)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
+            rollback_doctor_file(rb_new, snap_miss, newer_b, 493u16, "0755")
+            assert !(try { std.sys.Fs.exists(rb_new)? } catch { std.sys.IoError { .. } => true })
+        }
+
+        // P2-C: Pinned P + unpinned B + orphan A -> Clear exposes Rebuild despite .Valid index,
+        // subsequent VIEW keeps Rebuild exposed, Rebuild reconciles A while PRESERVING pinned P,
+        // and second Clear deletes A while keeping pinned P with 0 unindexed files remaining!
+        let p2c_dir = std.path.join(base, "pinned_orphan_clear")
+        let _ = try { std.sys.Fs.make_dir_all(p2c_dir)? } catch { std.sys.IoError { .. } => () }
+        let p2c_idx = ClipIndex {}
+        assert ingest_clip_text_with_budget(p2c_dir, mut p2c_idx, "PINNED_KEEP_P", 25, MAX_CLIP_CACHE_BYTES)
+        let p2c_pin_id = p2c_idx.items[0].id.clone()
+        assert set_clip_pin_state(p2c_dir, mut p2c_idx, p2c_pin_id, .Some(true), 25, MAX_CLIP_CACHE_BYTES)
+        assert ingest_clip_text_with_budget(p2c_dir, mut p2c_idx, "UNPINNED_DROP_B", 25, MAX_CLIP_CACHE_BYTES)
+        let p2c_orph_txt = "PINNED_CASE_ORPHAN_A"
+        let p2c_orph_id = fnv1a_hex(std.bytes.of_str(p2c_orph_txt))
+        let _ = try { std.sys.write_text(clip_file_path(p2c_dir, p2c_orph_id), p2c_orph_txt)? } catch { std.sys.IoError { .. } => () }
+        let undo_p2c = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+        let out_p1 = dispatch_host_cmd_with_health(cat, mut cfg, mut p2c_idx, mut g_mem, mut undo_p2c, cfg_path, p2c_dir, gif_dir, "CLIP_CLEAR", true, base)
+        let (p1k, p1p) = reply_to_str(out_p1.primary)
+        let (p1hk, p1hp) = reply_to_str(out_p1.health)
+        assert p1k == "CONFIG" && p1p.contains("clip_index_damaged=1") && p1p.contains("unindexed") && p1hk == "INDEX_HEALTH" && p1hp == "0\t1" && !undo_p2c.clip_index_trusted
+        let _ = handle_host_cmd(cat, mut cfg, mut p2c_idx, mut g_mem, mut undo_p2c, cfg_path, p2c_dir, gif_dir, "VIEW\tsnippets\tAll\t\t0")
+        assert !undo_p2c.clip_index_trusted
+        let out_p2 = dispatch_host_cmd_with_health(cat, mut cfg, mut p2c_idx, mut g_mem, mut undo_p2c, cfg_path, p2c_dir, gif_dir, "CLIP_RECOVER_INDEX", true, base)
+        let (p2k, p2p) = reply_to_str(out_p2.primary)
+        assert p2k == "CONFIG" && p2p.contains("clip_index_damaged=0") && p2p.contains("Reconciled") && undo_p2c.clip_index_trusted
+        assert p2c_idx.items.len() == 2 && is_clip_pinned(p2c_idx, p2c_pin_id) && !is_clip_pinned(p2c_idx, p2c_orph_id)
+        let (p3k, p3p) = reply_to_str(handle_host_cmd(cat, mut cfg, mut p2c_idx, mut g_mem, mut undo_p2c, cfg_path, p2c_dir, gif_dir, "CLIP_CLEAR"))
+        assert p3k == "STATUS" && p3p.contains("cleared") && p2c_idx.items.len() == 1 && is_clip_pinned(p2c_idx, p2c_pin_id)
+        assert !(try { std.sys.Fs.exists(clip_file_path(p2c_dir, p2c_orph_id))? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.exists(clip_file_path(p2c_dir, p2c_pin_id))? } catch { std.sys.IoError { .. } => false })
+        assert check_unindexed_clip_payloads(p2c_dir, p2c_idx) is .Some(false)
+
+        // P2-E: GNOME doctor guidance checks on-disk v2 status in BOTH `pending_login` AND `outdated`!
+        assert gnome_bridge_doctor_recommendation("pending_login", false, "wayland").contains("--install-bridge")
+        assert gnome_bridge_doctor_recommendation("pending_login", true, "wayland").contains("Log out and back in")
+        assert gnome_bridge_doctor_recommendation("outdated", false, "wayland").contains("--install-bridge")
+        assert gnome_bridge_doctor_recommendation("outdated", true, "wayland").contains("Log out and back in")
+
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+    }
+
+    // P1-A: Deterministic SimFs `meta_eio_at` sweep on `clear_clip_history_checked` with
+    // unpinned B + orphan A proves final `Fs.list(dir)` IoError NEVER returns `ok: true`!
+    let saw_unverified_list_err = false
+    for k in 1..25 {
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            let _ = try { std.sys.Fs.make_dir_all("/sim_p1a")? } catch { std.sys.IoError { .. } => () }
+            let cl_idx = ClipIndex {}
+            assert ingest_clip_text_with_budget("/sim_p1a", mut cl_idx, "Indexed B", 25, MAX_CLIP_CACHE_BYTES)
+            let orph_txt = "ORPHAN_SECRET_P1A"
+            let orph_id = fnv1a_hex(std.bytes.of_str(orph_txt))
+            let _ = try { std.sys.write_text(clip_file_path("/sim_p1a", orph_id), orph_txt)? } catch { std.sys.IoError { .. } => () }
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: k })
+            let cr = clear_clip_history_checked("/sim_p1a", mut cl_idx)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            assert !cr.ok
+            if cr.msg.contains("couldn't verify") {
+                saw_unverified_list_err = true
+            }
+        }
+    }
+    assert saw_unverified_list_err
+
+    // P2-B: Deterministic SimFs `eio_at` sweep on `save_integration_state_staged` proves
+    // post-rename `SyncDir` failure returns `.PublishedSyncDirFailed` with new bytes on disk!
+    let saw_int_syncdir_published = false
+    for k in 1..20 {
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            let int_p = "/sim_int/integration.json"
+            let old_st = IntegrationState { install_kind: "user", created_toggle: false }
+            let new_st = IntegrationState { install_kind: "user", created_toggle: true, toggle_hash: "abc123" }
+            assert save_integration_state_staged(old_st, int_p) is .Committed
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
+            let out = save_integration_state_staged(new_st, int_p)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            if out is .PublishedSyncDirFailed {
+                saw_int_syncdir_published = true
+                let disk_b = try { std.sys.Fs.read(int_p)? } catch { std.sys.IoError { .. } => [] }
+                assert disk_b == encode_integration_state_bytes(new_st)
+            }
+        }
+    }
+    assert saw_int_syncdir_published
+
+    // P2-D: Deterministic SimFs `meta_eio_at` sweep on `empty_clip_trash` and `empty_gif_trash`
+    // proves physical unlink failure leaves pending_evictions non-empty, returns `false`, and
+    // bridge commands NEVER report "Trash emptied ✓" while payload files remain on disk!
+    let saw_clip_trash_unlink_fail = false
+    for k in 1..80 {
+        provide { std.sys.Host, EmoconHost } {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let _ = try { std.sys.Fs.make_dir_all("/sim_ct")? } catch { std.sys.IoError { .. } => () }
+                let ct_idx = ClipIndex {}
+                assert ingest_clip_text_with_budget("/sim_ct", mut ct_idx, "TRASH_SECRET_CLIP", 25, MAX_CLIP_CACHE_BYTES)
+                let tid = ct_idx.items[0].id.clone()
+                assert trash_clip_item("/sim_ct", mut ct_idx, tid)
+                let cfg_t = sanitize_config(Config {})
+                let g_t = GifIndex {}
+                let undo_t = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+                let _ = try { save_config_to(cfg_t, "/sim_ct/config.json")? } catch { std.sys.IoError { .. } => () }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: k })
+                let rep = handle_host_cmd(cat_shared, mut cfg_t, mut ct_idx, mut g_t, mut undo_t, "/sim_ct/config.json", "/sim_ct", "/sim_ct/gifs", "TRASH_EMPTY")
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                let (rk, rp) = reply_to_str(rep)
+                let still_exists = try { std.sys.Fs.exists(clip_file_path("/sim_ct", tid))? } catch { std.sys.IoError { .. } => true }
+                if still_exists {
+                    assert !rp.contains("Trash emptied")
+                }
+                if rk == "STATUS" && rp.contains("could not be deleted from disk yet") {
+                    saw_clip_trash_unlink_fail = true
+                    assert !ct_idx.pending_evictions.is_empty() && still_exists
+                }
+            }
+        }
+    }
+    assert saw_clip_trash_unlink_fail
+
+    let saw_gif_trash_unlink_fail = false
+    for k in 1..80 {
+        provide { std.sys.Host, EmoconHost } {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let _ = try { std.sys.Fs.make_dir_all("/sim_gt")? } catch { std.sys.IoError { .. } => () }
+                let src_g = "/sim_gt/src.gif"
+                let raw_g: Vec<u8> = [
+                    71u8, 73u8, 70u8, 56u8, 57u8, 97u8, 1u8, 0u8, 1u8, 0u8, 128u8, 0u8, 0u8,
+                    255u8, 0u8, 0u8, 0u8, 0u8, 0u8, 44u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 1u8, 0u8, 0u8,
+                    2u8, 2u8, 68u8, 1u8, 0u8, 59u8,
+                ]
+                let _ = try { std.sys.Fs.write(src_g, raw_g)? } catch { std.sys.IoError { .. } => () }
+                let gt_idx = GifIndex {}
+                let gr = ingest_gif_file_checked("/sim_gt", mut gt_idx, src_g, "TrashG", "Reactions", [], "", false)
+                assert gr.ok && trash_gif_item("/sim_gt", mut gt_idx, gr.id)
+                let cfg_t = sanitize_config(Config {})
+                let c_t = ClipIndex {}
+                let undo_t = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: k })
+                let rep = handle_host_cmd(cat_shared, mut cfg_t, mut c_t, mut gt_idx, mut undo_t, "/sim_gt/config.json", "/sim_gt/clip", "/sim_gt", "GIF_TRASH_EMPTY")
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                let (rk, rp) = reply_to_str(rep)
+                let still_exists = try { std.sys.Fs.exists(gif_file_path("/sim_gt", gr.id))? } catch { std.sys.IoError { .. } => true }
+                if still_exists {
+                    assert !rp.contains("GIF Trash emptied")
+                }
+                if rk == "STATUS" && rp.contains("could not be deleted from disk yet") {
+                    saw_gif_trash_unlink_fail = true
+                    assert !gt_idx.pending_evictions.is_empty() && still_exists
+                }
+            }
+        }
+    }
+    assert saw_gif_trash_unlink_fail
 }
 
 test "emoji_font_zero_tofu" {

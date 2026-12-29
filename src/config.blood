@@ -157,12 +157,12 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     if cfg.giphy_api_key.is_empty() {
         cfg.giphy_key_confirmed = false
     }
-    // Pre-schema-2 single-key migration (`32d4656 -> fbdb201` or `a07c03b` global-flag removal):
-    // when `gif_key_schema < 2`, `gif_api_key` is empty, neither per-provider flag is confirmed,
-    // and EXACTLY ONE slot is populated, demote that single ambiguous pre-schema-2 key into
+    // Pre-schema-3 single-key migration (`32d4656 -> fbdb201` or `a07c03b` global-flag removal):
+    // when `gif_key_schema < 3`, `gif_api_key` is empty, neither per-provider flag is confirmed,
+    // and EXACTLY ONE slot is populated, demote that single ambiguous pre-schema-3 key into
     // dormant generic `gif_api_key` so the user can explicitly assign it to KLIPY or GIPHY.
-    // Once upgraded (`gif_key_schema >= 2`), provider-specific slots NEVER move across providers!
-    if cfg.gif_key_schema < 2 {
+    // Once upgraded (`gif_key_schema >= 3`), provider-specific slots NEVER move across providers!
+    if cfg.gif_key_schema < 3 {
         let has_k = !cfg.klipy_api_key.is_empty()
         let has_g = !cfg.giphy_api_key.is_empty()
         if prov_recognized && cfg.gif_api_key.is_empty() && !cfg.klipy_key_confirmed && !cfg.giphy_key_confirmed {
@@ -174,7 +174,7 @@ pub fn sanitize_config(move cfg: Config) -> Config {
                 cfg.giphy_api_key = ""
             }
         }
-        cfg.gif_key_schema = 2
+        cfg.gif_key_schema = 3
     }
     if cfg.window_w is .Some(w) {
         cfg.window_w = .Some(std.num.clamp(w, 320, 1200))
@@ -396,17 +396,17 @@ pub fn inspect_config_from(p: str) -> ConfigLoadStatus needs { std.sys.Fs } {
         std.json.Bad { .. } => return .Malformed,
     }
     let had_per_prov_flags = raw.contains("\"klipy_key_confirmed\"") || raw.contains("\"giphy_key_confirmed\"")
-    if decoded.gif_key_schema < 2 && had_per_prov_flags {
-        // Pre-schema-2 intermediate profile (`c8ba3c9`/`5054b28`):
+    if decoded.gif_key_schema < 3 && (had_per_prov_flags || decoded.gif_key_schema == 2) {
+        // Pre-schema-3 intermediate profile (`c8ba3c9`/`5054b28`/`c3594a4`):
         // 1. Require renewed explicit per-provider confirmation (never trust inferred flags
-        //    converted from historical global `gif_keys_confirmed` — P1-2).
-        // 2. Preserve per-provider slot ownership (`gif_key_schema = 2` before `sanitize_config`)
+        //    converted from historical global `gif_keys_confirmed` — P1-B).
+        // 2. Preserve per-provider slot ownership (`gif_key_schema = 3` before `sanitize_config`)
         //    so a remaining pending slot after removing the opposite provider is NEVER demoted
         //    to generic `gif_api_key` (P1-3).
         decoded.klipy_key_confirmed = false
         decoded.giphy_key_confirmed = false
         decoded.gif_keys_confirmed = false
-        decoded.gif_key_schema = 2
+        decoded.gif_key_schema = 3
     }
     .Valid(sanitize_config(move decoded))
 }
@@ -855,7 +855,7 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
     decoded.klipy_key_confirmed = false
     decoded.giphy_key_confirmed = false
     decoded.gif_keys_confirmed = false
-    decoded.gif_key_schema = 2
+    decoded.gif_key_schema = 3
     let clean = sanitize_config(move decoded)
     // Preserve existing locally configured provider slots separately (if existing config is valid)
     if inspect_config_from(dst_cfg_path) is .Valid(existing) {

@@ -1047,7 +1047,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     gtk_box_append(GTK_BOX(go_box), gsaved_row);
 
     GtkWidget *gleg_row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-    GtkWidget *gleg_lbl = gtk_label_new("Legacy GIF key paused after upgrade — select its provider and confirm:");
+    GtkWidget *gleg_lbl = gtk_label_new("Legacy GIF key paused after upgrade (original provider unverified) — select its provider and confirm:");
     gtk_widget_add_css_class(gleg_lbl, "emocon-setting-desc");
     gtk_label_set_xalign(GTK_LABEL(gleg_lbl), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(gleg_lbl), TRUE);

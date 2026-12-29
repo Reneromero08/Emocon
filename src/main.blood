@@ -157,11 +157,21 @@ pub fn rollback_doctor_file(p: str, snap: DoctorFileSnap, expected_generated: Ve
                     }
                     return
                 }
-                // Only overwrite if Emocon itself wrote `expected_generated` (non-empty exact match)!
+                // Only overwrite if Emocon itself wrote `expected_generated` (non-empty exact match)
+                // AND current permissions still match `expected_mode` (preserving concurrent chmod — P2-A)!
                 if expected_generated.is_empty() || cur != expected_generated {
                     let wm = "emocon: warning: preserving concurrent modification in '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
                     write_stderr_line(wm)
                     return
+                }
+                if st_now is .Some(st) {
+                    let cur_perm = st.mode & 511u16
+                    let exp_perm = expected_mode & 511u16
+                    if exp_perm != 0 && cur_perm != exp_perm {
+                        let wm = "emocon: warning: preserving concurrent permission change on '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
+                        write_stderr_line(wm)
+                        return
+                    }
                 }
             }
             let wr_ok = try { std.sys.Fs.write(p, bytes)?; true } catch { std.sys.IoError { .. } => false }
@@ -174,13 +184,21 @@ pub fn rollback_doctor_file(p: str, snap: DoctorFileSnap, expected_generated: Ve
         },
         .Missing => {
             // Only remove a regular file that was absent before mutation if its current contents
-            // actually match the generated Emocon artifact — NEVER remove a concurrent user file or symlink!
+            // AND permissions still match the generated Emocon artifact — NEVER remove a concurrent
+            // user file, symlink, or file whose permissions were modified externally (P2-A)!
             if expected_generated.is_empty() {
                 return
             }
             let st_now = try { Option.Some(std.sys.Fs.lstat(p)?) } catch { std.sys.IoError { .. } => .None }
             if st_now is .Some(st) {
                 if !(st.kind is std.sys.FileKind.File) {
+                    return
+                }
+                let cur_perm = st.mode & 511u16
+                let exp_perm = expected_mode & 511u16
+                if exp_perm != 0 && cur_perm != exp_perm {
+                    let wm = "emocon: warning: preserving newly created '"; wm.push(p); wm.push("' with modified permissions during `--doctor --fix` rollback")
+                    write_stderr_line(wm)
                     return
                 }
             } else {
@@ -513,22 +531,9 @@ pub fn main() -> u8 {
                 recs.push("Saved clipboard payloads are preserved; use Settings → System → Rebuild Clipboard index to restore clip/index.json")
             }
             if gnome_s {
-                if bridge_st == "pending_login" {
-                    recs.push("Log out and back in once to activate the updated GNOME Shell bridge (Emocon is usable now)")
-                } else if bridge_st == "outdated" {
-                    if bridge_disk_v2 {
-                        recs.push("Log out and back in once to activate the updated GNOME Shell bridge (Emocon is usable now)")
-                    } else {
-                        recs.push("Run `emocon --install-bridge` to update the GNOME Shell bridge files to v2, then log out and back in once")
-                    }
-                } else if bridge_st == "partial" {
-                    recs.push("GNOME Shell bridge v2 is only partially capable (check GNOME Shell logs or log out and back in)")
-                } else if bridge_st == "not_installed" && sess_t == "wayland" {
-                    recs.push("Run `emocon --setup` or `emocon --install-bridge` to install the GNOME Wayland bridge")
-                } else if bridge_st == "disabled" {
-                    recs.push("GNOME bridge extension is currently disabled in GNOME Shell (re-enable via Extensions app or `gnome-extensions enable emocon-bridge@emocon` if desired)")
-                } else if bridge_st == "user_extensions_disabled" {
-                    recs.push("GNOME user extensions are globally disabled (enable user extensions in GNOME Extensions for Wayland auto-paste)")
+                let brec = gnome_bridge_doctor_recommendation(bridge_st, bridge_disk_v2, sess_t)
+                if !brec.is_empty() {
+                    recs.push(move brec)
                 }
                 if !no_gs && main_sc_st == "unbound" {
                     recs.push("Run `emocon --setup` to bind Super+. (add `--no-snips-shortcut` to keep GNOME's Super+V)")
@@ -890,7 +895,7 @@ pub fn main() -> u8 {
                             rollback_doctor_file(icon_p_rb, snap_icon, gen_icon_b, 420u16, "0644")
                         }
                         if !gen_int_b.is_empty() {
-                            rollback_doctor_file(st_p_fix, snap_int_f, gen_int_b, 420u16, "0644")
+                            rollback_doctor_file(st_p_fix, snap_int_f, gen_int_b, 384u16, "0600")
                         }
                     }
                     exit_code = if fix_ok { 0 } else { 1 }

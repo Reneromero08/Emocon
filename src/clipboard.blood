@@ -477,16 +477,35 @@ pub struct ClipRecoverResult {
     pub msg: str = ""
 }
 
-/// Safely recover ONLY a damaged or missing-with-payloads clipboard index.
-/// - Refuses healthy/empty indexes so pins and Trash are NEVER discarded.
-/// - Inspects EVERY managed `<16hex>.txt`/`.png` payload BEFORE replacing `index.json`; if ANY
-///   payload is unreadable or invalid, aborts without replacing `index.json` so no payload can ever
-///   be orphan-pruned on subsequent restarts.
+pub fn check_unindexed_clip_payloads(dir: str, idx: ClipIndex) -> Option<bool> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .None }
+    let tracked = clip_tracked_filenames(idx)
+    for pe in idx.pending_evictions {
+        let _ = tracked.insert(pe.clone())
+    }
+    for ent in entries {
+        if ent.kind == std.sys.FileKind.File
+            && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png"))
+            && !tracked.contains(ent.name) {
+            return .Some(true)
+        }
+    }
+    .Some(false)
+}
+
+/// Safely recover a damaged/missing-with-payloads clipboard index, OR reconcile unindexed
+/// on-disk payloads into an existing `.Valid` index while preserving all existing pins & Trash!
+/// - Refuses completely healthy indexes (`.Valid` with verified zero unindexed payloads, or `.EmptyNew`).
+/// - Inspects EVERY unindexed/recovered `<16hex>.txt`/`.png` payload BEFORE replacing `index.json`;
+///   if ANY payload is unreadable or invalid, aborts without replacing `index.json`.
 /// - Requires collision-safe backup of any malformed `index.json` BEFORE replacement.
 pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys.Fs, EmoconHost } {
     let idx_p = clip_index_path(dir)
-    let st = inspect_clip_index(dir)
-    if st is .Valid || st is .EmptyNew {
+    let loaded = read_clip_index_checked(dir)
+    let st = loaded.state
+    let unidx = if st is .Valid { check_unindexed_clip_payloads(dir, loaded.index) } else { Option.Some(false) }
+    let reconciling_valid = (st is .Valid) && (unidx is .Some(true))
+    if ((st is .Valid) && (unidx is .Some(false))) || (st is .EmptyNew) {
         return ClipRecoverResult {
             ok: false,
             msg: "Clipboard index is healthy — no rebuild needed",
@@ -504,7 +523,25 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
             msg: "Couldn't read clipboard directory — original index and payloads preserved",
         },
     }
+    let already_tracked: Set<str> = Set.new()
     let items: Vec<ClipItem> = []
+    let kept_trash: Vec<ClipItem> = []
+    let kept_pending: Vec<str> = []
+    if reconciling_valid {
+        for it in loaded.index.items {
+            let _ = already_tracked.insert(clip_item_filename(it.id, it.is_image))
+            items.push(it.clone())
+        }
+        for t in loaded.index.trash {
+            let _ = already_tracked.insert(clip_item_filename(t.id, t.is_image))
+            kept_trash.push(t.clone())
+        }
+        for pe in loaded.index.pending_evictions {
+            let _ = already_tracked.insert(pe.clone())
+            kept_pending.push(pe.clone())
+        }
+    }
+    let added_count: u64 = 0
     let skipped_unreadable: u64 = 0
     let skipped_invalid: u64 = 0
     for ent in entries {
@@ -514,6 +551,9 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
         let is_txt = is_hex_payload_filename(ent.name, ".txt")
         let is_png = is_hex_payload_filename(ent.name, ".png")
         if !is_txt && !is_png {
+            continue
+        }
+        if already_tracked.contains(ent.name) {
             continue
         }
         let full = std.path.join(dir, ent.name)
@@ -539,6 +579,7 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
                     width: 0,
                     height: 0,
                 })
+                added_count += 1
             }
         } else {
             let raw_opt = try { Option.Some(std.sys.Fs.read(full)?) } catch { std.sys.IoError { .. } => .None }
@@ -564,6 +605,7 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
                     width: pw,
                     height: ph,
                 })
+                added_count += 1
             } else {
                 skipped_unreadable += 1
             }
@@ -583,17 +625,17 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
             }
         }
     }
-    let cnt = items.len()
-    let rec = ClipIndex { items: move items, trash: [] }
+    let cnt = if reconciling_valid { added_count } else { items.len() }
+    let rec = ClipIndex { items: move items, trash: move kept_trash, pending_evictions: move kept_pending }
     if write_clip_index_staged(dir, rec) is .FailedBeforePublish {
         return ClipRecoverResult {
             ok: false,
             msg: "Couldn't write rebuilt clip/index.json — check permissions",
         }
     }
-    let ok_msg = "Recovered "
+    let ok_msg = if reconciling_valid { "Reconciled " } else { "Recovered " }
     ok_msg.push(std.json.encode(cnt))
-    ok_msg.push(" clipboard item(s) ✓")
+    ok_msg.push(if reconciling_valid { " unindexed clipboard item(s) (pins & Trash kept) ✓" } else { " clipboard item(s) ✓" })
     ClipRecoverResult { ok: true, index: move rec, recovered_count: cnt, msg: move ok_msg }
 }
 
@@ -1185,10 +1227,17 @@ pub fn purge_trashed_clip(dir: str, mut idx: ClipIndex, id: str) needs { std.sys
     }
 }
 
-pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) -> bool needs { std.sys.Fs } {
+@derive(Copy, Eq)
+pub enum TrashEmptyOutcome {
+    Emptied,
+    UnlinkPending,
+    IndexError,
+}
+
+pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) -> TrashEmptyOutcome needs { std.sys.Fs } {
     let pre = read_clip_index_checked(dir)
     if !(pre.state is .Valid || pre.state is .EmptyNew) {
-        return false
+        return .IndexError
     }
     if pre.state is .Valid {
         idx = move pre.index
@@ -1206,16 +1255,17 @@ pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) -> bool needs { std.sys.Fs
     match write_clip_index_staged(dir, idx) {
         .Committed => {
             retire_clip_pending_evictions(dir, mut idx)
-            true
+            if idx.pending_evictions.is_empty() { .Emptied } else { .UnlinkPending }
         },
         .FailedBeforePublish => {
             idx.trash = move prev_trash
             idx.pending_evictions = move prev_pending
-            false
+            .IndexError
         },
         .PublishedSyncDirFailed => {
             let rec = read_clip_index_checked(dir)
-            if rec.state is .Valid { idx = move rec.index; true } else { false }
+            if rec.state is .Valid { idx = move rec.index }
+            if idx.pending_evictions.is_empty() { .Emptied } else { .UnlinkPending }
         },
     }
 }
@@ -1428,20 +1478,35 @@ pub fn clear_clip_history_checked(dir: str, mut idx: ClipIndex) -> ClipClearResu
         },
     }
     // Reconcile any unaccounted managed clipboard payloads still on disk (e.g. from an interrupted
-    // capture or pre-pending_evictions upgrade — P1-4): NEVER silently destroy subset-restored
-    // payloads, and NEVER report a clean Clear while unindexed payloads remain recoverable!
+    // capture or pre-pending_evictions upgrade — P1-4 / P1-A): NEVER silently destroy subset-restored
+    // payloads, NEVER treat a directory-listing I/O failure as empty, and NEVER report a clean Clear
+    // while unindexed payloads remain recoverable or unverified!
+    let post_entries_opt = try { Option.Some(std.sys.Fs.list(dir)?) } catch { std.sys.IoError { .. } => .None }
+    if post_entries_opt is .None {
+        let m = "Cleared "
+        m.push(std.json.encode(cleared))
+        m.push(" item(s), but couldn't verify whether unindexed clipboard files remain — check permissions and retry")
+        return ClipClearResult {
+            ok: false,
+            cleared_count: cleared,
+            failed_removals: failed,
+            unaccounted_files: 0,
+            msg: move m,
+        }
+    }
     let unaccounted: u64 = 0
     let pending_after: Set<str> = Set.new()
     for pe in idx.pending_evictions {
         let _ = pending_after.insert(pe.clone())
     }
-    let post_entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
-    for ent in post_entries {
-        if ent.kind == std.sys.FileKind.File
-            && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png"))
-            && !live_after.contains(ent.name)
-            && !pending_after.contains(ent.name) {
-            unaccounted += 1
+    if post_entries_opt is .Some(post_entries) {
+        for ent in post_entries {
+            if ent.kind == std.sys.FileKind.File
+                && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png"))
+                && !live_after.contains(ent.name)
+                && !pending_after.contains(ent.name) {
+                unaccounted += 1
+            }
         }
     }
     if failed > 0 {

@@ -213,8 +213,10 @@ fn sync_index_damage_kv(mut kv: std.bytes.Bytes, gif_dir: str, clip_dir: str, mu
     if !(gs is .Valid || gs is .EmptyNew) {
         undo_st.gif_index_trusted = false
     }
-    let cs = inspect_clip_index(clip_dir)
-    if !(cs is .Valid || cs is .EmptyNew) {
+    let cl = read_clip_index_checked(clip_dir)
+    if !(cl.state is .Valid || cl.state is .EmptyNew) {
+        undo_st.clip_index_trusted = false
+    } else if (cl.state is .Valid) && !(check_unindexed_clip_payloads(clip_dir, cl.index) is .Some(false)) {
         undo_st.clip_index_trusted = false
     }
     kv.push_str("gif_index_damaged="); kv.push_str(if undo_st.gif_index_trusted { "0\n" } else { "1\n" })
@@ -893,7 +895,7 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         if cfg.gif_api_key == k {
             cfg.gif_api_key = ""
         }
-        cfg.gif_key_schema = 2
+        cfg.gif_key_schema = 3
     } else if key == "gif_content_filter" {
         cfg.gif_content_filter = val.clone()
     } else if key == "recent_limit" {
@@ -1215,7 +1217,7 @@ pub fn handle_host_cmd(
     }
     if !undo_st.clip_index_trusted && op != "CLIP_RECOVER_INDEX" {
         let cl = read_clip_index_checked(clip_dir)
-        if cl.state is .Valid {
+        if cl.state is .Valid && (check_unindexed_clip_payloads(clip_dir, cl.index) is .Some(false)) {
             clip_idx = move cl.index
             undo_st.clip_index_trusted = true
         } else if cl.state is .EmptyNew {
@@ -1307,7 +1309,7 @@ pub fn handle_host_cmd(
             cfg.gif_api_key = ""
         }
         cfg.gif_keys_confirmed = false
-        cfg.gif_key_schema = 2
+        cfg.gif_key_schema = 3
         if !persist_config_ok(cfg, cfg_path, undo_st) {
             cfg.gif_provider = move prev_prov
             cfg.gif_api_key = move prev_api
@@ -1353,13 +1355,15 @@ pub fn handle_host_cmd(
         let prev_conf = cfg.gif_keys_confirmed
         let prev_schema = cfg.gif_key_schema
         let target_p = if parts[1] == "giphy" { "giphy" } else { "klipy" }
-        // Strict provider-targeted confirmation (P1-1):
+        // Strict provider-targeted confirmation (P1-1 / P1-C):
         // 1. Confirm `target_p`'s own pending provider-specific slot IN PLACE (never touches the
         //    opposite provider's slot!).
-        // 2. Else assign dormant generic `gif_api_key` (including pre-schema-2 single-key demotions)
-        //    to `target_p` ONLY if `target_p` does not already hold a confirmed key.
+        // 2. Else assign dormant generic `gif_api_key` (pre-schema-3 single-key demotions whose
+        //    original provider could not be verified) to `target_p` ONLY if `target_p` does not
+        //    already hold a confirmed key, with explicit disclosure in the confirmation message.
         // 3. NEVER move an opposite provider's pending key across slots!
         let confirmed_ok = false
+        let assigned_generic = false
         if target_p == "giphy" {
             if !cfg.giphy_api_key.trim().is_empty() && !cfg.giphy_key_confirmed {
                 cfg.giphy_key_confirmed = true
@@ -1372,6 +1376,7 @@ pub fn handle_host_cmd(
                 cfg.giphy_key_confirmed = true
                 cfg.gif_api_key = ""
                 confirmed_ok = true
+                assigned_generic = true
             } else {
                 return reply_str("STATUS", "No pending legacy API key for GIPHY — switch to KLIPY to confirm your pending KLIPY key, or paste a GIPHY key")
             }
@@ -1387,6 +1392,7 @@ pub fn handle_host_cmd(
                 cfg.klipy_key_confirmed = true
                 cfg.gif_api_key = ""
                 confirmed_ok = true
+                assigned_generic = true
             } else {
                 return reply_str("STATUS", "No pending legacy API key for KLIPY — switch to GIPHY to confirm your pending GIPHY key, or paste a KLIPY key")
             }
@@ -1396,7 +1402,7 @@ pub fn handle_host_cmd(
         }
         cfg.gif_provider = target_p
         cfg.gif_keys_confirmed = false
-        cfg.gif_key_schema = 2
+        cfg.gif_key_schema = 3
         if !persist_config_ok(cfg, cfg_path, undo_st) {
             cfg.gif_provider = move prev_prov
             cfg.gif_api_key = move prev_api
@@ -1414,9 +1420,17 @@ pub fn handle_host_cmd(
         let g_s = if !cfg.giphy_api_key.trim().is_empty() && cfg.giphy_key_confirmed { "1" } else { "0" }
         let pend_s = if has_pending_legacy_gif_key(cfg) { "1" } else { "0" }
         let pname = if cfg.gif_provider == "giphy" { "GIPHY" } else { "KLIPY" }
-        let msg = "Confirmed legacy API key for "
-        msg.push(pname)
-        msg.push(" ✓")
+        let msg = if assigned_generic {
+            let m = "Assigned legacy API key (original provider unknown) to "
+            m.push(pname)
+            m.push(" ✓")
+            m
+        } else {
+            let m = "Confirmed legacy API key for "
+            m.push(pname)
+            m.push(" ✓")
+            m
+        }
         let resp = cfg.gif_provider.clone()
         resp.push("\t"); resp.push(k_s); resp.push("\t"); resp.push(g_s); resp.push("\t"); resp.push(msg); resp.push("\t"); resp.push(pend_s)
         return reply_str("GIF_PROVIDER_STATE", resp)
@@ -1478,7 +1492,7 @@ pub fn handle_host_cmd(
             }
             if !r.ok {
                 let cs = inspect_clip_index(clip_dir)
-                if !(cs is .Valid || cs is .EmptyNew) {
+                if r.unaccounted_files > 0 || !(cs is .Valid || cs is .EmptyNew) {
                     undo_st.clip_index_trusted = false
                     let kv = encode_config_kv(cfg)
                     if undo_st.config_read_only {
@@ -1624,7 +1638,7 @@ pub fn handle_host_cmd(
         }
         if !r.ok {
             let cs = inspect_clip_index(clip_dir)
-            if !(cs is .Valid || cs is .EmptyNew) {
+            if r.unaccounted_files > 0 || !(cs is .Valid || cs is .EmptyNew) {
                 undo_st.clip_index_trusted = false
                 let kv = encode_config_kv(cfg)
                 if undo_st.config_read_only {
@@ -2159,16 +2173,19 @@ pub fn handle_host_cmd(
             return reply_str("STATUS", "Failed to save snippet configuration")
         }
         cleanup_evicted_snippet_imgs(cfg, evicted, clip_dir, gif_dir)
-        let clip_ok = empty_clip_trash(clip_dir, mut clip_idx)
+        let clip_res = empty_clip_trash(clip_dir, mut clip_idx)
         prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
-        if !clip_ok {
-            let cs_et = inspect_clip_index(clip_dir)
-            if !(cs_et is .Valid || cs_et is .EmptyNew) {
-                undo_st.clip_index_trusted = false
-            }
-            return reply_str("STATUS", "Couldn't empty clipboard Trash — clip/index.json needs repair in Settings → System")
+        match clip_res {
+            .Emptied => return reply_str("STATUS", "Trash emptied ✓"),
+            .UnlinkPending => return reply_str("STATUS", "Trash cleared from list, but some clipboard files could not be deleted from disk yet — check permissions and retry"),
+            .IndexError => {
+                let cs_et = inspect_clip_index(clip_dir)
+                if !(cs_et is .Valid || cs_et is .EmptyNew) {
+                    undo_st.clip_index_trusted = false
+                }
+                return reply_str("STATUS", "Couldn't empty clipboard Trash — clip/index.json needs repair in Settings → System")
+            },
         }
-        return reply_str("STATUS", "Trash emptied ✓")
     } else if op == "EDIT_SNIP" && parts.len() >= 2 {
         let title = unescape_tsv(parts[1])
         let body = ""
@@ -2507,14 +2524,17 @@ pub fn handle_host_cmd(
     } else if op == "GIF_TRASH_PURGE" && parts.len() >= 2 {
         purge_trashed_gif(gif_dir, mut gif_idx, parts[1])
     } else if op == "GIF_TRASH_EMPTY" {
-        if !empty_gif_trash(gif_dir, mut gif_idx) {
-            let gs_et = inspect_gif_index(gif_dir)
-            if !(gs_et is .Valid || gs_et is .EmptyNew) {
-                undo_st.gif_index_trusted = false
-            }
-            return reply_str("STATUS", "Couldn't empty GIF Trash — gifs/index.json needs repair in Settings → System")
+        match empty_gif_trash(gif_dir, mut gif_idx) {
+            .Emptied => return reply_str("STATUS", "GIF Trash emptied ✓"),
+            .UnlinkPending => return reply_str("STATUS", "GIF Trash cleared from list, but some GIF files could not be deleted from disk yet — check permissions and retry"),
+            .IndexError => {
+                let gs_et = inspect_gif_index(gif_dir)
+                if !(gs_et is .Valid || gs_et is .EmptyNew) {
+                    undo_st.gif_index_trusted = false
+                }
+                return reply_str("STATUS", "Couldn't empty GIF Trash — gifs/index.json needs repair in Settings → System")
+            },
         }
-        return reply_str("STATUS", "GIF Trash emptied ✓")
     } else if op == "GIF_OPEN" && parts.len() >= 2 {
         let resp = "none\t\t"
         resp.push(gif_file_path(gif_dir, parts[1]))
@@ -2680,7 +2700,7 @@ pub fn handle_host_cmd(
         return reply_str("STATUS", r.msg)
     } else if op == "CLIP_RECOVER_INDEX" {
         let cl = read_clip_index_checked(clip_dir)
-        if cl.state is .Valid || cl.state is .EmptyNew {
+        if (cl.state is .Valid && (check_unindexed_clip_payloads(clip_dir, cl.index) is .Some(false))) || cl.state is .EmptyNew {
             clip_idx = if cl.state is .Valid { move cl.index } else { ClipIndex {} }
             undo_st.clip_index_trusted = true
             let kv = encode_config_kv(cfg)
