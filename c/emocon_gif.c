@@ -1094,9 +1094,28 @@ static uint64_t stash_gif_dl_target(AppCtx *ctx, uint64_t target_token, uint64_t
     if (!ctx) return 0;
     if (!ctx->gif_dl_targets) {
         ctx->gif_dl_targets = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
-    } else if (g_hash_table_size(ctx->gif_dl_targets) > 32) {
-        uint64_t cur_gen = ctx->show_generation;
-        g_hash_table_foreach_remove(ctx->gif_dl_targets, prune_stale_gif_dl_target_cb, &cur_gen);
+    } else {
+        if (g_hash_table_size(ctx->gif_dl_targets) >= 32) {
+            uint64_t cur_gen = ctx->show_generation;
+            g_hash_table_foreach_remove(ctx->gif_dl_targets, prune_stale_gif_dl_target_cb, &cur_gen);
+        }
+        /* Hard bound (<= 64) even within a single picker generation: evict oldest req_id if full. */
+        while (g_hash_table_size(ctx->gif_dl_targets) >= 64) {
+            GHashTableIter it;
+            gpointer k = NULL, v = NULL;
+            guint64 oldest = UINT64_MAX;
+            bool found = false;
+            g_hash_table_iter_init(&it, ctx->gif_dl_targets);
+            while (g_hash_table_iter_next(&it, &k, &v)) {
+                guint64 kid = *(guint64 *)k;
+                if (!found || kid < oldest) {
+                    oldest = kid;
+                    found = true;
+                }
+            }
+            if (!found) break;
+            g_hash_table_remove(ctx->gif_dl_targets, &oldest);
+        }
     }
     uint64_t id = ++ctx->gif_dl_seq;
     guint64 *k = g_new(guint64, 1);
@@ -1192,8 +1211,18 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
         && job->deliver_gen == job->ctx->show_generation;
     if (can_deliver) {
         uint64_t dl_req_id = stash_gif_dl_target(job->ctx, job->target_token, job->deliver_gen);
-        emocon_queue_cmdf(job->ctx, "GIF_IMPORT_AND_PICK\t%s\t%s\t%s\t%s\t%s\t1\t%d\t%lu",
-            ep, et, ec, eg, eu, job->should_close ? 1 : 0, (unsigned long)dl_req_id);
+        /* Place mandatory dl_req_id FIRST and reject oversized commands before queuing so
+         * transport truncation can NEVER strip dl_req_id and convert tracked delivery to untracked! */
+        char *cmd = g_strdup_printf("GIF_IMPORT_AND_PICK\t%lu\t%d\t1\t%s\t%s\t%s\t%s\t%s",
+            (unsigned long)dl_req_id, job->should_close ? 1 : 0, ep, et, ec, eg, eu);
+        if (strlen(cmd) >= 65000) {
+            emocon_gif_take_dl_target(job->ctx, dl_req_id, NULL, NULL);
+            if (job->tmp_path) g_unlink(job->tmp_path);
+            gif_download_handle_failure(job, "GIF metadata too large to import");
+        } else {
+            emocon_queue_cmd(job->ctx, cmd);
+        }
+        g_free(cmd);
     } else if (job->pin_on_save) {
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT_PIN\t%s\t%s\t%s\t%s\t%s\t1",
             ep, et, ec, eg, eu);
@@ -1299,14 +1328,12 @@ static void gif_download_start(
     job->pin_on_save = pin_on_save;
     job->deliver_gen = ctx->show_generation;
     /* Capture immutable destination RIGHT when the user picks an online GIF (BEFORE network download!).
-     * On Wayland, an unavailable/untracked pick-time destination (0) becomes EMOCON_TARGET_INVALID so
-     * delayed online completion falls back to manual clipboard instead of blindly pasting/typing later. */
+     * Across ALL platforms (Wayland, X11, macOS), an unavailable/untracked pick-time destination (0)
+     * becomes EMOCON_TARGET_INVALID so delayed online completion falls back to manual clipboard
+     * rather than blindly committing into whatever window took focus during the download! */
     if (auto_deliver) {
         uint64_t tok = emocon_bridge_peek_target();
-        if (tok == 0 && getenv("WAYLAND_DISPLAY") != NULL) {
-            tok = EMOCON_TARGET_INVALID;
-        }
-        job->target_token = tok;
+        job->target_token = (tok == 0) ? EMOCON_TARGET_INVALID : tok;
     } else {
         job->target_token = 0;
     }

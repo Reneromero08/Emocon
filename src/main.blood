@@ -514,17 +514,18 @@ pub fn main() -> u8 {
                     let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, true, logo_p)
                     write_stdout_line(r1.msg)
                     let ok_all = r1.ok
-                    let saved_cfg_step2 = false
+                    let attempted_cfg_save = false
                     // Stop immediately on first setup failure so later steps do not accumulate partial mutations.
                     if ok_all && cfg_sc.snips_hotkey_enabled {
                         let r2 = install_snips_shortcut_for_exe_checked(exe_dir, true)
                         write_stdout_line(r2.msg)
                         if r2.ok {
                             cfg_sc.snips_hotkey_synced = true
+                            // Record save attempt BEFORE write so even a post-rename dir-sync I/O error
+                            // still triggers authoritative in-lock rollback to exact prev_cfg_raw bytes!
+                            attempted_cfg_save = true
                             let saved = try { save_config(cfg_sc)?; true } catch { std.sys.IoError { .. } => false }
-                            if saved {
-                                saved_cfg_step2 = true
-                            } else {
+                            if !saved {
                                 ok_all = false
                             }
                         } else {
@@ -544,16 +545,19 @@ pub fn main() -> u8 {
                         if !restore_gnome_shortcuts(sc_snap) {
                             write_stderr_line("emocon: warning: failed to restore one or more GNOME shortcut settings during rollback")
                         }
-                        if saved_cfg_step2 {
+                        if attempted_cfg_save {
                             if prev_cfg_exists {
                                 let cfg_rb_ok = try { std.sys.Fs.write(cfg_p_setup, prev_cfg_raw)?; true } catch { std.sys.IoError { .. } => false }
                                 if !cfg_rb_ok {
                                     write_stderr_line("emocon: warning: failed to restore prior config.json during rollback")
                                 }
                             } else {
-                                let cfg_rm_ok = try { std.sys.Fs.remove(cfg_p_setup)?; true } catch { std.sys.IoError { .. } => false }
-                                if !cfg_rm_ok {
-                                    write_stderr_line("emocon: warning: failed to remove newly created config.json during rollback")
+                                let cfg_exists_now = try { std.sys.Fs.exists(cfg_p_setup)? } catch { std.sys.IoError { .. } => true }
+                                if cfg_exists_now {
+                                    let cfg_rm_ok = try { std.sys.Fs.remove(cfg_p_setup)?; true } catch { std.sys.IoError { .. } => false }
+                                    if !cfg_rm_ok {
+                                        write_stderr_line("emocon: warning: failed to remove newly created config.json during rollback")
+                                    }
                                 }
                             }
                         }

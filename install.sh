@@ -24,8 +24,6 @@ _EMOCON_PREV_DESKTOP_DIR=""
 _EMOCON_DESKTOP_TOGGLE=""
 _EMOCON_DESKTOP_ENTRY=""
 _EMOCON_DESKTOP_ICON=""
-_EMOCON_DESKTOP_STATE=""
-_EMOCON_DESKTOP_CFG=""
 _EMOCON_ROLLBACK_NEEDED=0
 
 _emocon_snapshot_desktop_item() {
@@ -100,14 +98,13 @@ _emocon_restore_desktop_item() {
 _emocon_cleanup() {
     if [ "${_EMOCON_ROLLBACK_NEEDED:-0}" -eq 1 ] && [ -n "${_EMOCON_APP_DIR:-}" ]; then
         if [ "${_EMOCON_ROLLBACK_SETUP:-0}" -eq 1 ] && [ -n "${_EMOCON_PREV_DESKTOP_DIR:-}" ] && [ -d "${_EMOCON_PREV_DESKTOP_DIR}" ]; then
-            # emocon-blood --setup already rolled back GNOME settings atomically inside its
-            # exclusive profile lock; NEVER invoke --uninstall-user outside the lock (which could
-            # clear pre-existing v2.1.1 shortcuts). Restore only our exact file/symlink/mode snapshots!
+            # emocon-blood --setup is the SOLE authoritative in-lock rollback owner for GNOME
+            # shortcuts, config.json, and integration.json (preventing any stale pre-lock shell
+            # snapshot from clobbering snippets saved right before lock acquisition). Restore only
+            # our exact desktop launcher file/symlink/mode snapshots here!
             _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon-toggle" "${_EMOCON_DESKTOP_TOGGLE:-}" 0755 || true
             _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.desktop" "${_EMOCON_DESKTOP_ENTRY:-}" || true
             _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.svg" "${_EMOCON_DESKTOP_ICON:-}" || true
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/integration.json" "${_EMOCON_DESKTOP_STATE:-}" || true
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/config.json" "${_EMOCON_DESKTOP_CFG:-}" || true
         fi
         # Restore each artifact independently (so pre-versioned upgrades without `current` still restore `install.sh`!)
         if [ -n "${_EMOCON_PREV_TARGET:-}" ]; then
@@ -2038,22 +2035,22 @@ EOF
         _EMOCON_PREV_BIN_TARGET="$(readlink "$BIN_DIR/emocon" 2>/dev/null || true)"
     fi
 
-    # Snapshot pre-existing user desktop integration files (including symlinks!) before --setup
-    _EMOCON_PREV_DESKTOP_DIR="$TMP_DIR/prev_desktop"
-    mkdir -p "$_EMOCON_PREV_DESKTOP_DIR"
-    _EMOCON_DESKTOP_TOGGLE="${BIN_DIR%/}/emocon-toggle"
-    _EMOCON_DESKTOP_ENTRY="${XDG_DATA_ROOT%/}/applications/emocon.desktop"
-    _EMOCON_DESKTOP_ICON="${XDG_DATA_ROOT%/}/icons/hicolor/scalable/apps/emocon.svg"
-    _EMOCON_DESKTOP_STATE="${XDG_CFG_ROOT%/}/emocon/integration.json"
-    _EMOCON_DESKTOP_CFG="${XDG_CFG_ROOT%/}/emocon/config.json"
+    # Snapshot pre-existing user desktop launcher files (including symlinks & modes) ONLY when
+    # running --setup (never config.json / integration.json, whose rollback is owned authoritatively
+    # inside Blood's exclusive profile lock, and never under --no-shortcuts!).
     if [ -n "${_EMOCON_PREV_TARGET:-}" ] || [ "$HAD_LEGACY_LAYOUT" -eq 1 ]; then
         _EMOCON_HAD_PRE_DESKTOP=1
     fi
-    _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_TOGGLE" "$_EMOCON_PREV_DESKTOP_DIR/emocon-toggle"
-    _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_ENTRY" "$_EMOCON_PREV_DESKTOP_DIR/emocon.desktop"
-    _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_ICON" "$_EMOCON_PREV_DESKTOP_DIR/emocon.svg"
-    _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_STATE" "$_EMOCON_PREV_DESKTOP_DIR/integration.json"
-    _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_CFG" "$_EMOCON_PREV_DESKTOP_DIR/config.json"
+    if [ "$NO_SHORTCUTS" -eq 0 ]; then
+        _EMOCON_PREV_DESKTOP_DIR="$TMP_DIR/prev_desktop"
+        mkdir -p "$_EMOCON_PREV_DESKTOP_DIR"
+        _EMOCON_DESKTOP_TOGGLE="${BIN_DIR%/}/emocon-toggle"
+        _EMOCON_DESKTOP_ENTRY="${XDG_DATA_ROOT%/}/applications/emocon.desktop"
+        _EMOCON_DESKTOP_ICON="${XDG_DATA_ROOT%/}/icons/hicolor/scalable/apps/emocon.svg"
+        _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_TOGGLE" "$_EMOCON_PREV_DESKTOP_DIR/emocon-toggle"
+        _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_ENTRY" "$_EMOCON_PREV_DESKTOP_DIR/emocon.desktop"
+        _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_ICON" "$_EMOCON_PREV_DESKTOP_DIR/emocon.svg"
+    fi
 
     mkdir -p "$APP_DIR/versions" "$BIN_DIR"
     local APP_DIR_CANON

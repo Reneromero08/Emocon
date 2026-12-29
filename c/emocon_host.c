@@ -544,6 +544,11 @@ static gboolean quit_after_ibus_cb(gpointer data) {
 
 static bool deliver_text_with_fallback_for_target(AppCtx *ctx, const char *text, uint64_t target_token) {
     if (!text || !*text) return true;
+    /* Shared delivery layer ALWAYS refuses EMOCON_TARGET_INVALID before invoking any backend. */
+    if (target_token == EMOCON_TARGET_INVALID) {
+        copy_text_fallback(ctx, text);
+        return false;
+    }
     if (ctx) ctx->ibus_fallback_triggered = false;
     int rc = emocon_ibus_commit_for_target(text, target_token);
     if (rc == 1) return true;
@@ -4984,23 +4989,32 @@ int32_t emocon_host_pump(uint64_t handle) {
 
 uint64_t emocon_host_take_cmd(uint64_t handle, uint8_t *out, size_t cap) {
     AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
-    if (!ctx || g_queue_is_empty(&ctx->cmd_queue)) return 0;
-    char *s = (char *)g_queue_pop_head(&ctx->cmd_queue);
-    if (!s) return 0;
-    size_t len = strlen(s);
-    if (len > cap) {
-        /* Never split a UTF-8 codepoint if a huge command ever hits cap */
-        len = cap;
-        while (len > 0 && ((unsigned char)s[len - 1] & 0xC0) == 0x80) len--;
-        if (len > 0) {
-            unsigned char lead = (unsigned char)s[len - 1];
-            size_t need = ((lead & 0x80) == 0) ? 1 : ((lead & 0xE0) == 0xC0) ? 2 : ((lead & 0xF0) == 0xE0) ? 3 : 4;
-            if ((len - 1) + need > cap) len--;
+    while (ctx && !g_queue_is_empty(&ctx->cmd_queue)) {
+        char *s = (char *)g_queue_pop_head(&ctx->cmd_queue);
+        if (!s) continue;
+        size_t len = strlen(s);
+        if (len > cap) {
+            /* NEVER silently truncate tracked GIF_IMPORT_AND_PICK commands; drop and release req_id! */
+            if (g_str_has_prefix(s, "GIF_IMPORT_AND_PICK\t")) {
+                uint64_t req_id = (uint64_t)strtoull(s + strlen("GIF_IMPORT_AND_PICK\t"), NULL, 10);
+                if (req_id > 0) emocon_gif_take_dl_target(ctx, req_id, NULL, NULL);
+                g_free(s);
+                continue;
+            }
+            /* Never split a UTF-8 codepoint if another command ever hits cap */
+            len = cap;
+            while (len > 0 && ((unsigned char)s[len - 1] & 0xC0) == 0x80) len--;
+            if (len > 0) {
+                unsigned char lead = (unsigned char)s[len - 1];
+                size_t need = ((lead & 0x80) == 0) ? 1 : ((lead & 0xE0) == 0xC0) ? 2 : ((lead & 0xF0) == 0xE0) ? 3 : 4;
+                if ((len - 1) + need > cap) len--;
+            }
         }
+        memcpy(out, s, len);
+        g_free(s);
+        return (uint64_t)len;
     }
-    memcpy(out, s, len);
-    g_free(s);
-    return (uint64_t)len;
+    return 0;
 }
 
 void emocon_host_apply_response(
