@@ -1418,15 +1418,15 @@ static gboolean flush_edit_file_changed_cb(gpointer data) {
     if (!ctx->running || !ctx->edit_path || !ctx->edit_watch_key || !ctx->edit_watch_key[0]) return G_SOURCE_REMOVE;
     edit_file_stat(ctx->edit_path, &ctx->edit_last_mtime, &ctx->edit_last_size);
     if (ctx->edit_is_clip) {
-        emocon_queue_cmdf(ctx, "UPDATECLIP_FILE\t%s\t%s", ctx->edit_watch_key, ctx->edit_path);
+        char *ep = emocon_escape_tsv(ctx->edit_path);
+        emocon_queue_cmdf(ctx, "UPDATECLIP_FILE\t%s\t%s", ctx->edit_watch_key, ep);
+        g_free(ep);
     } else {
         char *et = emocon_escape_tsv(ctx->edit_watch_key);
-        emocon_queue_cmdf(ctx, "UPDATESNIP_FILE\t%s\t%s", et, ctx->edit_path);
+        char *ep = emocon_escape_tsv(ctx->edit_path);
+        emocon_queue_cmdf(ctx, "UPDATESNIP_FILE\t%s\t%s", et, ep);
         g_free(et);
-        if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet updated from editor ✓");
-        if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
-            emocon_request_view(ctx, true);
-        }
+        g_free(ep);
     }
     return G_SOURCE_REMOVE;
 }
@@ -5008,28 +5008,46 @@ int32_t emocon_host_pump(uint64_t handle) {
     return ctx->running ? 1 : 0;
 }
 
+uint64_t emocon_host_next_cmd_len(uint64_t handle) {
+    AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
+    if (!ctx || g_queue_is_empty(&ctx->cmd_queue)) return 0;
+    const char *s = (const char *)g_queue_peek_head(&ctx->cmd_queue);
+    return s ? (uint64_t)strlen(s) : 0;
+}
+
 uint64_t emocon_host_take_cmd(uint64_t handle, uint8_t *out, size_t cap) {
     AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
     while (ctx && !g_queue_is_empty(&ctx->cmd_queue)) {
         char *s = (char *)g_queue_pop_head(&ctx->cmd_queue);
         if (!s) continue;
         size_t len = strlen(s);
-        if (len > cap) {
-            /* NEVER silently truncate tracked GIF_IMPORT_AND_PICK commands; drop and release req_id! */
+        if (len > cap || len > EMOCON_MAX_CMD_BYTES) {
+            /* NEVER silently truncate any command (especially persistence or tracked GIF commands)! */
             if (g_str_has_prefix(s, "GIF_IMPORT_AND_PICK\t")) {
-                uint64_t req_id = (uint64_t)strtoull(s + strlen("GIF_IMPORT_AND_PICK\t"), NULL, 10);
+                const char *p = s + strlen("GIF_IMPORT_AND_PICK\t");
+                const char *tab = strchr(p, '\t');
+                char *id_s = tab ? g_strndup(p, (gsize)(tab - p)) : g_strdup(p);
+                uint64_t req_id = 0;
+                if (id_s && id_s[0] >= '1' && id_s[0] <= '9') {
+                    errno = 0;
+                    char *ep = NULL;
+                    unsigned long long v = strtoull(id_s, &ep, 10);
+                    if (errno == 0 && ep && *ep == '\0' && v > 0) req_id = (uint64_t)v;
+                }
+                g_free(id_s);
                 if (req_id > 0) emocon_gif_take_dl_target(ctx, req_id, NULL, NULL);
-                g_free(s);
-                continue;
+                if (ctx->footer_label) {
+                    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "GIF command exceeded transport limit and was canceled");
+                }
+            } else if (g_str_has_prefix(s, "ADDSNIP\t") || g_str_has_prefix(s, "ADD\t")) {
+                if (ctx->footer_label) {
+                    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet is too large to save (max 1 MB). Your draft is still here.");
+                }
+            } else if (ctx->footer_label) {
+                gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Command exceeded transport limit and was rejected");
             }
-            /* Never split a UTF-8 codepoint if another command ever hits cap */
-            len = cap;
-            while (len > 0 && ((unsigned char)s[len - 1] & 0xC0) == 0x80) len--;
-            if (len > 0) {
-                unsigned char lead = (unsigned char)s[len - 1];
-                size_t need = ((lead & 0x80) == 0) ? 1 : ((lead & 0xE0) == 0xC0) ? 2 : ((lead & 0xF0) == 0xE0) ? 3 : 4;
-                if ((len - 1) + need > cap) len--;
-            }
+            g_free(s);
+            continue;
         }
         memcpy(out, s, len);
         g_free(s);
@@ -5066,6 +5084,30 @@ void emocon_host_apply_response(
     else if (strcmp(kind, "INFO") == 0) emocon_populate_item_sheet(ctx, buf);
     else if (strcmp(kind, "PIN") == 0) emocon_on_sheet_pin_result(ctx, buf[0] == '1');
     else if (strcmp(kind, "STATUS") == 0) {
+        if (ctx->footer_label && buf[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
+    }
+    else if (strcmp(kind, "SNIP_UPDATED") == 0) {
+        if (ctx->footer_label && buf[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
+        if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
+            emocon_request_view(ctx, true);
+        }
+    }
+    else if (strcmp(kind, "SHEET_SAVED") == 0) {
+        char *tab = strchr(buf, '\t');
+        const char *pg = "";
+        const char *msg = buf;
+        if (tab) {
+            *tab = '\0';
+            pg = buf;
+            msg = tab + 1;
+        }
+        emocon_dismiss_action_sheet(ctx);
+        if (pg[0]) emocon_request_chips(ctx, pg);
+        emocon_request_view(ctx, false);
+        if (ctx->footer_label && msg[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
+    }
+    else if (strcmp(kind, "SHEET_SAVE_ERR") == 0) {
+        /* Keep the action sheet open so the user's draft stays intact for correction! */
         if (ctx->footer_label && buf[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
     }
     else if (strcmp(kind, "CLIP_DELIVER") == 0) deliver_clip_file(ctx, buf);

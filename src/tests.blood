@@ -747,7 +747,7 @@ test "host_protocol_end_to_end_edge_cases" {
         let sn_count_before = cfg.text_snippets.len()
         let qs1_dup = "CLIP_SAVE_SNIP\t"; qs1_dup.push(img_id1); qs1_dup.push("\tDup fail")
         let (fk1, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, bad_cfg_path, clip_dir, gif_dir, qs1_dup))
-        assert fk1 == "STATUS"
+        assert fk1 == "SHEET_SAVE_ERR"
         assert cfg.text_snippets.len() == sn_count_before
         assert !has_snippet_title(cfg, "Dup fail")
         assert (try { std.sys.Fs.exists(saved_png_path)? } catch { std.sys.IoError { .. } => false })
@@ -761,7 +761,7 @@ test "host_protocol_end_to_end_edge_cases" {
         let img_id3 = clip_idx.items[0].id.clone()
         let qs3_fail = "CLIP_SAVE_SNIP\t"; qs3_fail.push(img_id3); qs3_fail.push("\tNew fail")
         let (fk2, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, bad_cfg_path, clip_dir, gif_dir, qs3_fail))
-        assert fk2 == "STATUS"
+        assert fk2 == "SHEET_SAVE_ERR"
         assert cfg.text_snippets.len() == sn_count_before
         assert !has_snippet_title(cfg, "New fail")
         let sdir_chk = managed_snippets_dir(gif_dir, clip_dir)
@@ -774,7 +774,7 @@ test "host_protocol_end_to_end_edge_cases" {
         let _ = try { std.sys.Fs.write(new_png_path, other_valid_png)? } catch { std.sys.IoError { .. } => () }
         let qs3_mismatch = "CLIP_SAVE_SNIP\t"; qs3_mismatch.push(img_id3); qs3_mismatch.push("\tMismatch")
         let (fkm, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, qs3_mismatch))
-        assert fkm == "STATUS"
+        assert fkm == "SHEET_SAVE_ERR"
         assert !has_snippet_title(cfg, "Mismatch")
         assert (try { std.sys.Fs.exists(new_png_path)? } catch { std.sys.IoError { .. } => false })
         let kept_bytes = try { std.sys.Fs.read(new_png_path)? } catch { std.sys.IoError { .. } => [] }
@@ -2969,7 +2969,7 @@ test "corrupt_config_read_only_recovery_mode" {
         let (sk, sp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "SET\ttheme\tlight"))
         assert sk == "STATUS" && sp.contains("Read-only")
         let (ak, ap) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "ADDSNIP\tMy Note\tWork\tHello\ttag1"))
-        assert ak == "STATUS" && ap.contains("Read-only")
+        assert ak == "SHEET_SAVE_ERR" && ap.contains("Read-only")
         assert !cfg.clipboard_enabled
 
         let after_bytes = try { std.sys.Fs.read_text(cfg_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
@@ -3146,6 +3146,97 @@ test "corrupt_and_missing_storage_index_survival_and_recovery" {
         assert (match inspect_clip_index(un_cdir) { .Unreadable => true, _ => false })
         assert !save_clip_index(un_cdir, ClipIndex {})
         assert recover_clip_index(un_cdir) is .None
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "transactional_snippet_persistence_and_tab_backup_paths" {
+    provide { std.sys.Host } {
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let pid = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-snip-tx-"
+        tmp.push(pid)
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
+        let cfg_path = std.path.join(tmp, "config.json")
+        let clip_dir = std.path.join(tmp, "clip")
+        let gif_dir = std.path.join(tmp, "gifs")
+        let _ = try { std.sys.Fs.make_dir_all(clip_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(gif_dir)? } catch { std.sys.IoError { .. } => () }
+
+        let cfg = sanitize_config(Config {})
+        let clip_idx = ClipIndex {}
+        let gif_idx = GifIndex {}
+        let undo_st = UndoState {}
+
+        // 1. Large 65,535 / 65,536 / 65,537 / 80,000-byte snippets + multi-byte emoji at boundary + tabs/newlines/slashes!
+        let sizes: Vec<u64> = [65535, 65536, 65537, 80000]
+        for sz in sizes {
+            let b = std.bytes.Bytes.with_capacity(sz + 64)
+            b.push_str("HEADER\tLINE\n\\slash\\")
+            while b.len() + 4 < sz {
+                b.push_byte(65u8)
+            }
+            b.push_str("🔥")
+            let body_s = try { b.to_str()? } catch { std.Malformed { .. } => "" }
+            assert body_s.len() >= sz
+            let ttl = "BigSnip-"; ttl.push(std.json.encode(sz))
+            let cmd = "ADDSNIP\t"; cmd.push(ttl); cmd.push("\tAI Prompts\tbig\t"); cmd.push(escape_tsv(body_s))
+            let (rk, rp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, cmd))
+            assert rk == "SHEET_SAVED" && rp.contains("Snippet saved")
+            let loaded = load_config_from(cfg_path)
+            let found_exact = false
+            for sn in loaded.text_snippets {
+                if sn.title == ttl && sn.text == body_s {
+                    found_exact = true
+                }
+            }
+            assert found_exact
+        }
+
+        // 2. Same-title snippet NEVER silently overwrites existing entry, and UNDO removes only the new one!
+        let (k1, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "ADDSNIP\tPrompt\tWork\tv1\tOriginal body v1"))
+        assert k1 == "SHEET_SAVED"
+        let (k2, p2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "ADDSNIP\tPrompt\tWork\tv2\tSecond body v2"))
+        assert k2 == "SHEET_SAVED" && p2.contains("Prompt (2)")
+        assert has_snippet_title(cfg, "Prompt")
+        assert has_snippet_title(cfg, "Prompt (2)")
+        let (uk, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert uk == "STATUS"
+        assert has_snippet_title(cfg, "Prompt")
+        assert !has_snippet_title(cfg, "Prompt (2)")
+        let orig_intact = false
+        for sn in cfg.text_snippets {
+            if sn.title == "Prompt" && sn.text == "Original body v1" { orig_intact = true }
+        }
+        assert orig_intact
+
+        // 3. Failed disk write returns SHEET_SAVE_ERR, rolls back cfg, and does NOT push onto undo stack!
+        let bad_cfg_dir = std.path.join(tmp, "unwritable_cfg_dir")
+        let _ = try { std.sys.Fs.make_dir_all(bad_cfg_dir)? } catch { std.sys.IoError { .. } => () }
+        let undo_len_before = undo_st.undo.len()
+        let (ek, ep) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, bad_cfg_dir, clip_dir, gif_dir, "ADDSNIP\tShouldFail\tWork\t\tDraft stays open"))
+        assert ek == "SHEET_SAVE_ERR" && ep.contains("draft is still here")
+        assert !has_snippet_title(cfg, "ShouldFail")
+        assert undo_st.undo.len() == undo_len_before
+
+        // 4. Export & import backup paths containing literal tabs roundtrip cleanly via escape_tsv / unescape_tsv!
+        let tab_backup = std.path.join(tmp, "my\tbackup\\file.json")
+        let ecmd = "EXPORT\t"; ecmd.push(escape_tsv(tab_backup))
+        let (exk, exp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, ecmd))
+        assert exk == "STATUS" && exp.contains("exported")
+        assert (try { std.sys.Fs.exists(tab_backup)? } catch { std.sys.IoError { .. } => false })
+        let cfg_imp = sanitize_config(Config {})
+        let cfg_imp_path = std.path.join(tmp, "imported_config.json")
+        let icmd = "IMPORT\t"; icmd.push(escape_tsv(tab_backup))
+        let (imk, _) = reply_to_str(handle_host_cmd(cat, mut cfg_imp, mut clip_idx, mut gif_idx, mut undo_st, cfg_imp_path, clip_dir, gif_dir, icmd))
+        assert imk == "CONFIG"
+        assert has_snippet_title(cfg_imp, "Prompt")
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }

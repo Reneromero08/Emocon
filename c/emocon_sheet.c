@@ -162,13 +162,19 @@ static void on_sheet_add_snippet_submit(GtkWidget *w, gpointer data) {
     const char *tags = ctx->sheet_add_tags_entry ? gtk_editable_get_text(GTK_EDITABLE(ctx->sheet_add_tags_entry)) : "";
     char *etxt = emocon_escape_tsv(txt);
     char *etags = emocon_escape_tsv(tags ? tags : "");
-    emocon_queue_cmdf(ctx, "ADD\t%s\t%s", etxt, etags);
+    char *cmd = g_strdup_printf("ADD\t%s\t%s", etxt, etags);
     g_free(etxt);
     g_free(etags);
-    emocon_dismiss_action_sheet(ctx);
-    emocon_request_chips(ctx, ctx->page);
-    emocon_request_view(ctx, false);
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Custom snippet added ✓");
+    if (strlen(cmd) > EMOCON_MAX_CMD_BYTES) {
+        g_free(cmd);
+        if (ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet is too large to save (max 1 MB). Your draft is still here.");
+        }
+        return;
+    }
+    /* Keep sheet & draft open until Blood confirms durable persistence via SHEET_SAVED / SHEET_SAVE_ERR */
+    emocon_queue_cmd(ctx, cmd);
+    g_free(cmd);
 }
 
 void emocon_request_item_sheet(AppCtx *ctx, const char *kind, const char *val_id, const char *chars, const char *hover) {
@@ -250,13 +256,9 @@ static void on_sheet_save_meta(GtkWidget *w, gpointer data) {
         char *e_cat = emocon_escape_tsv((cat && *cat) ? cat : "Reactions");
         emocon_queue_cmdf(ctx, "GIF_RENAME\t%s\t%s\t%s\t%s", e_old, e_nt, e_cat, e_tags);
         g_free(e_cat);
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "GIF details updated ✓");
         g_free(e_old);
         g_free(e_nt);
         g_free(e_tags);
-        emocon_dismiss_action_sheet(ctx);
-        emocon_request_chips(ctx, "gifs");
-        emocon_request_view(ctx, true);
         return;
     }
     if (strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0) {
@@ -264,20 +266,16 @@ static void on_sheet_save_meta(GtkWidget *w, gpointer data) {
         char *e_cat = emocon_escape_tsv((cat && *cat) ? cat : def_cat);
         emocon_queue_cmdf(ctx, "CLIP_SAVE_SNIP\t%s\t%s\t%s\t%s", e_old, e_nt, e_cat, e_tags);
         g_free(e_cat);
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Saved as named snippet ✓");
     } else {
         const char *def_cat = (strcmp(ctx->sheet_kind, "snippet_img") == 0) ? "Images" : "AI Prompts";
         char *e_cat = emocon_escape_tsv((cat && *cat) ? cat : def_cat);
         emocon_queue_cmdf(ctx, "RENAMESNIP\t%s\t%s\t%s\t%s", e_old, e_nt, e_cat, e_tags);
         g_free(e_cat);
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet details updated ✓");
     }
     g_free(e_old);
     g_free(e_nt);
     g_free(e_tags);
-    emocon_dismiss_action_sheet(ctx);
-    emocon_request_chips(ctx, "snippets");
-    emocon_request_view(ctx, true);
+    /* Wait for SHEET_SAVED / SHEET_SAVE_ERR from Blood before dismissing sheet or claiming saved */
 }
 
 void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
@@ -736,12 +734,18 @@ static void on_sheet_add_text_snippet_submit(GtkWidget *w, gpointer data) {
     char *ec = emocon_escape_tsv((cat && *cat) ? cat : "AI Prompts");
     char *eg = emocon_escape_tsv(tags ? tags : "");
     char *eb = emocon_escape_tsv(body);
-    emocon_queue_cmdf(ctx, "ADDSNIP\t%s\t%s\t%s\t%s", et, ec, eg, eb);
+    char *cmd = g_strdup_printf("ADDSNIP\t%s\t%s\t%s\t%s", et, ec, eg, eb);
     g_free(et); g_free(ec); g_free(eg); g_free(eb); g_free(body);
-    emocon_dismiss_action_sheet(ctx);
-    emocon_request_chips(ctx, "snippets");
-    emocon_request_view(ctx, false);
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Text snippet saved ✓");
+    if (strlen(cmd) > EMOCON_MAX_CMD_BYTES) {
+        g_free(cmd);
+        if (ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet is too large to save (max 1 MB). Your draft is still here.");
+        }
+        return;
+    }
+    /* Keep the snippet editor & draft open until Blood confirms durable save via SHEET_SAVED / SHEET_SAVE_ERR! */
+    emocon_queue_cmd(ctx, cmd);
+    g_free(cmd);
 }
 
 void emocon_open_add_text_snippet_sheet(AppCtx *ctx) {

@@ -522,11 +522,16 @@ pub fn unique_snippet_title(cfg: Config, base: str) -> str {
     stem
 }
 
-pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, tags: Vec<str>) {
-    let t = title.trim()
+pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, tags: Vec<str>) -> str {
+    let raw_t = title.trim()
     let body = text.trim()
-    if t.is_empty() || body.is_empty() {
-        return
+    if raw_t.is_empty() || body.is_empty() {
+        return ""
+    }
+    let t = if has_snippet_title(cfg, raw_t) {
+        unique_snippet_title(cfg, raw_t)
+    } else {
+        raw_t.clone()
     }
     let clean_cat = sanitize_snippet_category(category, "AI Prompts")
     let next: Vec<TextSnippet> = [TextSnippet {
@@ -536,11 +541,10 @@ pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, t
         tags: tags.clone(),
     }]
     for it in cfg.text_snippets {
-        if it.title != t {
-            next.push(it.clone())
-        }
+        next.push(it.clone())
     }
     cfg.text_snippets = move next
+    t
 }
 
 pub struct TrashSnippetRes {
@@ -680,10 +684,15 @@ pub fn update_text_snippet_body(mut cfg: Config, title: str, new_text: str) -> b
     updated
 }
 
-pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64, height: u64, category: str, tags: Vec<str>) {
-    let t = title.trim()
-    if t.is_empty() || img_path.is_empty() {
-        return
+pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64, height: u64, category: str, tags: Vec<str>) -> str {
+    let raw_t = title.trim()
+    if raw_t.is_empty() || img_path.is_empty() {
+        return ""
+    }
+    let t = if has_snippet_title(cfg, raw_t) {
+        unique_snippet_title(cfg, raw_t)
+    } else {
+        raw_t.clone()
     }
     let clean_cat = sanitize_snippet_category(category, "Images")
     let next: Vec<TextSnippet> = [TextSnippet {
@@ -696,11 +705,10 @@ pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64,
         height: height,
     }]
     for it in cfg.text_snippets {
-        if it.title != t {
-            next.push(it.clone())
-        }
+        next.push(it.clone())
     }
     cfg.text_snippets = move next
+    t
 }
 
 pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str, category: str, tags: Vec<str>) -> Option<str> {

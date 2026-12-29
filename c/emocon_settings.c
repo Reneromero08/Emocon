@@ -405,7 +405,9 @@ static void on_export_saved(GObject *source, GAsyncResult *res, gpointer data) {
     if (f) {
         char *p = g_file_get_path(f);
         if (p) {
-            emocon_queue_cmdf(ctx, "EXPORT\t%s", p);
+            char *ep = emocon_escape_tsv(p);
+            emocon_queue_cmdf(ctx, "EXPORT\t%s", ep);
+            g_free(ep);
             g_free(p);
         }
         g_object_unref(f);
@@ -431,7 +433,9 @@ static void on_import_opened(GObject *source, GAsyncResult *res, gpointer data) 
     if (f) {
         char *p = g_file_get_path(f);
         if (p) {
-            emocon_queue_cmdf(ctx, "IMPORT\t%s", p);
+            char *ep = emocon_escape_tsv(p);
+            emocon_queue_cmdf(ctx, "IMPORT\t%s", ep);
+            g_free(ep);
             g_free(p);
         }
         g_object_unref(f);

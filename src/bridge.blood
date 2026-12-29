@@ -3,6 +3,7 @@ namespace emocon
 extern service EmoconHost {
     fn open(css_path: [u8], logo_path: [u8], initial_query: [u8], config_kv: [u8]) -> u64 = "emocon_host_open";
     fn pump(handle: u64) -> i32 = "emocon_host_pump";
+    fn next_cmd_len(handle: u64) -> u64 = "emocon_host_next_cmd_len";
     fn take_cmd(handle: u64, mut out: [u8]) -> u64 = "emocon_host_take_cmd";
     fn apply_response(handle: u64, kind: [u8], payload: [u8]) = "emocon_host_apply_response";
     fn close(handle: u64) = "emocon_host_close";
@@ -1302,10 +1303,10 @@ pub fn handle_host_cmd(
                         if existing_bytes == img_bytes && is_valid_png_bytes(existing_bytes) {
                             reuse_existing = true
                         } else if !existing_bytes.is_empty() || is_image_path_referenced(cfg, dst_png) {
-                            return reply_str("STATUS", "Failed to save image snippet (existing file mismatch)")
+                            return reply_str("SHEET_SAVE_ERR", "Couldn't save image snippet (existing file mismatch). Your draft is still here.")
                         }
                     } else {
-                        return reply_str("STATUS", "Failed to save image snippet (existing file unreadable)")
+                        return reply_str("SHEET_SAVE_ERR", "Couldn't save image snippet (existing file unreadable). Your draft is still here.")
                     }
                 }
                 let wrote_ok = if reuse_existing {
@@ -1320,9 +1321,9 @@ pub fn handle_host_cmd(
                     false
                 }
                 if !wrote_ok {
-                    return reply_str("STATUS", "Failed to save image snippet")
+                    return reply_str("SHEET_SAVE_ERR", "Couldn't save this image snippet. Your draft is still here.")
                 }
-                let title = if explicit_title { unescape_tsv(parts[2]).trim() } else { unique_snippet_title(cfg, "Saved image") }
+                let req_title = if explicit_title { unescape_tsv(parts[2]).trim() } else { unique_snippet_title(cfg, "Saved image") }
                 let cat_s = if parts.len() >= 4 && !parts[3].trim().is_empty() { unescape_tsv(parts[3]) } else { "Images" }
                 let tags: Vec<str> = []
                 if parts.len() >= 5 && !parts[4].is_empty() {
@@ -1332,10 +1333,12 @@ pub fn handle_host_cmd(
                     }
                 }
                 if tags.is_empty() { tags = ["image", "clipboard"] }
-                let t_copy = title.clone()
                 let dst_copy = dst_png.clone()
                 let prev_snippets = cfg.text_snippets.clone()
-                add_image_snippet(mut cfg, title, dst_png, img_w, img_h, cat_s, tags)
+                let final_title = add_image_snippet(mut cfg, req_title, dst_png, img_w, img_h, cat_s, tags)
+                if final_title.is_empty() {
+                    return reply_str("SHEET_SAVE_ERR", "Couldn't save this image snippet. Your draft is still here.")
+                }
                 let saved_cfg = persist_config_ok(cfg, cfg_path, undo_st)
                 if !saved_cfg {
                     cfg.text_snippets = move prev_snippets
@@ -1352,16 +1355,25 @@ pub fn handle_host_cmd(
                     if !existed_before && !is_image_path_referenced(cfg, dst_copy) && !on_disk_ref {
                         let _ = try { std.sys.Fs.remove(dst_copy)? } catch { std.sys.IoError { .. } => () }
                     }
-                    return reply_str("STATUS", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Failed to save snippet configuration" })
+                    return reply_str("SHEET_SAVE_ERR", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Couldn't save this image snippet. Your draft is still here." })
                 }
-                undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
+                undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: final_title.clone() })
                 undo_st.redo = []
+                let ok_msg = "snippets\t"
+                if explicit_title && final_title != req_title {
+                    ok_msg.push("Snippet saved as '")
+                    ok_msg.push(final_title)
+                    ok_msg.push("' ✓")
+                } else {
+                    ok_msg.push("Saved as named snippet ✓")
+                }
+                return reply_str("SHEET_SAVED", ok_msg)
             }
         } else {
             let full_text = load_clip_text(clip_dir, clip_id)
             if !full_text.is_empty() {
                 let prev = make_clip_preview(full_text)
-                let title = if explicit_title {
+                let req_title = if explicit_title {
                     unescape_tsv(parts[2]).trim()
                 } else {
                     let base = if prev.len() > 36 { str_after_prefix_cap(prev, 36) } else { prev }
@@ -1378,16 +1390,27 @@ pub fn handle_host_cmd(
                 if tags.is_empty() {
                     tags = ["clipboard", "saved"]
                 }
-                let t_copy = title.clone()
                 let prev_snippets = cfg.text_snippets.clone()
-                add_text_snippet(mut cfg, title, full_text, cat_s, tags)
+                let final_title = add_text_snippet(mut cfg, req_title, full_text, cat_s, tags)
+                if final_title.is_empty() {
+                    return reply_str("SHEET_SAVE_ERR", "Couldn't save this snippet. Your draft is still here.")
+                }
                 let saved_cfg = persist_config_ok(cfg, cfg_path, undo_st)
                 if !saved_cfg {
                     cfg.text_snippets = move prev_snippets
-                    return reply_str("STATUS", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Failed to save snippet configuration" })
+                    return reply_str("SHEET_SAVE_ERR", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Couldn't save this snippet. Your draft is still here." })
                 }
-                undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
+                undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: final_title.clone() })
                 undo_st.redo = []
+                let ok_msg = "snippets\t"
+                if explicit_title && final_title != req_title {
+                    ok_msg.push("Snippet saved as '")
+                    ok_msg.push(final_title)
+                    ok_msg.push("' ✓")
+                } else {
+                    ok_msg.push("Saved as named snippet ✓")
+                }
+                return reply_str("SHEET_SAVED", ok_msg)
             }
         }
     } else if op == "RENAMESNIP" && parts.len() >= 5 {
@@ -1404,7 +1427,16 @@ pub fn handle_host_cmd(
             let t = ascii_lower(p.trim())
             if !t.is_empty() { tags.push(move t) }
         }
+        let prev_snips = cfg.text_snippets.clone()
+        let prev_pins = cfg.pinned_items.clone()
+        let prev_recents = cfg.recent_items.clone()
         if update_text_snippet_meta(mut cfg, old_title, unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags) is .Some(final_title) {
+            if !persist_config_ok(cfg, cfg_path, undo_st) {
+                cfg.text_snippets = move prev_snips
+                cfg.pinned_items = move prev_pins
+                cfg.recent_items = move prev_recents
+                return reply_str("SHEET_SAVE_ERR", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Couldn't update snippet details. Your draft is still here." })
+            }
             rename_undo_ops(mut undo_st, "snippet", old_title, final_title)
             let updated_cat = ""
             for sn in cfg.text_snippets {
@@ -1423,8 +1455,9 @@ pub fn handle_host_cmd(
                 })
                 undo_st.redo = []
             }
-            let _ = persist_config_ok(cfg, cfg_path, undo_st)
+            return reply_str("SHEET_SAVED", "snippets\tSnippet details updated ✓")
         }
+        return reply_str("SHEET_SAVE_ERR", "Couldn't update snippet details. Your draft is still here.")
     } else if op == "REORDER_SNIP" && parts.len() >= 4 {
         let src_t = unescape_tsv(parts[1])
         let dst_t = unescape_tsv(parts[2])
@@ -1539,7 +1572,8 @@ pub fn handle_host_cmd(
         return reply_str("OPEN_EDITOR", resp)
     } else if op == "UPDATECLIP_FILE" && parts.len() >= 3 {
         let old_id = resolve_clip_id(clip_idx, undo_st, parts[1])
-        if refresh_clip_from_edit_file(clip_dir, mut clip_idx, old_id, parts[2], cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES) is .Some(new_id) {
+        let edit_p = unescape_tsv(parts[2])
+        if refresh_clip_from_edit_file(clip_dir, mut clip_idx, old_id, edit_p, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES) is .Some(new_id) {
             rename_undo_ops(mut undo_st, "clip", old_id, new_id)
             if old_id != new_id {
                 undo_st.last_rehashed_from = old_id.clone()
@@ -1792,12 +1826,18 @@ pub fn handle_host_cmd(
         }
     } else if op == "UPDATESNIP_FILE" && parts.len() >= 3 {
         let title = unescape_tsv(parts[1])
-        let updated_text = try { std.sys.Fs.read_text(parts[2])? } catch {
+        let edit_p = unescape_tsv(parts[2])
+        let updated_text = try { std.sys.Fs.read_text(edit_p)? } catch {
             std.sys.IoError { .. } => "",
             std.Malformed { .. } => "",
         }
+        let prev_snips = cfg.text_snippets.clone()
         if update_text_snippet_body(mut cfg, title, updated_text) {
-            let _ = persist_config_ok(cfg, cfg_path, undo_st)
+            if !persist_config_ok(cfg, cfg_path, undo_st) {
+                cfg.text_snippets = move prev_snips
+                return reply_str("STATUS", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Couldn't save snippet changes from editor" })
+            }
+            return reply_str("SNIP_UPDATED", "Snippet updated from editor ✓")
         }
     } else if op == "TAGS" && parts.len() >= 3 {
         let base_hex = resolve_base_hex(cat, parts[1])
@@ -1808,12 +1848,16 @@ pub fn handle_host_cmd(
                 tags.push(move t)
             }
         }
+        let prev_tags = cfg.custom_tags.clone()
         if tags.is_empty() {
             let _ = cfg.custom_tags.remove(base_hex)
         } else {
             cfg.custom_tags.insert(base_hex, move tags)
         }
-        let _ = persist_config_ok(cfg, cfg_path, undo_st)
+        if !persist_config_ok(cfg, cfg_path, undo_st) {
+            cfg.custom_tags = move prev_tags
+            return reply_str("STATUS", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Couldn't save custom tags" })
+        }
     } else if op == "ADD" && parts.len() >= 3 {
         let tags: Vec<str> = []
         for p in unescape_tsv(parts[2]).split(",") {
@@ -1822,8 +1866,13 @@ pub fn handle_host_cmd(
                 tags.push(move t)
             }
         }
+        let prev_custom = cfg.custom_kaomoji.clone()
         add_custom_snippet(mut cfg, unescape_tsv(parts[1]), tags)
-        let _ = persist_config_ok(cfg, cfg_path, undo_st)
+        if !persist_config_ok(cfg, cfg_path, undo_st) {
+            cfg.custom_kaomoji = move prev_custom
+            return reply_str("SHEET_SAVE_ERR", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Couldn't save this custom item. Your draft is still here." })
+        }
+        return reply_str("SHEET_SAVED", "\tCustom snippet added ✓")
     } else if op == "DEL" && parts.len() >= 2 {
         remove_custom_snippet(mut cfg, unescape_tsv(parts[1]))
         let _ = persist_config_ok(cfg, cfg_path, undo_st)
@@ -1837,17 +1886,29 @@ pub fn handle_host_cmd(
         }
         let title = unescape_tsv(parts[1]).trim()
         let body = unescape_tsv(parts[4]).trim()
-        if !title.is_empty() && !body.is_empty() {
-            let prev_snips = cfg.text_snippets.clone()
-            let t_copy = title.clone()
-            add_text_snippet(mut cfg, title, body, unescape_tsv(parts[2]), tags)
-            if !persist_config_ok(cfg, cfg_path, undo_st) {
-                cfg.text_snippets = move prev_snips
-                return reply_str("STATUS", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Couldn't save this snippet. Your draft is still here." })
-            }
-            undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: t_copy })
-            undo_st.redo = []
+        if title.is_empty() || body.is_empty() {
+            return reply_str("SHEET_SAVE_ERR", "Title and body are required to save a snippet.")
         }
+        let prev_snips = cfg.text_snippets.clone()
+        let final_title = add_text_snippet(mut cfg, title, body, unescape_tsv(parts[2]), tags)
+        if final_title.is_empty() {
+            return reply_str("SHEET_SAVE_ERR", "Couldn't save this snippet. Your draft is still here.")
+        }
+        if !persist_config_ok(cfg, cfg_path, undo_st) {
+            cfg.text_snippets = move prev_snips
+            return reply_str("SHEET_SAVE_ERR", if undo_st.config_read_only { "Read-only recovery mode: original config.json preserved" } else { "Couldn't save this snippet. Your draft is still here." })
+        }
+        undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: final_title.clone() })
+        undo_st.redo = []
+        let ok_msg = "snippets\t"
+        if final_title != title {
+            ok_msg.push("Snippet saved as '")
+            ok_msg.push(final_title)
+            ok_msg.push("' ✓")
+        } else {
+            ok_msg.push("Snippet saved ✓")
+        }
+        return reply_str("SHEET_SAVED", ok_msg)
     } else if op == "DELSNIP" && parts.len() >= 2 {
         let t = unescape_tsv(parts[1])
         let prev_snips = cfg.text_snippets.clone()
@@ -2002,7 +2063,10 @@ pub fn handle_host_cmd(
             let t = ascii_lower(p.trim())
             if !t.is_empty() { tags.push(move t) }
         }
-        let _ = update_gif_meta(gif_dir, mut gif_idx, parts[1], unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags)
+        if update_gif_meta(gif_dir, mut gif_idx, parts[1], unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags) {
+            return reply_str("SHEET_SAVED", "gifs\tGIF details updated ✓")
+        }
+        return reply_str("SHEET_SAVE_ERR", "Couldn't update GIF details. Check gifs/index.json.")
     } else if op == "GIF_TRASH_RESTORE" && parts.len() >= 2 {
         let _ = restore_gif_item(gif_dir, mut gif_idx, parts[1])
     } else if op == "GIF_TRASH_PURGE" && parts.len() >= 2 {

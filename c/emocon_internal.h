@@ -1,6 +1,8 @@
 #ifndef EMOCON_INTERNAL_H
 #define EMOCON_INTERNAL_H
 
+#define EMOCON_MAX_CMD_BYTES (1024U * 1024U)
+
 #include "emocon_ibus.h"
 #include "emocon_x11.h"
 
@@ -321,6 +323,7 @@ void emocon_on_tone_clicked(GtkButton *btn, gpointer data);
 void emocon_quit(AppCtx *ctx);
 void emocon_hide_or_quit(AppCtx *ctx);
 unsigned long emocon_get_window_xid(AppCtx *ctx);
+uint64_t emocon_host_next_cmd_len(uint64_t handle);
 
 /* Multi-monitor placement & geometry persistence (emocon_placement.c) */
 void emocon_save_window_geometry(AppCtx *ctx);
