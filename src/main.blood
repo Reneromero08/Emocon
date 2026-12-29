@@ -1148,8 +1148,10 @@ pub fn main() -> u8 {
         }
 
         let clip_dir = clip_cache_dir()
+        let clip_idx_state = inspect_clip_index(clip_dir)
         let clip_idx = load_clip_index(clip_dir)
         let gif_dir = gif_vault_dir()
+        let gif_idx_state = inspect_gif_index(gif_dir)
         let gif_idx = load_gif_index(gif_dir)
         let undo_st = UndoState {
             config_read_only: cfg_read_only,
@@ -1161,6 +1163,26 @@ pub fn main() -> u8 {
 
         provide { EmoconHost } {
             let kv = encode_config_kv(cfg)
+            let gif_damaged = !(gif_idx_state is .Valid || gif_idx_state is .EmptyNew)
+            let clip_damaged = !(clip_idx_state is .Valid || clip_idx_state is .EmptyNew)
+            kv.push_str("gif_index_damaged="); kv.push_str(if gif_damaged { "1\n" } else { "0\n" })
+            kv.push_str("clip_index_damaged="); kv.push_str(if clip_damaged { "1\n" } else { "0\n" })
+            let tip_ok = false
+            if plat_id == 0 && !cfg_read_only && !cfg.gnome_login_tip_seen && is_gnome_session()
+                && (std.sys.Env.var("WAYLAND_DISPLAY") is .Some(_)) && (std.sys.Env.var("EMOCON_SELFTEST") is .None) {
+                let b_caps = EmoconHost.check_bridge_ready()
+                let b_v2 = (b_caps & 8) != 0
+                let b_outdated = (b_caps & 4) != 0 || (b_caps & 16) != 0
+                let b_disk = gnome_bridge_disk_state()
+                if b_v2 {
+                    // Already active v2 — never show login tip
+                    tip_ok = false
+                } else if b_outdated || b_disk == "installed" {
+                    // Eligible ONLY when installed & NOT disabled / NOT globally user-extensions-disabled!
+                    tip_ok = true
+                }
+            }
+            kv.push_str("gnome_login_tip_ok="); kv.push_str(if tip_ok { "1\n" } else { "0\n" })
             if cfg_read_only {
                 kv.push_str("config_read_only=1\n")
                 kv.push_str("config_recovery_msg=")

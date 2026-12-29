@@ -265,7 +265,11 @@ pub fn inspect_clip_index(dir: str) -> IndexLoadState needs { std.sys.Fs } {
     let p = clip_index_path(dir)
     let exists_idx = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => return .Unreadable }
     if !exists_idx {
-        let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .EmptyNew }
+        let dir_exists = try { std.sys.Fs.exists(dir)? } catch { std.sys.IoError { .. } => return .Unreadable }
+        if !dir_exists {
+            return .EmptyNew
+        }
+        let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .Unreadable }
         for ent in entries {
             if ent.kind == std.sys.FileKind.File
                 && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png")) {
@@ -278,8 +282,20 @@ pub fn inspect_clip_index(dir: str) -> IndexLoadState needs { std.sys.Fs } {
         std.sys.IoError { .. } => return .Unreadable,
         std.Malformed { .. } => return .Malformed,
     }
-    let _ = try { std.json.decode<ClipIndex>(raw)? } catch {
+    if !raw.contains("\"items\"") {
+        return .Malformed
+    }
+    let decoded = try { std.json.decode<ClipIndex>(raw)? } catch {
         std.json.Bad { .. } => return .Malformed,
+    }
+    if decoded.items.is_empty() && decoded.trash.is_empty() {
+        let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .Unreadable }
+        for ent in entries {
+            if ent.kind == std.sys.FileKind.File
+                && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png")) {
+                return .Malformed
+            }
+        }
     }
     .Valid
 }
@@ -318,23 +334,43 @@ pub fn save_clip_index(dir: str, idx: ClipIndex) -> bool needs { std.sys.Fs } {
     write_clip_index_raw(dir, idx)
 }
 
-/// Explicitly recover a damaged or missing clipboard index by preserving any corrupt index.json
-/// as `index.json.corrupt.bak` and reconstructing entries for on-disk `<16hex>.txt`/`.png` files.
-pub fn recover_clip_index(dir: str) -> Option<ClipIndex> needs { std.sys.Fs } {
+pub struct ClipRecoverResult {
+    pub ok: bool
+    pub index: ClipIndex = ClipIndex {}
+    pub recovered_count: u64 = 0
+    pub msg: str = ""
+}
+
+/// Safely recover ONLY a damaged or missing-with-payloads clipboard index.
+/// - Refuses healthy/empty indexes so pins and Trash are NEVER discarded.
+/// - Inspects EVERY managed `<16hex>.txt`/`.png` payload BEFORE replacing `index.json`; if ANY
+///   payload is unreadable or invalid, aborts without replacing `index.json` so no payload can ever
+///   be orphan-pruned on subsequent restarts.
+/// - Requires collision-safe backup of any malformed `index.json` BEFORE replacement.
+pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys.Fs } {
     let idx_p = clip_index_path(dir)
     let st = inspect_clip_index(dir)
-    if st is .Unreadable {
-        return .None
-    }
-    if st is .Malformed {
-        let bak_p = std.path.join(dir, "index.json.corrupt.bak")
-        let raw_bad = try { Option.Some(std.sys.Fs.read(idx_p)?) } catch { std.sys.IoError { .. } => .None }
-        if raw_bad is .Some(b) {
-            let _ = try { std.sys.Fs.write(bak_p, b)? } catch { std.sys.IoError { .. } => () }
+    if st is .Valid || st is .EmptyNew {
+        return ClipRecoverResult {
+            ok: false,
+            msg: "Clipboard index is healthy — no rebuild needed",
         }
     }
-    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .None }
+    if st is .Unreadable {
+        return ClipRecoverResult {
+            ok: false,
+            msg: "Clipboard index or directory is unreadable — check permissions (all payloads preserved)",
+        }
+    }
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => return ClipRecoverResult {
+            ok: false,
+            msg: "Couldn't read clipboard directory — original index and payloads preserved",
+        },
+    }
     let items: Vec<ClipItem> = []
+    let skipped_unreadable: u64 = 0
+    let skipped_invalid: u64 = 0
     for ent in entries {
         if ent.kind != std.sys.FileKind.File {
             continue
@@ -347,44 +383,74 @@ pub fn recover_clip_index(dir: str) -> Option<ClipIndex> needs { std.sys.Fs } {
         let full = std.path.join(dir, ent.name)
         let stem = std.bytes.Bytes.with_capacity(16)
         for i in 0..16 { stem.push_byte(ent.name.byte(i)) }
-        let cid = try { stem.to_str()? } catch { std.Malformed { .. } => continue }
+        let cid = try { stem.to_str()? } catch { std.Malformed { .. } => { skipped_invalid += 1; continue } }
         if is_txt {
-            let txt = try { std.sys.Fs.read_text(full)? } catch {
-                std.sys.IoError { .. } => continue,
-                std.Malformed { .. } => continue,
+            let txt_opt: Option<str> = try { Option.Some(std.sys.Fs.read_text(full)?) } catch {
+                std.sys.IoError { .. } => { skipped_unreadable += 1; .None },
+                std.Malformed { .. } => { skipped_invalid += 1; .None },
             }
-            if txt.is_empty() { continue }
-            items.push(ClipItem {
-                id: cid,
-                preview: make_clip_preview(txt),
-                bytes: txt.len(),
-                pinned: false,
-                is_image: false,
-                width: 0,
-                height: 0,
-            })
+            if txt_opt is .Some(txt) {
+                if txt.is_empty() {
+                    skipped_invalid += 1
+                    continue
+                }
+                items.push(ClipItem {
+                    id: cid,
+                    preview: make_clip_preview(txt),
+                    bytes: txt.len(),
+                    pinned: false,
+                    is_image: false,
+                    width: 0,
+                    height: 0,
+                })
+            }
         } else {
-            let raw = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => continue }
-            if raw.is_empty() { continue }
-            items.push(ClipItem {
-                id: cid,
-                preview: "Recovered image",
-                bytes: raw.len(),
-                pinned: false,
-                is_image: true,
-                width: 0,
-                height: 0,
-            })
+            let raw_opt = try { Option.Some(std.sys.Fs.read(full)?) } catch { std.sys.IoError { .. } => .None }
+            if raw_opt is .Some(raw) {
+                if raw.is_empty() {
+                    skipped_invalid += 1
+                    continue
+                }
+                items.push(ClipItem {
+                    id: cid,
+                    preview: "Recovered image",
+                    bytes: raw.len(),
+                    pinned: false,
+                    is_image: true,
+                    width: 0,
+                    height: 0,
+                })
+            } else {
+                skipped_unreadable += 1
+            }
         }
     }
-    let rec = ClipIndex { items: move items, trash: [] }
-    let out = std.json.encode(rec)
-    out.push("\n")
-    let ok = try { std.sys.write_text(idx_p, out)?; true } catch { std.sys.IoError { .. } => false }
-    if !ok {
-        return .None
+    if skipped_unreadable > 0 || skipped_invalid > 0 {
+        let m = "Recovery aborted: "
+        m.push(std.json.encode(skipped_unreadable + skipped_invalid))
+        m.push(" clipboard payload(s) could not be read or verified — damaged index and all files preserved")
+        return ClipRecoverResult { ok: false, msg: move m }
     }
-    .Some(move rec)
+    if st is .Malformed {
+        if backup_corrupt_file_checked(idx_p) is .None {
+            return ClipRecoverResult {
+                ok: false,
+                msg: "Recovery aborted: couldn't back up damaged clip/index.json — original preserved",
+            }
+        }
+    }
+    let cnt = items.len()
+    let rec = ClipIndex { items: move items, trash: [] }
+    if !write_clip_index_raw(dir, rec) {
+        return ClipRecoverResult {
+            ok: false,
+            msg: "Couldn't write rebuilt clip/index.json — check permissions",
+        }
+    }
+    let ok_msg = "Recovered "
+    ok_msg.push(std.json.encode(cnt))
+    ok_msg.push(" clipboard item(s) ✓")
+    ClipRecoverResult { ok: true, index: move rec, recovered_count: cnt, msg: move ok_msg }
 }
 
 pub fn load_clip_text(dir: str, id: str) -> str needs { std.sys.Fs } {

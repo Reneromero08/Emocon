@@ -238,10 +238,11 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("gif_animate_mode="); b.push_str(cfg.gif_animate_mode); b.push_str("\n")
     b.push_str("gif_restore_clipboard="); b.push_str(if cfg.gif_restore_clipboard { "1\n" } else { "0\n" })
     b.push_str("gif_provider="); b.push_str(cfg.gif_provider); b.push_str("\n")
-    let k_saved = !cfg.klipy_api_key.trim().is_empty() || (cfg.gif_provider == "klipy" && !cfg.gif_api_key.trim().is_empty())
-    let g_saved = !cfg.giphy_api_key.trim().is_empty() || (cfg.gif_provider == "giphy" && !cfg.gif_api_key.trim().is_empty())
+    let k_saved = !cfg.klipy_api_key.trim().is_empty()
+    let g_saved = !cfg.giphy_api_key.trim().is_empty()
     b.push_str("klipy_key_saved="); b.push_str(if k_saved { "1\n" } else { "0\n" })
     b.push_str("giphy_key_saved="); b.push_str(if g_saved { "1\n" } else { "0\n" })
+    b.push_str("legacy_gif_key_pending="); b.push_str(if has_pending_legacy_gif_key(cfg) { "1\n" } else { "0\n" })
     b.push_str("gif_content_filter="); b.push_str(cfg.gif_content_filter); b.push_str("\n")
     b.push_str("tone_index="); b.push_u64(cfg.tone_index); b.push_str("\n")
     if cfg.window_w is .Some(w) { b.push_str("window_w="); b.push_u64(w); b.push_str("\n") }
@@ -856,27 +857,17 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
     } else if key == "gif_restore_clipboard" {
         cfg.gif_restore_clipboard = (val == "1" || val == "true")
     } else if key == "gif_provider" {
-        // Preserve any legacy gif_api_key into the OLD provider's isolated slot before switching
-        let old_key = cfg.gif_api_key.trim()
-        if !old_key.is_empty() {
-            if cfg.gif_provider == "giphy" && cfg.giphy_api_key.trim().is_empty() {
-                cfg.giphy_api_key = old_key
-            } else if cfg.gif_provider == "klipy" && cfg.klipy_api_key.trim().is_empty() {
-                cfg.klipy_api_key = old_key
-            }
-        }
         let next_p = if val == "giphy" { "giphy" } else { "klipy" }
         cfg.gif_provider = next_p
-        // NEVER carry the old provider's key onto the newly selected provider!
-        cfg.gif_api_key = if cfg.gif_provider == "giphy" { cfg.giphy_api_key.trim() } else { cfg.klipy_api_key.trim() }
+        // NEVER carry another provider's key or auto-promote a dormant legacy gif_api_key!
     } else if key == "gif_api_key" {
         let k = unescape_tsv(val).trim()
         if cfg.gif_provider == "giphy" {
-            cfg.giphy_api_key = k.clone()
+            cfg.giphy_api_key = k
         } else {
-            cfg.klipy_api_key = k.clone()
+            cfg.klipy_api_key = k
         }
-        cfg.gif_api_key = k
+        cfg.gif_api_key = ""
     } else if key == "gif_content_filter" {
         cfg.gif_content_filter = val.clone()
     } else if key == "recent_limit" {
@@ -1228,15 +1219,6 @@ pub fn handle_host_cmd(
         let prev_api = cfg.gif_api_key.clone()
         let prev_k = cfg.klipy_api_key.clone()
         let prev_g = cfg.giphy_api_key.clone()
-        // Preserve any legacy key into its original provider first
-        let old_k = cfg.gif_api_key.trim()
-        if !old_k.is_empty() {
-            if cfg.gif_provider == "giphy" && cfg.giphy_api_key.trim().is_empty() {
-                cfg.giphy_api_key = old_k
-            } else if cfg.gif_provider == "klipy" && cfg.klipy_api_key.trim().is_empty() {
-                cfg.klipy_api_key = old_k
-            }
-        }
         let target_p = if parts[1] == "giphy" { "giphy" } else { "klipy" }
         let new_key = unescape_tsv(parts[2]).trim()
         cfg.gif_provider = target_p
@@ -1245,7 +1227,8 @@ pub fn handle_host_cmd(
         } else {
             cfg.klipy_api_key = new_key.clone()
         }
-        cfg.gif_api_key = new_key.clone()
+        // Clear any dormant legacy key once user explicitly configures a provider slot
+        cfg.gif_api_key = ""
         if !persist_config_ok(cfg, cfg_path, undo_st) {
             cfg.gif_provider = move prev_prov
             cfg.gif_api_key = move prev_api
@@ -1267,6 +1250,44 @@ pub fn handle_host_cmd(
             m.push(" API key removed (local vault only)")
             m
         }
+        let resp = cfg.gif_provider.clone()
+        resp.push("\t"); resp.push(k_s); resp.push("\t"); resp.push(g_s); resp.push("\t"); resp.push(msg)
+        return reply_str("GIF_PROVIDER_STATE", resp)
+    } else if op == "CONFIRM_LEGACY_GIF_KEY" && parts.len() >= 2 {
+        if undo_st.config_read_only {
+            return reply_str("STATUS", "Read-only recovery mode: fix or reset config.json before saving settings")
+        }
+        if !has_pending_legacy_gif_key(cfg) {
+            return reply_str("STATUS", "No legacy GIF API key awaiting confirmation")
+        }
+        let prev_prov = cfg.gif_provider.clone()
+        let prev_api = cfg.gif_api_key.clone()
+        let prev_k = cfg.klipy_api_key.clone()
+        let prev_g = cfg.giphy_api_key.clone()
+        let target_p = if parts[1] == "giphy" { "giphy" } else { "klipy" }
+        let leg = cfg.gif_api_key.trim()
+        cfg.gif_provider = target_p
+        if cfg.gif_provider == "giphy" {
+            cfg.giphy_api_key = leg
+        } else {
+            cfg.klipy_api_key = leg
+        }
+        cfg.gif_api_key = ""
+        if !persist_config_ok(cfg, cfg_path, undo_st) {
+            cfg.gif_provider = move prev_prov
+            cfg.gif_api_key = move prev_api
+            cfg.klipy_api_key = move prev_k
+            cfg.giphy_api_key = move prev_g
+            return reply_str("STATUS", "Couldn't confirm legacy GIF API key")
+        }
+        online_gif_cache_clear(mut undo_st.gif_online_cache)
+        undo_st.gif_cache_gen += 1
+        let k_s = if !cfg.klipy_api_key.trim().is_empty() { "1" } else { "0" }
+        let g_s = if !cfg.giphy_api_key.trim().is_empty() { "1" } else { "0" }
+        let pname = if cfg.gif_provider == "giphy" { "GIPHY" } else { "KLIPY" }
+        let msg = "Confirmed legacy API key for "
+        msg.push(pname)
+        msg.push(" ✓")
         let resp = cfg.gif_provider.clone()
         resp.push("\t"); resp.push(k_s); resp.push("\t"); resp.push(g_s); resp.push("\t"); resp.push(msg)
         return reply_str("GIF_PROVIDER_STATE", resp)
@@ -1324,7 +1345,7 @@ pub fn handle_host_cmd(
             }
         }
     } else if op == "CLIP_INGEST" && parts.len() >= 2 {
-        if cfg.clipboard_enabled {
+        if !undo_st.config_read_only && cfg.clipboard_enabled {
             let ok = ingest_clip_file(clip_dir, mut clip_idx, parts[1], cfg.clipboard_limit)
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
             if ok && cfg.clipboard_auto_gif_url && !clip_idx.items.is_empty() && !clip_idx.items[0].is_image && clip_idx.items[0].bytes <= 2048 {
@@ -1342,7 +1363,7 @@ pub fn handle_host_cmd(
     } else if op == "CLIP_CHECK_HTML_GIF" && parts.len() >= 2 {
         let seq = if parts.len() >= 3 { parts[1].clone() } else { "" }
         let raw_html = unescape_tsv(if parts.len() >= 3 { parts[2] } else { parts[1] })
-        if cfg.clipboard_enabled && cfg.clipboard_auto_gif_url {
+        if !undo_st.config_read_only && cfg.clipboard_enabled && cfg.clipboard_auto_gif_url {
             if extract_gif_url_from_html(raw_html) is .Some(hit) {
                 let resp = escape_tsv(hit.url)
                 resp.push("\t")
@@ -1356,7 +1377,7 @@ pub fn handle_host_cmd(
         }
         return reply_str("CLIP_FALLBACK_IMG", seq)
     } else if op == "CLIP_INGEST_IMG" && parts.len() >= 4 {
-        if cfg.clipboard_enabled {
+        if !undo_st.config_read_only && cfg.clipboard_enabled {
             let w = try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
             let h = try { std.num.parse_u64(parts[3])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
             let _ = ingest_clip_image_file(clip_dir, mut clip_idx, parts[1], w, h, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
@@ -2048,14 +2069,20 @@ pub fn handle_host_cmd(
         set_emoji_tone(mut cfg, base_hex, ti)
         let _ = persist_config_ok(cfg, cfg_path, undo_st)
     } else if op == "GIF_IMPORT" && parts.len() >= 7 {
+        let src_p = unescape_tsv(parts[1])
+        let cat_s = unescape_tsv(parts[3])
+        let remove_src = (parts[6] == "1")
+        let fb_seq = if parts.len() >= 8 { parts[7].clone() } else { "" }
+        // Block automatic clipboard GIF capture when clipboard history is paused or in config recovery mode!
+        if remove_src && cat_s == "Clipboard" && (undo_st.config_read_only || !cfg.clipboard_enabled) {
+            return reply_str("STATUS", "Clipboard history is paused")
+        }
         let tags: Vec<str> = []
         for p in unescape_tsv(parts[4]).split(",") {
             let t = ascii_lower(p.trim())
             if !t.is_empty() { tags.push(move t) }
         }
-        let remove_src = (parts[6] == "1")
-        let fb_seq = if parts.len() >= 8 { parts[7].clone() } else { "" }
-        if ingest_gif_file(gif_dir, mut gif_idx, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags, unescape_tsv(parts[5]), remove_src) is .Some(res) {
+        if ingest_gif_file(gif_dir, mut gif_idx, src_p, unescape_tsv(parts[2]), cat_s, tags, unescape_tsv(parts[5]), remove_src) is .Some(res) {
             let msg = if res.added_new {
                 undo_st.undo.push(UndoOp { action: "add", kind: "gif", id: res.id })
                 undo_st.redo = []
@@ -2275,23 +2302,20 @@ pub fn handle_host_cmd(
         online_gif_cache_clear(mut undo_st.gif_online_cache)
         undo_st.gif_cache_gen += 1
         let kv = encode_config_kv(cfg)
+        let gd = inspect_gif_index(gif_dir)
+        let cd = inspect_clip_index(clip_dir)
+        kv.push_str("gif_index_damaged="); kv.push_str(if gd is .Valid || gd is .EmptyNew { "0\n" } else { "1\n" })
+        kv.push_str("clip_index_damaged="); kv.push_str(if cd is .Valid || cd is .EmptyNew { "0\n" } else { "1\n" })
         return reply_bytes("CONFIG", move kv)
     } else if op == "CONFIG_RESET_RECOVERY" {
-        let bak = cfg_path.clone()
-        bak.push(".corrupt.bak")
         let exists_cfg = try { std.sys.Fs.exists(cfg_path)? } catch { std.sys.IoError { .. } => true }
+        let bak_name = "config.json.corrupt.bak"
         if exists_cfg {
-            let raw_bad = try { Option.Some(std.sys.Fs.read(cfg_path)?) } catch { std.sys.IoError { .. } => .None }
-            if raw_bad is .Some(b) {
-                let bak_ok = try { std.sys.Fs.write(bak, b)?; true } catch { std.sys.IoError { .. } => false }
-                if !bak_ok {
-                    return reply_str("STATUS", "Couldn't back up damaged settings file — original file preserved")
-                }
+            let bak_res = backup_corrupt_file_checked(cfg_path)
+            if bak_res is .Some(bp) {
+                bak_name = try { std.path.file_name(bp)? } catch { std.NotFound { .. } => "config.json.corrupt.bak" }
             } else {
-                let ren_ok = try { std.sys.Fs.rename(cfg_path, bak)?; true } catch { std.sys.IoError { .. } => false }
-                if !ren_ok {
-                    return reply_str("STATUS", "Couldn't back up unreadable settings file — check permissions on config.json")
-                }
+                return reply_str("STATUS", "Couldn't back up damaged settings file — original file preserved")
             }
         }
         let fresh = sanitize_config(Config {})
@@ -2303,34 +2327,83 @@ pub fn handle_host_cmd(
         undo_st.config_read_only = false
         undo_st.config_recovery_reason = ""
         let kv = encode_config_kv(cfg)
-        kv.push_str("config_status_msg=Settings reset (previous file backed up as config.json.corrupt.bak) ✓\n")
+        let gd = inspect_gif_index(gif_dir)
+        let cd = inspect_clip_index(clip_dir)
+        kv.push_str("gif_index_damaged="); kv.push_str(if gd is .Valid || gd is .EmptyNew { "0\n" } else { "1\n" })
+        kv.push_str("clip_index_damaged="); kv.push_str(if cd is .Valid || cd is .EmptyNew { "0\n" } else { "1\n" })
+        kv.push_str("config_status_msg=Settings reset (previous file backed up as ")
+        kv.push_str(escape_tsv(bak_name))
+        kv.push_str(") ✓\n")
         return reply_bytes("CONFIG", move kv)
     } else if op == "GIF_RECOVER_INDEX" {
-        if recover_gif_index(gif_dir) is .Some(rec) {
-            let cnt = rec.items.len()
-            gif_idx = move rec
-            let m = "Recovered "
-            m.push(std.json.encode(cnt))
-            m.push(" GIF(s) into vault index ✓")
-            return reply_str("STATUS", m)
+        let r = recover_gif_index_checked(gif_dir)
+        if r.ok {
+            gif_idx = move r.index
+            let nu: Vec<UndoOp> = []
+            for uo in undo_st.undo { if uo.kind != "gif" { nu.push(uo.clone()) } }
+            undo_st.undo = move nu
+            let nr: Vec<UndoOp> = []
+            for ro in undo_st.redo { if ro.kind != "gif" { nr.push(ro.clone()) } }
+            undo_st.redo = move nr
+            let kv = encode_config_kv(cfg)
+            if undo_st.config_read_only {
+                kv.push_str("config_read_only=1\n")
+                kv.push_str("config_recovery_msg="); kv.push_str(escape_tsv(undo_st.config_recovery_reason)); kv.push_str("\n")
+            }
+            let cd = inspect_clip_index(clip_dir)
+            kv.push_str("gif_index_damaged=0\n")
+            kv.push_str("clip_index_damaged="); kv.push_str(if cd is .Valid || cd is .EmptyNew { "0\n" } else { "1\n" })
+            kv.push_str("config_status_msg="); kv.push_str(escape_tsv(r.msg)); kv.push_str("\n")
+            return reply_bytes("CONFIG", move kv)
         }
-        return reply_str("STATUS", "Couldn't recover GIF Vault index — check permissions on gifs/index.json")
+        return reply_str("STATUS", r.msg)
     } else if op == "CLIP_RECOVER_INDEX" {
-        if recover_clip_index(clip_dir) is .Some(rec) {
-            let cnt = rec.items.len()
-            clip_idx = move rec
-            let m = "Recovered "
-            m.push(std.json.encode(cnt))
-            m.push(" clipboard item(s) ✓")
-            return reply_str("STATUS", m)
+        let r = recover_clip_index_checked(clip_dir)
+        if r.ok {
+            clip_idx = move r.index
+            let nu: Vec<UndoOp> = []
+            for uo in undo_st.undo { if uo.kind != "clip" { nu.push(uo.clone()) } }
+            undo_st.undo = move nu
+            let nr: Vec<UndoOp> = []
+            for ro in undo_st.redo { if ro.kind != "clip" { nr.push(ro.clone()) } }
+            undo_st.redo = move nr
+            if undo_st.active_edit_kind == "clip" {
+                undo_st.active_edit_kind = ""
+                undo_st.active_edit_id = ""
+                undo_st.active_edit_file = ""
+            }
+            let kv = encode_config_kv(cfg)
+            if undo_st.config_read_only {
+                kv.push_str("config_read_only=1\n")
+                kv.push_str("config_recovery_msg="); kv.push_str(escape_tsv(undo_st.config_recovery_reason)); kv.push_str("\n")
+            }
+            let gd = inspect_gif_index(gif_dir)
+            kv.push_str("gif_index_damaged="); kv.push_str(if gd is .Valid || gd is .EmptyNew { "0\n" } else { "1\n" })
+            kv.push_str("clip_index_damaged=0\n")
+            kv.push_str("config_status_msg="); kv.push_str(escape_tsv(r.msg)); kv.push_str("\n")
+            return reply_bytes("CONFIG", move kv)
         }
-        return reply_str("STATUS", "Couldn't recover clipboard index — check permissions on clip/index.json")
+        return reply_str("STATUS", r.msg)
     }
     .None
 }
 
-pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_idx: ClipIndex, mut gif_idx: GifIndex, mut undo_st: UndoState, raw: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, EmoconHost } {
-    let no_gsettings = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
+/// Complete outer command dispatch (including all `SYS_*` commands + `handle_host_cmd`),
+/// cleanly parameterized by storage paths & flags so BOTH live execution and Blood tests
+/// exercise the exact same recovery-mode and persistence boundaries!
+pub fn dispatch_host_cmd_checked(
+    cat: Catalog,
+    mut cfg: Config,
+    mut clip_idx: ClipIndex,
+    mut gif_idx: GifIndex,
+    mut undo_st: UndoState,
+    cfg_path: str,
+    clip_dir: str,
+    gif_dir: str,
+    raw: str,
+    no_gsettings: bool,
+    exe_dir: str,
+) -> Option<HostReply> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     if raw == "SYS_CHECK_HOTKEY" {
         let main_b = if no_gsettings { "0" } else if check_gnome_hotkey_bound() { "1" } else { "0" }
         let snips_b = if no_gsettings {
@@ -2343,23 +2416,28 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
         let resp = main_b.clone()
         resp.push("\t")
         resp.push(snips_b)
-        EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATE"), std.bytes.of_str(resp))
-        return
+        return reply_str("HOTKEY_STATE", resp)
     }
     if raw.starts_with("SYS_SET_HOTKEY\t") {
+        if undo_st.config_read_only {
+            let main_b = if no_gsettings { "0" } else if check_gnome_hotkey_bound() { "1" } else { "0" }
+            let snips_b = if no_gsettings { "0" } else if check_gnome_snips_hotkey_bound() { "1" } else { "0" }
+            let resp = main_b.clone(); resp.push("\t"); resp.push(snips_b)
+            resp.push("\tRead-only recovery mode: fix, import a backup, or reset damaged settings first")
+            return reply_str("HOTKEY_STATUS", resp)
+        }
         let parts = raw.split("\t")
         let enable = (parts.len() >= 2 && parts[1] == "1")
         let logo = if parts.len() >= 3 { unescape_tsv(parts[2]) } else { "assets/emocon.svg" }
-        let exe = host_exe_dir()
         let msg = if no_gsettings {
             if enable { "Super+. / Super+; shortcut enabled ✓" } else { "Global shortcut disabled" }
         } else {
-            let r1 = install_launcher_and_shortcut_for_exe_checked(exe, enable, logo)
+            let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, enable, logo)
             if r1.ok && enable && cfg.snips_hotkey_enabled && !check_gnome_snips_hotkey_bound() {
-                let r2 = install_snips_shortcut_for_exe_checked(exe, true)
-                if r2.ok && !undo_st.config_read_only {
+                let r2 = install_snips_shortcut_for_exe_checked(exe_dir, true)
+                if r2.ok {
                     cfg.snips_hotkey_synced = true
-                    let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+                    let _ = persist_config_ok(cfg, cfg_path, undo_st)
                 }
             }
             r1.msg
@@ -2369,23 +2447,38 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
         let resp = if main_bound { "1\t" } else { "0\t" }
         resp.push(if snips_bound { "1\t" } else { "0\t" })
         resp.push(msg)
-        EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATUS"), std.bytes.of_str(resp))
-        return
+        return reply_str("HOTKEY_STATUS", resp)
     }
     if raw.starts_with("SYS_SET_SNIPS_HOTKEY\t") {
+        if undo_st.config_read_only {
+            let main_b = if no_gsettings { "0" } else if check_gnome_hotkey_bound() { "1" } else { "0" }
+            let snips_b = if no_gsettings { "0" } else if check_gnome_snips_hotkey_bound() { "1" } else { "0" }
+            let resp = main_b.clone(); resp.push("\t"); resp.push(snips_b)
+            resp.push("\tRead-only recovery mode: fix, import a backup, or reset damaged settings first")
+            return reply_str("HOTKEY_STATUS", resp)
+        }
         let parts = raw.split("\t")
         let enable = (parts.len() >= 2 && parts[1] == "1")
+        let prev_en = cfg.snips_hotkey_enabled
+        let prev_sync = cfg.snips_hotkey_synced
         cfg.snips_hotkey_enabled = enable
         cfg.snips_hotkey_synced = true
-        let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
-        let exe = host_exe_dir()
+        if !persist_config_ok(cfg, cfg_path, undo_st) {
+            cfg.snips_hotkey_enabled = prev_en
+            cfg.snips_hotkey_synced = prev_sync
+            let main_b = if no_gsettings { "0" } else if check_gnome_hotkey_bound() { "1" } else { "0" }
+            let snips_b = if no_gsettings { if prev_en { "1" } else { "0" } } else if check_gnome_snips_hotkey_bound() { "1" } else { "0" }
+            let resp = main_b.clone(); resp.push("\t"); resp.push(snips_b)
+            resp.push("\tCouldn't save Snips shortcut setting")
+            return reply_str("HOTKEY_STATUS", resp)
+        }
         let msg = if no_gsettings {
             if enable { "Super+V Snips shortcut enabled ✓" } else { "Super+V Snips shortcut disabled" }
         } else {
-            let r = install_snips_shortcut_for_exe_checked(exe, enable)
+            let r = install_snips_shortcut_for_exe_checked(exe_dir, enable)
             if !r.ok {
                 cfg.snips_hotkey_synced = false
-                let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+                let _ = persist_config_ok(cfg, cfg_path, undo_st)
             }
             r.msg
         }
@@ -2394,24 +2487,29 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
         let resp = if main_bound { "1\t" } else { "0\t" }
         resp.push(if snips_bound { "1\t" } else { "0\t" })
         resp.push(msg)
-        EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATUS"), std.bytes.of_str(resp))
-        return
+        return reply_str("HOTKEY_STATUS", resp)
     }
     if raw.starts_with("SYS_REINSTALL_LAUNCHER\t") {
+        if undo_st.config_read_only {
+            let main_b = if no_gsettings { "0" } else if check_gnome_hotkey_bound() { "1" } else { "0" }
+            let snips_b = if no_gsettings { "0" } else if check_gnome_snips_hotkey_bound() { "1" } else { "0" }
+            let resp = main_b.clone(); resp.push("\t"); resp.push(snips_b)
+            resp.push("\tRead-only recovery mode: fix, import a backup, or reset damaged settings first")
+            return reply_str("HOTKEY_STATUS", resp)
+        }
         let parts = raw.split("\t")
         let logo = if parts.len() >= 2 { unescape_tsv(parts[1]) } else { "assets/emocon.svg" }
-        let exe = host_exe_dir()
         let msg = if no_gsettings {
             if cfg.snips_hotkey_enabled { "Super+. / Super+; & Super+V shortcuts enabled ✓" } else { "Super+. / Super+; shortcut enabled ✓" }
         } else {
-            let r1 = install_launcher_and_shortcut_for_exe_checked(exe, true, logo)
+            let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, true, logo)
             if !r1.ok {
                 r1.msg
             } else if cfg.snips_hotkey_enabled {
-                let r2 = install_snips_shortcut_for_exe_checked(exe, true)
+                let r2 = install_snips_shortcut_for_exe_checked(exe_dir, true)
                 if r2.ok {
                     cfg.snips_hotkey_synced = true
-                    let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+                    let _ = persist_config_ok(cfg, cfg_path, undo_st)
                     "Super+. / Super+; & Super+V shortcuts enabled ✓"
                 } else {
                     r2.msg
@@ -2425,15 +2523,21 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
         let resp = if main_bound { "1\t" } else { "0\t" }
         resp.push(if snips_bound { "1\t" } else { "0\t" })
         resp.push(msg)
-        EmoconHost.apply_response(handle, std.bytes.of_str("HOTKEY_STATUS"), std.bytes.of_str(resp))
-        return
+        return reply_str("HOTKEY_STATUS", resp)
     }
     if raw == "SYS_INSTALL_BRIDGE" {
-        let msg = install_gnome_bridge_for_exe(host_exe_dir())
-        EmoconHost.apply_response(handle, std.bytes.of_str("STATUS"), std.bytes.of_str(msg))
-        return
+        if undo_st.config_read_only {
+            return reply_str("STATUS", "Read-only recovery mode: fix, import a backup, or reset damaged settings first")
+        }
+        let msg = install_gnome_bridge_for_exe(exe_dir)
+        return reply_str("STATUS", msg)
     }
-    if handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, config_path(), clip_cache_dir(), gif_vault_dir(), raw) is .Some(rep) {
+    handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, raw)
+}
+
+pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_idx: ClipIndex, mut gif_idx: GifIndex, mut undo_st: UndoState, raw: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, EmoconHost } {
+    let no_gsettings = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
+    if dispatch_host_cmd_checked(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, config_path(), clip_cache_dir(), gif_vault_dir(), raw, no_gsettings, host_exe_dir()) is .Some(rep) {
         EmoconHost.apply_response(handle, std.bytes.of_str(rep.kind), rep.payload.view_of())
     }
 }

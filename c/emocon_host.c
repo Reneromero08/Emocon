@@ -264,7 +264,11 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "klipy");
     ctx->klipy_key_saved = false;
     ctx->giphy_key_saved = false;
+    ctx->legacy_gif_key_pending = false;
     ctx->config_read_only = false;
+    ctx->gif_index_damaged = false;
+    ctx->clip_index_damaged = false;
+    ctx->gnome_login_tip_ok = false;
     g_free(ctx->config_recovery_msg);
     ctx->config_recovery_msg = NULL;
     g_free(ctx->config_status_msg);
@@ -318,6 +322,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         }
         else if (strcmp(k, "klipy_key_saved") == 0) ctx->klipy_key_saved = (strcmp(v, "1") == 0);
         else if (strcmp(k, "giphy_key_saved") == 0) ctx->giphy_key_saved = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "legacy_gif_key_pending") == 0) ctx->legacy_gif_key_pending = (strcmp(v, "1") == 0);
         else if (strcmp(k, "gif_content_filter") == 0) snprintf(ctx->gif_content_filter, sizeof(ctx->gif_content_filter), "%s", v);
         else if (strcmp(k, "recent_limit") == 0) ctx->recent_limit = atoi(v);
         else if (strcmp(k, "tone_index") == 0) ctx->tone_index = atoi(v);
@@ -326,6 +331,9 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "window_x") == 0) { ctx->saved_x = atoi(v); got_x = true; }
         else if (strcmp(k, "window_y") == 0) { ctx->saved_y = atoi(v); got_y = true; }
         else if (strcmp(k, "config_read_only") == 0) ctx->config_read_only = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "gif_index_damaged") == 0) ctx->gif_index_damaged = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "clip_index_damaged") == 0) ctx->clip_index_damaged = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "gnome_login_tip_ok") == 0) ctx->gnome_login_tip_ok = (strcmp(v, "1") == 0);
         else if (strcmp(k, "config_recovery_msg") == 0) {
             g_free(ctx->config_recovery_msg);
             ctx->config_recovery_msg = emocon_unescape_tsv(v);
@@ -900,7 +908,7 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
         g_free(text);
         return;
     }
-    if (!text || !*text || !ctx || !ctx->running || !ctx->clipboard_enabled) {
+    if (!text || !*text || !ctx || !ctx->running || ctx->config_read_only || !ctx->clipboard_enabled) {
         g_free(text);
         return;
     }
@@ -922,7 +930,7 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
 }
 
 void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex) {
-    if (!tex || !ctx || !ctx->running || !ctx->clipboard_enabled) return;
+    if (!tex || !ctx || !ctx->running || ctx->config_read_only || !ctx->clipboard_enabled) return;
     int w = gdk_texture_get_width(tex);
     int h = gdk_texture_get_height(tex);
     char *dir = host_storage_subdir("XDG_CACHE_HOME", "LOCALAPPDATA", ".cache", NULL, "clip");
@@ -965,7 +973,7 @@ typedef struct {
 static void on_clipboard_gif_copied(bool ok, bool oversize, gsize written, gpointer data) {
     ClipGifCopyJob *job = (ClipGifCopyJob *)data;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
-        && job->ctx && job->ctx->running && job->ctx->clipboard_enabled;
+        && job->ctx && job->ctx->running && !job->ctx->config_read_only && job->ctx->clipboard_enabled;
     if (alive && ok && written > 14) {
         char *ep = emocon_escape_tsv(job->tmp_path);
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t\tClipboard\tclipboard\t\t1", ep);
@@ -997,7 +1005,7 @@ static void on_clipboard_gif_ready(GObject *src, GAsyncResult *res, gpointer dat
         if (is) g_object_unref(is);
         return;
     }
-    if (!is || !ctx || !ctx->running || !ctx->clipboard_enabled) {
+    if (!is || !ctx || !ctx->running || ctx->config_read_only || !ctx->clipboard_enabled) {
         if (is) g_object_unref(is);
         return;
     }
@@ -1066,7 +1074,7 @@ uint64_t emocon_stash_clip_fallback(AppCtx *ctx, GdkTexture *tex) {
 static void clip_html_job_maybe_finish(ClipHtmlCaptureJob *job) {
     if (!job || !job->html_done || !job->tex_done) return;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
-        && job->ctx && job->ctx->running && job->ctx->clipboard_enabled;
+        && job->ctx && job->ctx->running && !job->ctx->config_read_only && job->ctx->clipboard_enabled;
     if (!alive) {
         clip_html_job_free(job);
         return;
@@ -1206,7 +1214,7 @@ static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
     }
     /* An external copy replaced the clipboard — cancel any delayed GIF restore so we never overwrite it! */
     emocon_gif_cancel_pending_restore(ctx);
-    if (!ctx->clipboard_enabled) return;
+    if (ctx->config_read_only || !ctx->clipboard_enabled) return;
 
     GdkContentFormats *fmts = gdk_clipboard_get_formats(cb);
     if (fmts) {
@@ -5166,27 +5174,10 @@ uint64_t emocon_host_open(
         init_footer = ctx->config_recovery_msg;
     }
 #ifdef __linux__
-    else if (!getenv("EMOCON_SELFTEST") && getenv("WAYLAND_DISPLAY") && !ctx->gnome_login_tip_seen) {
-        const char *desk = getenv("XDG_CURRENT_DESKTOP");
-        if (desk && (strstr(desk, "GNOME") || strstr(desk, "gnome"))) {
-            const char *xdg_d = getenv("XDG_DATA_HOME");
-            char *ext_meta = (xdg_d && xdg_d[0])
-                ? g_build_filename(xdg_d, "gnome-shell", "extensions", "emocon-bridge@emocon", "metadata.json", NULL)
-                : g_build_filename(g_get_home_dir(), ".local", "share", "gnome-shell", "extensions", "emocon-bridge@emocon", "metadata.json", NULL);
-            if (g_file_test(ext_meta, G_FILE_TEST_EXISTS)) {
-                uint64_t bc = emocon_host_check_bridge_ready();
-                if ((bc & 8ULL) != 0) {
-                    /* Bridge is already active (v2): auto-dismiss login tip silently */
-                    ctx->gnome_login_tip_seen = true;
-                    emocon_set_setting(ctx, "gnome_login_tip_seen", "1");
-                } else {
-                    init_footer = "Log out & back in once for GNOME auto-paste (IBus/Ctrl+V works now)";
-                    ctx->gnome_login_tip_seen = true;
-                    emocon_set_setting(ctx, "gnome_login_tip_seen", "1");
-                }
-            }
-            g_free(ext_meta);
-        }
+    else if (ctx->gnome_login_tip_ok && !ctx->gnome_login_tip_seen && !ctx->config_read_only) {
+        init_footer = "Log out & back in once for GNOME auto-paste (IBus/Ctrl+V works now)";
+        ctx->gnome_login_tip_seen = true;
+        emocon_set_setting(ctx, "gnome_login_tip_seen", "1");
     }
 #endif
     ctx->footer_label = gtk_label_new(init_footer);
@@ -5613,6 +5604,7 @@ void emocon_host_apply_response(
             snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "%s", buf);
             ctx->klipy_key_saved = (t1[1] == '1');
             ctx->giphy_key_saved = (t2[1] == '1');
+            ctx->legacy_gif_key_pending = false;
             ctx->gif_api_editing = false;
             ctx->view_needs_reload = true;
             /* Cancel any in-flight online search from the previous provider immediately */

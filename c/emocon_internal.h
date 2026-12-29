@@ -214,10 +214,23 @@ typedef struct {
     GtkWidget *gif_api_saved_row;
     GtkWidget *gif_api_saved_label;
     GtkWidget *gif_api_use_btn;
+    GtkWidget *gif_legacy_row;
+    GtkWidget *gif_legacy_confirm_btn;
+    GtkWidget *reinstall_btn;
+    GtkWidget *install_bridge_btn;
+    GtkWidget *clear_recents_btn;
+    GtkWidget *reset_window_btn;
+    GtkWidget *recovery_row;
+    GtkWidget *rec_gif_btn;
+    GtkWidget *rec_clip_btn;
     GtkWidget *recovery_reset_btn;
     bool gif_api_editing;
     bool syncing_settings;
     bool config_read_only;
+    bool gif_index_damaged;
+    bool clip_index_damaged;
+    bool legacy_gif_key_pending;
+    bool gnome_login_tip_ok;
     char *config_recovery_msg;
     char *config_status_msg;
 

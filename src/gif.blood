@@ -551,7 +551,11 @@ pub fn inspect_gif_index(dir: str) -> IndexLoadState needs { std.sys.Fs } {
     let p = gif_index_path(dir)
     let exists_idx = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => return .Unreadable }
     if !exists_idx {
-        let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .EmptyNew }
+        let dir_exists = try { std.sys.Fs.exists(dir)? } catch { std.sys.IoError { .. } => return .Unreadable }
+        if !dir_exists {
+            return .EmptyNew
+        }
+        let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .Unreadable }
         for ent in entries {
             if ent.kind == std.sys.FileKind.File && is_hex_payload_filename(ent.name, ".gif") {
                 return .MissingWithPayloads
@@ -563,8 +567,21 @@ pub fn inspect_gif_index(dir: str) -> IndexLoadState needs { std.sys.Fs } {
         std.sys.IoError { .. } => return .Unreadable,
         std.Malformed { .. } => return .Malformed,
     }
-    let _ = try { std.json.decode<GifIndex>(raw)? } catch {
+    if !raw.contains("\"items\"") {
+        return .Malformed
+    }
+    let decoded = try { std.json.decode<GifIndex>(raw)? } catch {
         std.json.Bad { .. } => return .Malformed,
+    }
+    // An unexpectedly empty index while saved managed payloads exist on disk is NOT trustworthy
+    // enough to authorize orphan deletion; treat it as damaged so files stay protected!
+    if decoded.items.is_empty() && decoded.trash.is_empty() {
+        let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .Unreadable }
+        for ent in entries {
+            if ent.kind == std.sys.FileKind.File && is_hex_payload_filename(ent.name, ".gif") {
+                return .Malformed
+            }
+        }
     }
     .Valid
 }
@@ -730,57 +747,103 @@ pub fn save_gif_index(dir: str, idx: GifIndex) -> bool needs { std.sys.Fs } {
     write_gif_index_raw(dir, idx)
 }
 
-/// Explicitly recover a damaged or missing GIF Vault index by preserving any corrupt index.json
-/// as `index.json.corrupt.bak` and rebuilding entries for every valid on-disk `<16hex>.gif` payload.
-pub fn recover_gif_index(dir: str) -> Option<GifIndex> needs { std.sys.Fs } {
+pub struct GifRecoverResult {
+    pub ok: bool
+    pub index: GifIndex = GifIndex {}
+    pub recovered_count: u64 = 0
+    pub msg: str = ""
+}
+
+/// Safely recover ONLY a damaged or missing-with-payloads GIF Vault index.
+/// - Refuses healthy/empty indexes so custom titles, tags, Favorites, and Trash are NEVER discarded.
+/// - Inspects EVERY managed `<16hex>.gif` payload BEFORE replacing `index.json`; if ANY managed
+///   payload is unreadable or invalid, aborts without replacing `index.json` so no payload can ever
+///   be orphan-pruned on subsequent restarts.
+/// - Requires collision-safe backup of any malformed `index.json` BEFORE replacement.
+pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.Fs } {
     let idx_p = gif_index_path(dir)
     let st = inspect_gif_index(dir)
-    if st is .Unreadable {
-        return .None
-    }
-    if st is .Malformed {
-        let bak_p = std.path.join(dir, "index.json.corrupt.bak")
-        let raw_bad = try { Option.Some(std.sys.Fs.read(idx_p)?) } catch { std.sys.IoError { .. } => .None }
-        if raw_bad is .Some(b) {
-            let _ = try { std.sys.Fs.write(bak_p, b)? } catch { std.sys.IoError { .. } => () }
+    if st is .Valid || st is .EmptyNew {
+        return GifRecoverResult {
+            ok: false,
+            msg: "GIF Vault index is healthy — no rebuild needed",
         }
     }
-    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .None }
+    if st is .Unreadable {
+        return GifRecoverResult {
+            ok: false,
+            msg: "GIF Vault index or directory is unreadable — check permissions (all files preserved)",
+        }
+    }
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => return GifRecoverResult {
+            ok: false,
+            msg: "Couldn't read GIF Vault directory — original index and files preserved",
+        },
+    }
     let items: Vec<GifItem> = []
+    let skipped_unreadable: u64 = 0
+    let skipped_invalid: u64 = 0
     for ent in entries {
         if ent.kind != std.sys.FileKind.File || !is_hex_payload_filename(ent.name, ".gif") {
             continue
         }
         let full = std.path.join(dir, ent.name)
-        let raw = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => continue }
-        if raw.is_empty() || raw.len() > MAX_GIF_FILE_BYTES {
-            continue
+        let raw_opt = try { Option.Some(std.sys.Fs.read(full)?) } catch { std.sys.IoError { .. } => .None }
+        if raw_opt is .Some(raw) {
+            if raw.is_empty() || raw.len() > MAX_GIF_FILE_BYTES {
+                skipped_invalid += 1
+                continue
+            }
+            if parse_gif_header(raw.view_of()) is .Some(dims) {
+                let stem = std.bytes.Bytes.with_capacity(16)
+                for i in 0..16 { stem.push_byte(ent.name.byte(i)) }
+                let gid = try { stem.to_str()? } catch { std.Malformed { .. } => { skipped_invalid += 1; continue } }
+                items.push(GifItem {
+                    id: gid,
+                    title: "Recovered GIF",
+                    category: "Reactions",
+                    tags: ["recovered"],
+                    width: dims.width,
+                    height: dims.height,
+                    bytes: raw.len(),
+                    pinned: false,
+                    source_url: "",
+                    use_count: 0,
+                })
+            } else {
+                skipped_invalid += 1
+            }
+        } else {
+            skipped_unreadable += 1
         }
-        let dims = if parse_gif_header(raw.view_of()) is .Some(d) { d } else { continue }
-        let stem = std.bytes.Bytes.with_capacity(16)
-        for i in 0..16 { stem.push_byte(ent.name.byte(i)) }
-        let gid = try { stem.to_str()? } catch { std.Malformed { .. } => continue }
-        items.push(GifItem {
-            id: gid,
-            title: "Recovered GIF",
-            category: "Reactions",
-            tags: ["recovered"],
-            width: dims.width,
-            height: dims.height,
-            bytes: raw.len(),
-            pinned: false,
-            source_url: "",
-            use_count: 0,
-        })
     }
+    if skipped_unreadable > 0 || skipped_invalid > 0 {
+        let m = "Recovery aborted: "
+        m.push(std.json.encode(skipped_unreadable + skipped_invalid))
+        m.push(" saved GIF file(s) could not be read or verified — damaged index and all files preserved")
+        return GifRecoverResult { ok: false, msg: move m }
+    }
+    if st is .Malformed {
+        if backup_corrupt_file_checked(idx_p) is .None {
+            return GifRecoverResult {
+                ok: false,
+                msg: "Recovery aborted: couldn't back up damaged gifs/index.json — original preserved",
+            }
+        }
+    }
+    let cnt = items.len()
     let rec = GifIndex { items: move items, trash: [] }
-    let out = std.json.encode(rec)
-    out.push("\n")
-    let ok = try { std.sys.write_text(idx_p, out)?; true } catch { std.sys.IoError { .. } => false }
-    if !ok {
-        return .None
+    if !write_gif_index_raw(dir, rec) {
+        return GifRecoverResult {
+            ok: false,
+            msg: "Couldn't write rebuilt gifs/index.json — check permissions",
+        }
     }
-    .Some(move rec)
+    let ok_msg = "Recovered "
+    ok_msg.push(std.json.encode(cnt))
+    ok_msg.push(" GIF(s) into vault index ✓")
+    GifRecoverResult { ok: true, index: move rec, recovered_count: cnt, msg: move ok_msg }
 }
 
 pub fn ingest_gif_file(

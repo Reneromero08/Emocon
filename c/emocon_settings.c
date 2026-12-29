@@ -142,9 +142,57 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
         snprintf(pbuf, sizeof(pbuf), draft_has_key ? "Paste new %s API key" : "Paste %s API key", pname);
         gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->gif_api_entry), pbuf);
     }
+    if (ctx->gif_legacy_row) {
+        gtk_widget_set_visible(ctx->gif_legacy_row, ctx->legacy_gif_key_pending && !draft_has_key);
+    }
+    if (ctx->gif_legacy_confirm_btn) {
+        char cbuf[48];
+        snprintf(cbuf, sizeof(cbuf), "Confirm legacy key for %s", pname);
+        gtk_button_set_label(GTK_BUTTON(ctx->gif_legacy_confirm_btn), cbuf);
+        gtk_widget_set_sensitive(ctx->gif_legacy_confirm_btn, !ctx->config_read_only);
+    }
+    if (ctx->rec_gif_btn) gtk_widget_set_visible(ctx->rec_gif_btn, ctx->gif_index_damaged);
+    if (ctx->rec_clip_btn) gtk_widget_set_visible(ctx->rec_clip_btn, ctx->clip_index_damaged);
+    if (ctx->recovery_row) gtk_widget_set_visible(ctx->recovery_row, ctx->gif_index_damaged || ctx->clip_index_damaged);
     if (ctx->recovery_reset_btn) {
         gtk_widget_set_visible(ctx->recovery_reset_btn, ctx->config_read_only);
     }
+    /* Disable config-mutating settings widgets while read-only recovery mode protects config.json */
+    gboolean rw = !ctx->config_read_only;
+    for (int i = 0; i < 3; i++) {
+        if (ctx->theme_btns[i]) gtk_widget_set_sensitive(ctx->theme_btns[i], rw);
+        if (ctx->density_btns[i]) gtk_widget_set_sensitive(ctx->density_btns[i], rw);
+        if (ctx->place_btns[i]) gtk_widget_set_sensitive(ctx->place_btns[i], rw);
+    }
+    for (int i = 0; i < 5; i++) {
+        if (ctx->accent_btns[i]) gtk_widget_set_sensitive(ctx->accent_btns[i], rw);
+    }
+    for (int i = 0; i < 4; i++) {
+        if (ctx->limit_btns[i]) gtk_widget_set_sensitive(ctx->limit_btns[i], rw);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (ctx->gif_paste_btns[i]) gtk_widget_set_sensitive(ctx->gif_paste_btns[i], rw);
+        if (ctx->gif_anim_btns[i]) gtk_widget_set_sensitive(ctx->gif_anim_btns[i], rw);
+        if (ctx->gif_prov_btns[i]) gtk_widget_set_sensitive(ctx->gif_prov_btns[i], rw);
+    }
+    if (ctx->sw_expand) gtk_widget_set_sensitive(ctx->sw_expand, rw);
+    if (ctx->sw_close_on_pick) gtk_widget_set_sensitive(ctx->sw_close_on_pick, rw);
+    if (ctx->sw_close_on_enter) gtk_widget_set_sensitive(ctx->sw_close_on_enter, rw);
+    if (ctx->sw_always_on_top) gtk_widget_set_sensitive(ctx->sw_always_on_top, rw);
+    if (ctx->sw_hotkey) gtk_widget_set_sensitive(ctx->sw_hotkey, rw);
+    if (ctx->sw_snips_hotkey) gtk_widget_set_sensitive(ctx->sw_snips_hotkey, rw);
+    if (ctx->sw_bg) gtk_widget_set_sensitive(ctx->sw_bg, rw);
+    if (ctx->sw_clipboard) gtk_widget_set_sensitive(ctx->sw_clipboard, rw);
+    if (ctx->sw_clip_clear_startup) gtk_widget_set_sensitive(ctx->sw_clip_clear_startup, rw);
+    if (ctx->sw_clip_auto_gif_url) gtk_widget_set_sensitive(ctx->sw_clip_auto_gif_url, rw);
+    if (ctx->sw_gif_restore_clip) gtk_widget_set_sensitive(ctx->sw_gif_restore_clip, rw);
+    if (ctx->gif_api_entry) gtk_widget_set_sensitive(ctx->gif_api_entry, rw);
+    if (ctx->gif_api_save_btn) gtk_widget_set_sensitive(ctx->gif_api_save_btn, rw);
+    if (ctx->gif_api_use_btn) gtk_widget_set_sensitive(ctx->gif_api_use_btn, rw);
+    if (ctx->reinstall_btn) gtk_widget_set_sensitive(ctx->reinstall_btn, rw);
+    if (ctx->install_bridge_btn) gtk_widget_set_sensitive(ctx->install_bridge_btn, rw);
+    if (ctx->clear_recents_btn) gtk_widget_set_sensitive(ctx->clear_recents_btn, rw);
+    if (ctx->reset_window_btn) gtk_widget_set_sensitive(ctx->reset_window_btn, rw);
     emocon_redraw_tone_swatches(ctx);
     ctx->syncing_settings = false;
 }
@@ -248,7 +296,7 @@ static void on_sw_bg(GObject *obj, GParamSpec *pspec, gpointer data) {
 static void on_sw_clipboard(GObject *obj, GParamSpec *pspec, gpointer data) {
     (void)pspec;
     AppCtx *ctx = (AppCtx *)data;
-    if (ctx->syncing_settings) return;
+    if (ctx->syncing_settings || ctx->config_read_only) return;
     ctx->clipboard_enabled = gtk_switch_get_active(GTK_SWITCH(obj));
     emocon_set_setting(ctx, "clipboard_enabled", ctx->clipboard_enabled ? "1" : "0");
     ctx->view_needs_reload = true;
@@ -359,9 +407,17 @@ static void on_gif_api_save(GtkWidget *w, gpointer data) {
 static void on_gif_api_use_saved(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
-    if (!ctx) return;
+    if (!ctx || ctx->config_read_only) return;
     const char *draft_prov = (ctx->gif_draft_provider[0] != '\0') ? ctx->gif_draft_provider : ctx->gif_provider;
     emocon_queue_cmdf(ctx, "SET_GIF_PROVIDER_ONLY\t%s", draft_prov);
+}
+
+static void on_gif_legacy_confirm(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || ctx->config_read_only || !ctx->legacy_gif_key_pending) return;
+    const char *draft_prov = (ctx->gif_draft_provider[0] != '\0') ? ctx->gif_draft_provider : ctx->gif_provider;
+    emocon_queue_cmdf(ctx, "CONFIRM_LEGACY_GIF_KEY\t%s", draft_prov);
 }
 
 static void on_gif_api_replace(GtkButton *btn, gpointer data) {
@@ -990,6 +1046,22 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     gtk_widget_set_visible(gsaved_row, FALSE);
     ctx->gif_api_saved_row = gsaved_row;
     gtk_box_append(GTK_BOX(go_box), gsaved_row);
+
+    GtkWidget *gleg_row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget *gleg_lbl = gtk_label_new("Legacy GIF key paused after upgrade — select its provider and confirm:");
+    gtk_widget_add_css_class(gleg_lbl, "emocon-setting-desc");
+    gtk_label_set_xalign(GTK_LABEL(gleg_lbl), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(gleg_lbl), TRUE);
+    gtk_box_append(GTK_BOX(gleg_row), gleg_lbl);
+    GtkWidget *gleg_btn = gtk_button_new_with_label("Confirm legacy key");
+    gtk_widget_add_css_class(gleg_btn, "emocon-action-pill");
+    gtk_widget_set_can_focus(gleg_btn, FALSE);
+    g_signal_connect(gleg_btn, "clicked", G_CALLBACK(on_gif_legacy_confirm), ctx);
+    ctx->gif_legacy_confirm_btn = gleg_btn;
+    gtk_box_append(GTK_BOX(gleg_row), gleg_btn);
+    gtk_widget_set_visible(gleg_row, ctx->legacy_gif_key_pending);
+    ctx->gif_legacy_row = gleg_row;
+    gtk_box_append(GTK_BOX(go_box), gleg_row);
     gtk_box_append(GTK_BOX(gcard), go_box);
     gtk_box_append(GTK_BOX(med_root), gcard);
 
@@ -1023,12 +1095,14 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     gtk_widget_add_css_class(re_btn, "emocon-settings-btn");
     gtk_widget_set_can_focus(re_btn, FALSE);
     g_signal_connect(re_btn, "clicked", G_CALLBACK(on_reinstall_shortcut), ctx);
+    ctx->reinstall_btn = re_btn;
     gtk_box_append(GTK_BOX(srow), re_btn);
 
     GtkWidget *br_btn = gtk_button_new_with_label("Install GNOME bridge");
     gtk_widget_add_css_class(br_btn, "emocon-settings-btn");
     gtk_widget_set_can_focus(br_btn, FALSE);
     g_signal_connect(br_btn, "clicked", G_CALLBACK(on_install_bridge), ctx);
+    ctx->install_bridge_btn = br_btn;
     gtk_box_append(GTK_BOX(srow), br_btn);
     gtk_box_append(GTK_BOX(sc_card), srow);
 #endif
@@ -1056,12 +1130,14 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     gtk_widget_add_css_class(clr, "danger");
     gtk_widget_set_can_focus(clr, FALSE);
     g_signal_connect(clr, "clicked", G_CALLBACK(on_clear_recents), ctx);
+    ctx->clear_recents_btn = clr;
     gtk_box_append(GTK_BOX(arow), clr);
 
     GtkWidget *rst = gtk_button_new_with_label("Reset window");
     gtk_widget_add_css_class(rst, "emocon-settings-btn");
     gtk_widget_set_can_focus(rst, FALSE);
     g_signal_connect(rst, "clicked", G_CALLBACK(emocon_on_reset_window), ctx);
+    ctx->reset_window_btn = rst;
     gtk_box_append(GTK_BOX(arow), rst);
     gtk_box_append(GTK_BOX(sys_root), arow);
 
@@ -1077,14 +1153,20 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     GtkWidget *rec_gif = gtk_button_new_with_label("Rebuild GIF index");
     gtk_widget_add_css_class(rec_gif, "emocon-settings-btn");
     gtk_widget_set_can_focus(rec_gif, FALSE);
+    gtk_widget_set_visible(rec_gif, ctx->gif_index_damaged);
     g_signal_connect(rec_gif, "clicked", G_CALLBACK(on_recover_gif_index), ctx);
+    ctx->rec_gif_btn = rec_gif;
     gtk_box_append(GTK_BOX(rrow), rec_gif);
 
     GtkWidget *rec_clip = gtk_button_new_with_label("Rebuild Clipboard index");
     gtk_widget_add_css_class(rec_clip, "emocon-settings-btn");
     gtk_widget_set_can_focus(rec_clip, FALSE);
+    gtk_widget_set_visible(rec_clip, ctx->clip_index_damaged);
     g_signal_connect(rec_clip, "clicked", G_CALLBACK(on_recover_clip_index), ctx);
+    ctx->rec_clip_btn = rec_clip;
     gtk_box_append(GTK_BOX(rrow), rec_clip);
+    gtk_widget_set_visible(rrow, ctx->gif_index_damaged || ctx->clip_index_damaged);
+    ctx->recovery_row = rrow;
     gtk_box_append(GTK_BOX(sys_root), rrow);
 
     ctx->recovery_reset_btn = gtk_button_new_with_label("Reset damaged settings (keeps backup)");
