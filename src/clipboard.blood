@@ -378,7 +378,12 @@ pub fn read_clip_index_checked(dir: str) -> ClipIndexLoad needs { std.sys.Fs } {
     }
     if decoded.items.is_empty() && decoded.trash.is_empty() {
         if has_untracked_disk_payload {
-            return ClipIndexLoad { state: .Malformed }
+            // Preserve validated `pending_evictions` even on `.Malformed` so Rebuild excludes
+            // pending-deleted payloads from recovery and never resurrects user-deleted items (P1-2)!
+            return ClipIndexLoad {
+                state: .Malformed,
+                index: ClipIndex { items: [], trash: [], pending_evictions: move valid_pending },
+            }
         }
         decoded.pending_evictions = move valid_pending
         return ClipIndexLoad { state: .Valid, index: move decoded, can_prune: true }
@@ -432,8 +437,12 @@ pub fn read_clip_index_checked(dir: str) -> ClipIndexLoad needs { std.sys.Fs } {
     }
     // Non-empty index whose entries match ZERO on-disk payloads while untracked managed payloads
     // sit on disk is inconsistent/corrupt — NEVER treat it as valid or authorize pruning!
+    // Still preserve validated `pending_evictions` so Rebuild never resurrects pending deletions (P1-2).
     if existing_refs == 0 && has_untracked_disk_payload {
-        return ClipIndexLoad { state: .Malformed }
+        return ClipIndexLoad {
+            state: .Malformed,
+            index: ClipIndex { items: [], trash: [], pending_evictions: move valid_pending },
+        }
     }
     let live_pending: Vec<str> = []
     for pe in valid_pending {
@@ -503,6 +512,22 @@ pub fn is_clip_startup_trusted(clip_dir: str, st: IndexLoadState, idx: ClipIndex
     false
 }
 
+/// Authoritative clipboard health status shared by `--doctor` and startup so both agree when
+/// unindexed clipboard payloads require reconciliation (P2-5).
+pub fn doctor_clip_index_status(clip_dir: str) -> str needs { std.sys.Fs } {
+    let loaded = read_clip_index_checked(clip_dir)
+    if (loaded.state is .Valid) && !(check_unindexed_clip_payloads(clip_dir, loaded.index) is .Some(false)) {
+        return "needs_reconcile"
+    }
+    match loaded.state {
+        .Valid => "healthy",
+        .EmptyNew => "empty",
+        .MissingWithPayloads => "missing_with_payloads",
+        .Malformed => "malformed",
+        .Unreadable => "unreadable",
+    }
+}
+
 /// Safely recover a damaged/missing-with-payloads clipboard index, OR reconcile unindexed
 /// on-disk payloads into an existing `.Valid` index while preserving all existing pins & Trash!
 /// - Refuses completely healthy indexes (`.Valid` with verified zero unindexed payloads, or `.EmptyNew`).
@@ -570,6 +595,13 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
                 ok: false,
                 msg: "Clipboard index is healthy — no rebuild needed",
             }
+        }
+    } else if !loaded.index.pending_evictions.is_empty() {
+        // Preserve validated `pending_evictions` even when recovering an empty/malformed index
+        // alongside unindexed payloads so Rebuild NEVER resurrects user-deleted items (P1-2)!
+        for pe in loaded.index.pending_evictions {
+            let _ = already_tracked.insert(pe.clone())
+            kept_pending.push(pe.clone())
         }
     }
     let added_count: u64 = 0
@@ -664,11 +696,15 @@ pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys
     }
     let cnt = if reconciling_valid { added_count } else { items.len() }
     let rec = ClipIndex { items: move items, trash: move kept_trash, pending_evictions: move kept_pending }
-    if write_clip_index_staged(dir, rec) is .FailedBeforePublish {
-        return ClipRecoverResult {
+    match write_clip_index_staged(dir, rec) {
+        .Committed => {
+            retire_clip_pending_evictions(dir, mut rec)
+        },
+        .PublishedSyncDirFailed => (),
+        .FailedBeforePublish => return ClipRecoverResult {
             ok: false,
             msg: "Couldn't write rebuilt clip/index.json — check permissions",
-        }
+        },
     }
     let ok_msg = if reconciling_valid { "Reconciled " } else { "Recovered " }
     ok_msg.push(std.json.encode(cnt))

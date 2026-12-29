@@ -733,7 +733,12 @@ pub fn read_gif_index_checked(dir: str) -> GifIndexLoad needs { std.sys.Fs } {
     }
     if decoded.items.is_empty() && decoded.trash.is_empty() {
         if has_untracked_disk_payload {
-            return GifIndexLoad { state: .Malformed }
+            // Preserve validated `pending_evictions` even on `.Malformed` so Rebuild excludes
+            // pending-deleted GIFs from recovery and never resurrects deleted items (P1-2)!
+            return GifIndexLoad {
+                state: .Malformed,
+                index: GifIndex { items: [], trash: [], pending_evictions: move valid_pending },
+            }
         }
         decoded.pending_evictions = move valid_pending
         return GifIndexLoad { state: .Valid, index: move decoded, can_prune: true }
@@ -788,7 +793,10 @@ pub fn read_gif_index_checked(dir: str) -> GifIndexLoad needs { std.sys.Fs } {
         }
     }
     if existing_refs == 0 && has_untracked_disk_payload {
-        return GifIndexLoad { state: .Malformed }
+        return GifIndexLoad {
+            state: .Malformed,
+            index: GifIndex { items: [], trash: [], pending_evictions: move valid_pending },
+        }
     }
     let live_pending: Vec<str> = []
     for pe in valid_pending {
@@ -1031,7 +1039,8 @@ pub struct GifRecoverResult {
 /// - Requires collision-safe backup of any malformed `index.json` BEFORE replacement.
 pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.Fs } {
     let idx_p = gif_index_path(dir)
-    let st = inspect_gif_index(dir)
+    let loaded = read_gif_index_checked(dir)
+    let st = loaded.state
     if st is .Valid || st is .EmptyNew {
         return GifRecoverResult {
             ok: false,
@@ -1050,11 +1059,23 @@ pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.F
             msg: "Couldn't read GIF Vault directory — original index and files preserved",
         },
     }
+    // Preserve validated `pending_evictions` so Rebuild excludes pending-deleted GIFs from active
+    // recovery and retires or retains them instead of resurrecting deleted items (P1-2)!
+    let pending_set: Set<str> = Set.new()
+    let kept_pending: Vec<str> = []
+    for pe in loaded.index.pending_evictions {
+        if pending_set.insert(pe.clone()) {
+            kept_pending.push(pe.clone())
+        }
+    }
     let items: Vec<GifItem> = []
     let skipped_unreadable: u64 = 0
     let skipped_invalid: u64 = 0
     for ent in entries {
         if ent.kind != std.sys.FileKind.File || !is_hex_payload_filename(ent.name, ".gif") {
+            continue
+        }
+        if pending_set.contains(ent.name) {
             continue
         }
         let full = std.path.join(dir, ent.name)
@@ -1102,12 +1123,16 @@ pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.F
         }
     }
     let cnt = items.len()
-    let rec = GifIndex { items: move items, trash: [] }
-    if write_gif_index_staged(dir, rec) is .FailedBeforePublish {
-        return GifRecoverResult {
+    let rec = GifIndex { items: move items, trash: [], pending_evictions: move kept_pending }
+    match write_gif_index_staged(dir, rec) {
+        .Committed => {
+            retire_gif_pending_evictions(dir, mut rec)
+        },
+        .PublishedSyncDirFailed => (),
+        .FailedBeforePublish => return GifRecoverResult {
             ok: false,
             msg: "Couldn't write rebuilt gifs/index.json — check permissions",
-        }
+        },
     }
     let ok_msg = "Recovered "
     ok_msg.push(std.json.encode(cnt))

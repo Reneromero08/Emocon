@@ -5308,15 +5308,20 @@ test "p1_p2_reconcile_and_trash_fault_regressions" {
                 assert re_load.state is .Valid
                 assert is_clip_pinned(re_load.index, pid)
                 assert re_load.index.trash.len() == 1 && re_load.index.trash[0].id == tid
-                assert re_load.index.pending_evictions.len() == 1 && re_load.index.pending_evictions[0] == q_fn
                 if rk == "STATUS" {
                     saw_rec_abort = true
-                    // Aborted recovery MUST preserve raw index bytes untouched!
+                    // Aborted recovery MUST preserve raw index bytes AND pending evictions untouched!
                     assert after_raw == orig_raw
+                    assert re_load.index.pending_evictions.len() == 1 && re_load.index.pending_evictions[0] == q_fn
                 } else {
                     saw_rec_ok = true
                     assert rk == "CONFIG" && rp.contains("Reconciled") && re_load.index.items.len() == 2
-                    // Restart + subsequent Clear removes orphan A & pending Q while KEEPING pinned P & Trash T!
+                    // Pending eviction Q is NEVER resurrected into items (either already retired from disk
+                    // during recovery, or still retained in pending_evictions if retirement hit a fault)!
+                    let q_on_disk = try { std.sys.Fs.exists(clip_file_path(cdir, q_id))? } catch { std.sys.IoError { .. } => true }
+                    assert (!q_on_disk && re_load.index.pending_evictions.is_empty())
+                        || (q_on_disk && re_load.index.pending_evictions.len() == 1 && re_load.index.pending_evictions[0] == q_fn)
+                    // Restart + subsequent Clear removes orphan A & any remaining pending Q while KEEPING pinned P & Trash T!
                     let restarted = load_clip_index_checked(cdir, true)
                     assert restarted.state is .Valid && is_clip_pinned(restarted.index, pid)
                     let clr_after = clear_clip_history_checked(cdir, mut restarted.index)
@@ -5350,11 +5355,14 @@ test "p1_p2_reconcile_and_trash_fault_regressions" {
                 std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: k, space: 0 })
                 let br = install_gnome_bridge_checked(data_r, cfg_d, src_b, false)
                 std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
-                if !br.ok && !br.written_integration_bytes.is_empty() {
+                if !br.ok && br.msg.contains("durably sync") {
                     saw_bridge_syncdir_pub = true
                     assert !(try { std.sys.Fs.exists(dst_b)? } catch { std.sys.IoError { .. } => true })
                     let disk_int = try { std.sys.Fs.read(integration_state_path(cfg_d))? } catch { std.sys.IoError { .. } => [] }
-                    assert disk_int == br.written_integration_bytes
+                    // Either inline rollback restored old_int cleanly (P2-3), or written_integration_bytes
+                    // matches the published manifest on disk so --doctor --fix can roll it back (P2-1)!
+                    assert (br.written_integration_bytes.is_empty() && disk_int == encode_integration_state_bytes(old_int))
+                        || (!br.written_integration_bytes.is_empty() && disk_int == br.written_integration_bytes)
                 }
             }
         }
@@ -5394,49 +5402,39 @@ test "p1_p2_reconcile_and_trash_fault_regressions" {
     }
 
     // P2-5: Saved managed image snippet unlink failure during TRASH_EMPTY MUST NOT report
-    // "Trash emptied ✓" and MUST keep the image snippet in Trash so retry stays accessible!
-    let saw_snip_img_unlink_fail = false
-    for k in 1..60 {
-        provide { std.sys.Host, EmoconHost } {
-            provide { std.sim.SimDisk(), std.sys.SimFs } {
-                let sdir = "/sim_sn/snippets"
-                let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
-                let _ = try { std.sys.Fs.make_dir_all("/sim_sn/clip")? } catch { std.sys.IoError { .. } => () }
-                let _ = try { std.sys.Fs.make_dir_all("/sim_sn/gifs")? } catch { std.sys.IoError { .. } => () }
-                let img_p = std.path.join(sdir, "deadbeef00112233.png")
-                let _ = try { std.sys.Fs.write(img_p, make_minimal_png(4, 4, 3u8))? } catch { std.sys.IoError { .. } => () }
-                let cfg_s = sanitize_config(Config {
-                    snippet_trash: [TextSnippet {
-                        title: "TrashedImg",
-                        text: img_p.clone(),
-                        category: "Images",
-                        is_image: true,
-                        width: 4,
-                        height: 4,
-                    }],
-                })
-                let _ = try { save_config_to(cfg_s, "/sim_sn/config.json")? } catch { std.sys.IoError { .. } => () }
-                let c_s = ClipIndex {}
-                let g_s = GifIndex {}
-                let undo_s = UndoState { gif_index_trusted: true, clip_index_trusted: true }
-                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: k })
-                let rep = handle_host_cmd(cat_shared, mut cfg_s, mut c_s, mut g_s, mut undo_s, "/sim_sn/config.json", "/sim_sn/clip", "/sim_sn/gifs", "TRASH_EMPTY")
-                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
-                let (rk, rp) = reply_to_str(rep)
-                let still_img = try { std.sys.Fs.exists(img_p)? } catch { std.sys.IoError { .. } => true }
-                if still_img {
-                    assert !rp.contains("Trash emptied")
-                }
-                if rk == "STATUS" && rp.contains("saved image files could not be deleted") {
-                    saw_snip_img_unlink_fail = true
-                    assert still_img && cfg_s.snippet_trash.len() == 1
-                    let (_, chp) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_s, mut c_s, mut g_s, mut undo_s, "/sim_sn/config.json", "/sim_sn/clip", "/sim_sn/gifs", "CHIPS\tsnippets"))
-                    assert chp.contains("Trash\n")
-                }
-            }
+    // "Trash emptied ✓" and MUST keep the image snippet in Trash (on disk + in CHIPS) so retry stays accessible!
+    provide { std.sys.Host, EmoconHost } {
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            let sdir = "/sim_sn/snippets"
+            let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
+            let _ = try { std.sys.Fs.make_dir_all("/sim_sn/clip")? } catch { std.sys.IoError { .. } => () }
+            let _ = try { std.sys.Fs.make_dir_all("/sim_sn/gifs")? } catch { std.sys.IoError { .. } => () }
+            // Place a non-empty directory at the managed PNG path so Fs.remove deterministically
+            // fails while config.json persistence succeeds!
+            let img_p = std.path.join(sdir, "deadbeef00112233.png")
+            let _ = try { std.sys.Fs.make_dir_all(img_p)? } catch { std.sys.IoError { .. } => () }
+            let _ = try { std.sys.write_text(std.path.join(img_p, "lock"), "busy")? } catch { std.sys.IoError { .. } => () }
+            let cfg_s = sanitize_config(Config {
+                snippet_trash: [TextSnippet {
+                    title: "TrashedImg",
+                    text: img_p.clone(),
+                    category: "Images",
+                    is_image: true,
+                    width: 4,
+                    height: 4,
+                }],
+            })
+            let _ = try { save_config_to(cfg_s, "/sim_sn/config.json")? } catch { std.sys.IoError { .. } => () }
+            let c_s = ClipIndex {}
+            let g_s = GifIndex {}
+            let undo_s = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+            let (rk, rp) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_s, mut c_s, mut g_s, mut undo_s, "/sim_sn/config.json", "/sim_sn/clip", "/sim_sn/gifs", "TRASH_EMPTY"))
+            assert rk == "STATUS" && rp.contains("saved image files could not be deleted") && !rp.contains("Trash emptied")
+            assert cfg_s.snippet_trash.len() == 1 && load_config_from("/sim_sn/config.json").snippet_trash.len() == 1
+            let (_, chp) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_s, mut c_s, mut g_s, mut undo_s, "/sim_sn/config.json", "/sim_sn/clip", "/sim_sn/gifs", "CHIPS\tsnippets"))
+            assert chp.contains("Trash\n")
         }
     }
-    assert saw_snip_img_unlink_fail
 
     // P2-7: First-launch GNOME login tip matches doctor (never advises logout alone for v1 files on disk)!
     assert !should_show_gnome_login_tip("pending_login", false)
@@ -5444,6 +5442,278 @@ test "p1_p2_reconcile_and_trash_fault_regressions" {
     assert should_show_gnome_login_tip("pending_login", true)
     assert should_show_gnome_login_tip("outdated", true)
     assert !should_show_gnome_login_tip("ready", true)
+}
+
+test "final_p1_p2_startup_and_pending_regressions" {
+    let cat_shared = provide { std.sys.Host } {
+        try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+    }
+
+    // P1-1A & P2-5: Startup clear MUST wipe verified unpinned B even when orphan A is on disk,
+    // preserve pinned P & orphan A, keep Rebuild exposed, AND agree with `--doctor` status!
+    provide { std.sys.Host, EmoconHost } {
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            let cdir = "/sim_sc_orph"
+            let _ = try { std.sys.Fs.make_dir_all(cdir)? } catch { std.sys.IoError { .. } => () }
+            let idx = ClipIndex {}
+            assert ingest_clip_text_with_budget(cdir, mut idx, "PINNED_SC_P", 25, MAX_CLIP_CACHE_BYTES)
+            let pid = idx.items[0].id.clone()
+            assert set_clip_pin_state(cdir, mut idx, pid, .Some(true), 25, MAX_CLIP_CACHE_BYTES)
+            assert ingest_clip_text_with_budget(cdir, mut idx, "UNPINNED_SECRET_B", 25, MAX_CLIP_CACHE_BYTES)
+            let bid = idx.items[0].id.clone()
+            let orph_txt = "ORPHAN_KEEP_A"
+            let orph_id = fnv1a_hex(std.bytes.of_str(orph_txt))
+            let _ = try { std.sys.write_text(clip_file_path(cdir, orph_id), orph_txt)? } catch { std.sys.IoError { .. } => () }
+
+            // P2-5: Doctor agrees with startup before Clear & after Clear while orphan A remains!
+            assert doctor_clip_index_status(cdir) == "needs_reconcile"
+            let cfg_sc = sanitize_config(Config { clipboard_clear_on_startup: true })
+            let st_load = load_clip_index_checked(cdir, true)
+            let run_idx = move st_load.index
+            let undo_sc = UndoState { gif_index_trusted: true, clip_index_trusted: false }
+            let warn = apply_startup_clip_state(cdir, cfg_sc, false, st_load.state, mut run_idx, mut undo_sc)
+            assert warn is .Some(_)
+            // Unpinned B MUST be wiped from disk AND memory while P & orphan A stay preserved!
+            assert !(try { std.sys.Fs.exists(clip_file_path(cdir, bid))? } catch { std.sys.IoError { .. } => true })
+            assert (try { std.sys.Fs.exists(clip_file_path(cdir, pid))? } catch { std.sys.IoError { .. } => false })
+            assert (try { std.sys.Fs.exists(clip_file_path(cdir, orph_id))? } catch { std.sys.IoError { .. } => false })
+            assert run_idx.items.len() == 1 && is_clip_pinned(run_idx, pid) && !undo_sc.clip_index_trusted
+            assert doctor_clip_index_status(cdir) == "needs_reconcile"
+            let g_empty = GifIndex {}
+            let (_, vp) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_sc, mut run_idx, mut g_empty, mut undo_sc, "/sim_sc_orph/cfg.json", cdir, "/sim_sc_orph/g", "VIEW\tsnippets\tClipboard\t\t0"))
+            assert !vp.contains("UNPINNED_SECRET_B") && vp.contains("PINNED_SC_P")
+        }
+    }
+
+    // P1-1B: Transient startup enumeration fault (no orphan) MUST retain `pending_startup_clear`
+    // so automatic recovery on the next VIEW wipes unpinned B before rendering!
+    let saw_deferred_startup_clear = false
+    for k in 1..90 {
+        provide { std.sys.Host, EmoconHost } {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let cdir = "/sim_sc_tr"
+                let _ = try { std.sys.Fs.make_dir_all(cdir)? } catch { std.sys.IoError { .. } => () }
+                let idx = ClipIndex {}
+                assert ingest_clip_text_with_budget(cdir, mut idx, "PINNED_TR_P", 25, MAX_CLIP_CACHE_BYTES)
+                let pid = idx.items[0].id.clone()
+                assert set_clip_pin_state(cdir, mut idx, pid, .Some(true), 25, MAX_CLIP_CACHE_BYTES)
+                assert ingest_clip_text_with_budget(cdir, mut idx, "UNPINNED_TR_B", 25, MAX_CLIP_CACHE_BYTES)
+                let bid = idx.items[0].id.clone()
+                let cfg_sc = sanitize_config(Config { clipboard_clear_on_startup: true })
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: k })
+                let st_load = load_clip_index_checked(cdir, true)
+                let run_idx = move st_load.index
+                let undo_sc = UndoState { gif_index_trusted: true, clip_index_trusted: false }
+                let _ = apply_startup_clip_state(cdir, cfg_sc, false, st_load.state, mut run_idx, mut undo_sc)
+                let was_pending = undo_sc.pending_startup_clear
+                let g_empty = GifIndex {}
+                // First VIEW (even if single-shot fault fired at startup) MUST NOT leak unpinned B!
+                let (_, vp_fault) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_sc, mut run_idx, mut g_empty, mut undo_sc, "/sim_sc_tr/cfg.json", cdir, "/sim_sc_tr/g", "VIEW\tsnippets\tClipboard\t\t0"))
+                assert !vp_fault.contains("UNPINNED_TR_B")
+                // Clear transient fault -> VIEW guarantees startup clear is fulfilled!
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                let (_, vp_ok) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_sc, mut run_idx, mut g_empty, mut undo_sc, "/sim_sc_tr/cfg.json", cdir, "/sim_sc_tr/g", "VIEW\tsnippets\tClipboard\t\t0"))
+                assert !vp_ok.contains("UNPINNED_TR_B") && vp_ok.contains("PINNED_TR_P")
+                assert undo_sc.clip_index_trusted && !undo_sc.pending_startup_clear
+                assert !(try { std.sys.Fs.exists(clip_file_path(cdir, bid))? } catch { std.sys.IoError { .. } => true })
+                if was_pending {
+                    saw_deferred_startup_clear = true
+                }
+            }
+        }
+    }
+    assert saw_deferred_startup_clear
+
+    // P1-2 (Clipboard): Empty active/Trash index with pending_eviction T + orphan A ->
+    // Rebuild MUST exclude T from recovered items (never resurrect T!), recover A, and retire T!
+    let saw_clip_p12 = false
+    for k in 1..80 {
+        provide { std.sys.Host, EmoconHost } {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let cdir = "/sim_p12_c"
+                let _ = try { std.sys.Fs.make_dir_all(cdir)? } catch { std.sys.IoError { .. } => () }
+                let c_idx = ClipIndex {}
+                assert ingest_clip_text_with_budget(cdir, mut c_idx, "TRASHED_SECRET_T", 25, MAX_CLIP_CACHE_BYTES)
+                let tid = c_idx.items[0].id.clone()
+                assert trash_clip_item(cdir, mut c_idx, tid)
+                let a_txt = "ORPHAN_VALID_A"
+                let aid = fnv1a_hex(std.bytes.of_str(a_txt))
+                let _ = try { std.sys.write_text(clip_file_path(cdir, aid), a_txt)? } catch { std.sys.IoError { .. } => () }
+                let cfg_c = sanitize_config(Config {})
+                let _ = try { save_config_to(cfg_c, "/sim_p12_c/cfg.json")? } catch { std.sys.IoError { .. } => () }
+                let g_c = GifIndex {}
+                let undo_c = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: k })
+                let (rk, rp) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_c, mut c_idx, mut g_c, mut undo_c, "/sim_p12_c/cfg.json", cdir, "/sim_p12_c/g", "TRASH_EMPTY"))
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                if rk == "STATUS" && rp.contains("could not be deleted from disk yet") {
+                    saw_clip_p12 = true
+                    // Normal fs restored: retry TRASH_EMPTY hits .Malformed due to orphan A -> Rebuild!
+                    let (rk2, _) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_c, mut c_idx, mut g_c, mut undo_c, "/sim_p12_c/cfg.json", cdir, "/sim_p12_c/g", "TRASH_EMPTY"))
+                    assert rk2 == "STATUS" && !undo_c.clip_index_trusted
+                    let (rec_k, rec_p) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_c, mut c_idx, mut g_c, mut undo_c, "/sim_p12_c/cfg.json", cdir, "/sim_p12_c/g", "CLIP_RECOVER_INDEX"))
+                    assert rec_k == "CONFIG" && rec_p.contains("clip_index_damaged=0")
+                    assert c_idx.items.len() == 1 && c_idx.items[0].id == aid
+                    assert c_idx.trash.is_empty() && c_idx.pending_evictions.is_empty()
+                    assert !(try { std.sys.Fs.exists(clip_file_path(cdir, tid))? } catch { std.sys.IoError { .. } => true })
+                }
+            }
+        }
+    }
+    assert saw_clip_p12
+
+    // P1-2 (GIF Vault): Empty active/Trash GIF index with pending_eviction T + orphan A ->
+    // Rebuild MUST exclude T from recovered GIFs (never resurrect T!), recover A, and retire T!
+    let saw_gif_p12 = false
+    for k in 1..80 {
+        provide { std.sys.Host, EmoconHost } {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let gdir = "/sim_p12_g"
+                let _ = try { std.sys.Fs.make_dir_all(gdir)? } catch { std.sys.IoError { .. } => () }
+                let raw_t: Vec<u8> = [
+                    71u8, 73u8, 70u8, 56u8, 57u8, 97u8, 1u8, 0u8, 1u8, 0u8, 128u8, 0u8, 0u8,
+                    255u8, 0u8, 0u8, 0u8, 0u8, 0u8, 44u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 1u8, 0u8, 0u8,
+                    2u8, 2u8, 68u8, 1u8, 0u8, 59u8,
+                ]
+                let raw_a: Vec<u8> = [
+                    71u8, 73u8, 70u8, 56u8, 57u8, 97u8, 1u8, 0u8, 1u8, 0u8, 128u8, 0u8, 0u8,
+                    0u8, 255u8, 0u8, 0u8, 0u8, 0u8, 44u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 1u8, 0u8, 0u8,
+                    2u8, 2u8, 68u8, 1u8, 0u8, 59u8,
+                ]
+                let src_t = "/sim_p12_g/src_t.gif"
+                let _ = try { std.sys.Fs.write(src_t, raw_t)? } catch { std.sys.IoError { .. } => () }
+                let g_idx = GifIndex {}
+                let gt = ingest_gif_file_checked(gdir, mut g_idx, src_t, "TrashT", "Reactions", [], "", false)
+                assert gt.ok && trash_gif_item(gdir, mut g_idx, gt.id)
+                let aid = fnv1a_hex(raw_a.view_of())
+                let _ = try { std.sys.Fs.write(gif_file_path(gdir, aid), raw_a)? } catch { std.sys.IoError { .. } => () }
+                let cfg_g = sanitize_config(Config {})
+                let c_g = ClipIndex {}
+                let undo_g = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: k })
+                let (rk, rp) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_g, mut c_g, mut g_idx, mut undo_g, "/sim_p12_g/cfg.json", "/sim_p12_g/c", gdir, "GIF_TRASH_EMPTY"))
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                if rk == "STATUS" && rp.contains("could not be deleted from disk yet") {
+                    saw_gif_p12 = true
+                    let (rk2, _) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_g, mut c_g, mut g_idx, mut undo_g, "/sim_p12_g/cfg.json", "/sim_p12_g/c", gdir, "GIF_TRASH_EMPTY"))
+                    assert rk2 == "STATUS" && !undo_g.gif_index_trusted
+                    let (rec_k, rec_p) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_g, mut c_g, mut g_idx, mut undo_g, "/sim_p12_g/cfg.json", "/sim_p12_g/c", gdir, "GIF_RECOVER_INDEX"))
+                    assert rec_k == "CONFIG" && rec_p.contains("gif_index_damaged=0")
+                    assert g_idx.items.len() == 1 && g_idx.items[0].id == aid
+                    assert g_idx.trash.is_empty() && g_idx.pending_evictions.is_empty()
+                    assert !(try { std.sys.Fs.exists(gif_file_path(gdir, gt.id))? } catch { std.sys.IoError { .. } => true })
+                }
+            }
+        }
+    }
+    assert saw_gif_p12
+
+    // P2-1 & P2-2: Shared saved-image paths deduplicated before removal AND single-save config
+    // persistence preserves retry state on disk across restart even when BOTH unlink AND config save fail!
+    let saw_shared_unlink_fail = false
+    let saw_cfg_fail_kept_on_disk = false
+    for k in 1..60 {
+        provide { std.sys.Host, EmoconHost } {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let sdir = "/sim_sh/snippets"
+                let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
+                let _ = try { std.sys.Fs.make_dir_all("/sim_sh/clip")? } catch { std.sys.IoError { .. } => () }
+                let _ = try { std.sys.Fs.make_dir_all("/sim_sh/gifs")? } catch { std.sys.IoError { .. } => () }
+                let img_p = std.path.join(sdir, "aabbccdd11223344.png")
+                let _ = try { std.sys.Fs.write(img_p, make_minimal_png(4, 4, 5u8))? } catch { std.sys.IoError { .. } => () }
+                let cfg_sh = sanitize_config(Config {
+                    snippet_trash: [
+                        TextSnippet { title: "DupImg1", text: img_p.clone(), category: "Images", is_image: true, width: 4, height: 4 },
+                        TextSnippet { title: "DupImg2", text: img_p.clone(), category: "Images", is_image: true, width: 4, height: 4 },
+                    ],
+                })
+                let _ = try { save_config_to(cfg_sh, "/sim_sh/cfg.json")? } catch { std.sys.IoError { .. } => () }
+                let c_sh = ClipIndex {}
+                let g_sh = GifIndex {}
+                let undo_sh = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: k })
+                let (rk, rp) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_sh, mut c_sh, mut g_sh, mut undo_sh, "/sim_sh/cfg.json", "/sim_sh/clip", "/sim_sh/gifs", "TRASH_EMPTY"))
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                let img_still = try { std.sys.Fs.exists(img_p)? } catch { std.sys.IoError { .. } => true }
+                let reloaded = load_config_from("/sim_sh/cfg.json")
+                if img_still {
+                    assert !rp.contains("Trash emptied") && reloaded.snippet_trash.len() == 2
+                    if rk == "STATUS" && rp.contains("saved image files could not be deleted") {
+                        saw_shared_unlink_fail = true
+                    }
+                } else if rp.contains("Trash emptied") {
+                    // Deduplicated removal means if the file is gone, ZERO broken snippets are restored (P2-1)!
+                    assert cfg_sh.snippet_trash.is_empty() && reloaded.snippet_trash.is_empty()
+                }
+            }
+        }
+    }
+    // P2-2: Non-empty dir causes unlink failure while meta_eio_at fails config save ->
+    // retry entries STILL survive on disk across restart because config was never cleared first!
+    for k in 1..60 {
+        provide { std.sys.Host, EmoconHost } {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let sdir = "/sim_sh2/snippets"
+                let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
+                let _ = try { std.sys.Fs.make_dir_all("/sim_sh2/clip")? } catch { std.sys.IoError { .. } => () }
+                let _ = try { std.sys.Fs.make_dir_all("/sim_sh2/gifs")? } catch { std.sys.IoError { .. } => () }
+                let img_p = std.path.join(sdir, "aabbccdd11223344.png")
+                let _ = try { std.sys.Fs.make_dir_all(img_p)? } catch { std.sys.IoError { .. } => () }
+                let _ = try { std.sys.write_text(std.path.join(img_p, "lock"), "busy")? } catch { std.sys.IoError { .. } => () }
+                let cfg_sh = sanitize_config(Config {
+                    snippet_trash: [
+                        TextSnippet { title: "DupImg1", text: img_p.clone(), category: "Images", is_image: true, width: 4, height: 4 },
+                        TextSnippet { title: "DupImg2", text: img_p.clone(), category: "Images", is_image: true, width: 4, height: 4 },
+                    ],
+                })
+                let _ = try { save_config_to(cfg_sh, "/sim_sh2/cfg.json")? } catch { std.sys.IoError { .. } => () }
+                let c_sh = ClipIndex {}
+                let g_sh = GifIndex {}
+                let undo_sh = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: k })
+                let (rk, rp) = reply_to_str(handle_host_cmd(cat_shared, mut cfg_sh, mut c_sh, mut g_sh, mut undo_sh, "/sim_sh2/cfg.json", "/sim_sh2/clip", "/sim_sh2/gifs", "TRASH_EMPTY"))
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                let reloaded = load_config_from("/sim_sh2/cfg.json")
+                assert !rp.contains("Trash emptied") && reloaded.snippet_trash.len() == 2
+                if rk == "STATUS" && rp.contains("Failed to save snippet configuration") {
+                    saw_cfg_fail_kept_on_disk = true
+                }
+            }
+        }
+    }
+    assert saw_shared_unlink_fail && saw_cfg_fail_kept_on_disk
+
+    // P2-4: Transient unreadable integration.json MUST refuse to overwrite ownership records!
+    let saw_refuse = false
+    for rk in 1..20 {
+        provide { std.sys.Host } {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let src_b = "/sim_p24/src"
+                let data_r = "/sim_p24/share"
+                let cfg_d = "/sim_p24/cfg"
+                let _ = try { std.sys.Fs.make_dir_all(src_b)? } catch { std.sys.IoError { .. } => () }
+                let _ = try { std.sys.Fs.make_dir_all(cfg_d)? } catch { std.sys.IoError { .. } => () }
+                let _ = try { std.sys.write_text(std.path.join(src_b, "metadata.json"), "{\"uuid\":\"emocon-bridge@emocon\"}\n")? } catch { std.sys.IoError { .. } => () }
+                let _ = try { std.sys.write_text(std.path.join(src_b, "extension.js"), "// InsertTextForTarget v2\n")? } catch { std.sys.IoError { .. } => () }
+                let _ = try { std.sys.write_text(std.path.join(src_b, "bridge_impl.js"), "// InsertTextForTarget impl\n")? } catch { std.sys.IoError { .. } => () }
+                let orig_st = IntegrationState { install_kind: "user", created_toggle: true, toggle_hash: "keep_owner_hash", bound_main_shortcuts: true }
+                assert save_integration_state_staged(orig_st, integration_state_path(cfg_d)) is .Committed
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, read_eio_at: rk })
+                let r = install_gnome_bridge_checked(data_r, cfg_d, src_b, false)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                let check_st = load_integration_state_from(integration_state_path(cfg_d))
+                assert check_st is .Some(st_now) && st_now.created_toggle && st_now.toggle_hash == "keep_owner_hash" && st_now.bound_main_shortcuts
+                if !r.ok && r.msg.contains("unreadable") {
+                    saw_refuse = true
+                }
+            }
+        }
+    }
+    assert saw_refuse
 }
 
 test "emoji_font_zero_tofu" {

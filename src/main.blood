@@ -420,7 +420,7 @@ pub fn main() -> u8 {
                 .Malformed => { cfg_d.clipboard_enabled = false; "malformed" },
                 .Unreadable => { cfg_d.clipboard_enabled = false; "unreadable" },
             }
-            let clip_st_s = index_state_str(inspect_clip_index(clip_cache_dir()))
+            let clip_st_s = doctor_clip_index_status(clip_cache_dir())
             let gif_st_s = index_state_str(inspect_gif_index(gif_vault_dir()))
             let data_d = if !asset_root.is_empty() { std.path.join(asset_root, "data") } else { "data" }
             let cat_ok = false
@@ -527,7 +527,7 @@ pub fn main() -> u8 {
             if gif_st_s == "malformed" || gif_st_s == "missing_with_payloads" || gif_st_s == "unreadable" {
                 recs.push("Saved GIF files are preserved; use Settings → System → Rebuild GIF index to restore gifs/index.json")
             }
-            if clip_st_s == "malformed" || clip_st_s == "missing_with_payloads" || clip_st_s == "unreadable" {
+            if clip_st_s == "malformed" || clip_st_s == "missing_with_payloads" || clip_st_s == "unreadable" || clip_st_s == "needs_reconcile" {
                 recs.push("Saved clipboard payloads are preserved; use Settings → System → Rebuild Clipboard index to restore clip/index.json")
             }
             if gnome_s {
@@ -1011,22 +1011,31 @@ pub fn main() -> u8 {
                         let cfg_d = config_dir()
                         let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
                         let app_d = resolve_app_dir_in(cwd_s, exe_dir)
+                        let tog_p_s = std.path.join(std.path.join(std.path.join(home_s, ".local"), "bin"), "emocon-toggle")
+                        let desk_p_s = std.path.join(std.path.join(data_r, "applications"), "emocon.desktop")
+                        let icon_p_s = std.path.join(
+                            std.path.join(std.path.join(data_r, "icons"), "hicolor"),
+                            std.path.join("scalable", std.path.join("apps", "emocon.svg")),
+                        )
+                        let snap_tog_s = snapshot_doctor_file(tog_p_s)
+                        let snap_desk_s = snapshot_doctor_file(desk_p_s)
+                        let snap_icon_s = snapshot_doctor_file(icon_p_s)
+                        let snap_int_s = snapshot_doctor_file(st_p_setup)
+                        let gen_tog_s = std.bytes.of_str(build_toggle_script(app_d))
+                        let gen_desk_s = std.bytes.of_str(build_desktop_entry(tog_p_s))
+                        let gen_icon_s: Vec<u8> = if !logo_p.is_empty() {
+                            try { std.sys.Fs.read(logo_p)? } catch { std.sys.IoError { .. } => [] }
+                        } else {
+                            []
+                        }
                         let res = install_launcher_and_shortcut_checked(home_s, data_r, cfg_d, app_d, logo_p, false, true, false)
                         if !res.ok {
                             write_stderr_line(res.msg)
-                            if prev_int_exists {
-                                let rest_ok = try { std.sys.Fs.write(st_p_setup, prev_int_raw)?; true } catch { std.sys.IoError { .. } => false }
-                                if !rest_ok {
-                                    write_stderr_line("emocon: warning: failed to restore prior integration.json during rollback")
-                                }
-                            } else {
-                                let int_now = try { std.sys.Fs.exists(st_p_setup)? } catch { std.sys.IoError { .. } => true }
-                                if int_now {
-                                    let rm_i_ok = try { std.sys.Fs.remove(st_p_setup)?; true } catch { std.sys.IoError { .. } => false }
-                                    if !rm_i_ok {
-                                        write_stderr_line("emocon: warning: failed to remove newly created integration.json during rollback")
-                                    }
-                                }
+                            rollback_doctor_file(tog_p_s, snap_tog_s, gen_tog_s, 493u16, "0755")
+                            rollback_doctor_file(desk_p_s, snap_desk_s, gen_desk_s, 420u16, "0644")
+                            rollback_doctor_file(icon_p_s, snap_icon_s, gen_icon_s, 420u16, "0644")
+                            if !res.written_integration_bytes.is_empty() {
+                                rollback_doctor_file(st_p_setup, snap_int_s, res.written_integration_bytes, 384u16, "0600")
                             }
                             exit_code = 1
                         } else {
@@ -1344,7 +1353,6 @@ pub fn main() -> u8 {
 
         let clip_dir = clip_cache_dir()
         let clip_load = load_clip_index_checked(clip_dir, true)
-        let clip_trusted = is_clip_startup_trusted(clip_dir, clip_load.state, clip_load.index)
         let clip_idx = move clip_load.index
         let gif_dir = gif_vault_dir()
         let gif_cache_d = gif_cache_dir()
@@ -1355,22 +1363,15 @@ pub fn main() -> u8 {
             config_read_only: cfg_read_only,
             config_recovery_reason: cfg_recovery_reason.clone(),
             gif_index_trusted: gif_trusted,
-            clip_index_trusted: clip_trusted,
+            clip_index_trusted: false,
             gif_cache_dir: gif_cache_d.clone(),
         }
-        if !cfg_read_only && clip_trusted && cfg.clipboard_clear_on_startup {
-            let clr_r = clear_clip_history_checked(clip_dir, mut clip_idx)
-            if !clr_r.ok {
-                let wm = "emocon: warning: startup clipboard clear incomplete: "
-                wm.push(clr_r.msg)
-                write_stderr_line(wm)
-                let cs_st = inspect_clip_index(clip_dir)
-                if clr_r.unaccounted_files > 0 || !(cs_st is .Valid || cs_st is .EmptyNew) {
-                    clip_trusted = false
-                    undo_st.clip_index_trusted = false
-                }
-            }
+        if apply_startup_clip_state(clip_dir, cfg, cfg_read_only, clip_load.state, mut clip_idx, mut undo_st) is .Some(sc_warn) {
+            let wm = "emocon: warning: startup clipboard clear incomplete: "
+            wm.push(sc_warn)
+            write_stderr_line(wm)
         }
+        let clip_trusted = undo_st.clip_index_trusted
 
         provide { EmoconHost } {
             let kv = encode_config_kv(cfg)

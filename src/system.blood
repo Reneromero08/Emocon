@@ -1288,9 +1288,13 @@ pub fn install_launcher_and_shortcut_checked(
     let desk_dir = std.path.join(data_root, "applications")
     let desk_path = std.path.join(desk_dir, "emocon.desktop")
     let st_path = integration_state_path(cfg_dir)
-    let maybe_st = load_integration_state_from(st_path)
-    let has_existing_st = maybe_st is .Some(_)
-    let st = maybe_st ?? IntegrationState {}
+    let has_existing_st = false
+    let st = match inspect_integration_state_from(st_path) {
+        .Absent => IntegrationState {},
+        .Valid(s) => { has_existing_st = true; move s },
+        .Unreadable => return SysResult { ok: false, msg: "Existing Emocon integration.json is unreadable — refusing to overwrite ownership records" },
+        .Malformed => return SysResult { ok: false, msg: "Existing Emocon integration.json is malformed — refusing to overwrite ownership records" },
+    }
 
     let s1 = GNOME_KB_SCHEMA.clone()
     s1.push(":")
@@ -1430,9 +1434,13 @@ pub fn install_snips_shortcut_checked(
     let user_toggle = std.path.join(bin_dir, "emocon-toggle")
     let toggle_path = if pkg_mode { SYSTEM_TOGGLE_BIN.clone() } else { user_toggle.clone() }
     let st_path = integration_state_path(cfg_dir)
-    let maybe_st = load_integration_state_from(st_path)
-    let has_existing_st = maybe_st is .Some(_)
-    let st = maybe_st ?? IntegrationState {}
+    let has_existing_st = false
+    let st = match inspect_integration_state_from(st_path) {
+        .Absent => IntegrationState {},
+        .Valid(s) => { has_existing_st = true; move s },
+        .Unreadable => return SysResult { ok: false, msg: "Existing Emocon integration.json is unreadable — refusing to overwrite ownership records" },
+        .Malformed => return SysResult { ok: false, msg: "Existing Emocon integration.json is malformed — refusing to overwrite ownership records" },
+    }
 
     let s_snips = GNOME_KB_SCHEMA.clone()
     s_snips.push(":")
@@ -1447,12 +1455,12 @@ pub fn install_snips_shortcut_checked(
             }
             let mk_ok = try { std.sys.Fs.make_dir_all(bin_dir)?; true } catch { std.sys.IoError { .. } => false }
             let tog_txt = build_toggle_script(app_dir)
-            let wt_ok = mk_ok && (try { std.sys.write_text(user_toggle, tog_txt)?; true } catch { std.sys.IoError { .. } => false })
-            if !wt_ok || !run_prog_checked2("chmod", "0755", user_toggle).ok {
+            let tog_bytes = std.bytes.of_str(tog_txt)
+            if !mk_ok || !write_file_with_mode_staged(user_toggle, tog_bytes, "0755") {
                 return SysResult { ok: false, msg: "Failed to write emocon-toggle launcher" }
             }
             st.created_toggle = true
-            st.toggle_hash = content_digest(std.bytes.of_str(tog_txt))
+            st.toggle_hash = content_digest(tog_bytes.view_of())
         }
 
         if run_gsettings {
@@ -1702,7 +1710,20 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
     let ext_root = std.path.join(std.path.join(data_root, "gnome-shell"), "extensions")
     let dst_dir = std.path.join(ext_root, BRIDGE_UUID)
     let st_path = integration_state_path(cfg_dir)
-    let st = load_integration_state_from(st_path) ?? IntegrationState {}
+    let has_prev_st = false
+    let prev_st_raw: Vec<u8> = []
+    let st = match inspect_integration_state_from(st_path) {
+        .Absent => IntegrationState {},
+        .Valid(s) => {
+            has_prev_st = true
+            prev_st_raw = try { std.sys.Fs.read(st_path)? } catch {
+                std.sys.IoError { .. } => return SysResult { ok: false, msg: "Failed to read existing Emocon integration.json — refusing to overwrite ownership records" },
+            }
+            move s
+        },
+        .Unreadable => return SysResult { ok: false, msg: "Existing Emocon integration.json is unreadable — refusing to overwrite ownership records" },
+        .Malformed => return SysResult { ok: false, msg: "Existing Emocon integration.json is malformed — refusing to overwrite ownership records" },
+    }
     let src_mh = file_digest_in(src_dir, "metadata.json") ?? ""
     let src_eh = file_digest_in(src_dir, "extension.js") ?? ""
     let src_ih = file_digest_in(src_dir, "bridge_impl.js") ?? ""
@@ -1785,16 +1806,28 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
     match save_integration_state_staged(st, st_path) {
         .Committed => (),
         .PublishedSyncDirFailed => {
-            // Roll back bridge directory swap AND return published manifest bytes so `--doctor --fix`
-            // can safely restore the previous `integration.json` snapshot too (P2-1)!
+            // Roll back bridge directory swap AND directly restore/remove the published integration.json
+            // so standalone `--install-bridge` and Settings installs never leave a mismatched manifest (P2-3);
+            // if direct manifest rollback fails, return `written_integration_bytes` for `--doctor --fix`!
             let _ = try { std.sys.Fs.remove_tree(dst_dir)? } catch { std.sys.IoError { .. } => () }
             if had_old {
                 let _ = try { std.sys.Fs.rename(old_dir, dst_dir)? } catch { std.sys.IoError { .. } => () }
             }
+            let cur_int = try { std.sys.Fs.read(st_path)? } catch { std.sys.IoError { .. } => [] }
+            let rolled_int = if cur_int == bridge_int_bytes {
+                if has_prev_st {
+                    try { std.sys.Fs.write(st_path, prev_st_raw)?; true } catch { std.sys.IoError { .. } => false }
+                } else {
+                    try { std.sys.Fs.remove(st_path)?; true } catch { std.sys.IoError { .. } => false }
+                }
+            } else {
+                false
+            }
+            let rem_bytes: Vec<u8> = if rolled_int { [] } else { move bridge_int_bytes }
             return SysResult {
                 ok: false,
                 msg: "Failed to durably sync Emocon integration state for GNOME Shell bridge",
-                written_integration_bytes: move bridge_int_bytes,
+                written_integration_bytes: move rem_bytes,
             }
         },
         .FailedBeforePublish => {
@@ -1850,9 +1883,13 @@ fn remove_file_if_present(path: str) -> bool needs { std.sys.Fs } {
 
 pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run_gsettings: bool) -> SysResult needs { std.sys.Fs, std.sys.Process } {
     let st_path = integration_state_path(cfg_dir)
-    let maybe_st = load_integration_state_from(st_path)
-    let has_state = maybe_st is .Some(_)
-    let st = maybe_st ?? IntegrationState {}
+    let has_state = false
+    let st = match inspect_integration_state_from(st_path) {
+        .Absent => IntegrationState {},
+        .Valid(s) => { has_state = true; move s },
+        .Unreadable => return SysResult { ok: false, msg: "Existing Emocon integration.json is unreadable — refusing to uninstall without ownership records" },
+        .Malformed => return SysResult { ok: false, msg: "Existing Emocon integration.json is malformed — refusing to uninstall without ownership records" },
+    }
 
     let local_dir = std.path.join(home, ".local")
     let toggle_path = std.path.join(std.path.join(local_dir, "bin"), "emocon-toggle")
