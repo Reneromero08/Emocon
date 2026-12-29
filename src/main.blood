@@ -374,7 +374,11 @@ pub fn main() -> u8 {
             }
             if conflict != 0 {
                 provide { EmoconHost } { EmoconHost.release_instance_lock() }
-                write_stderr_line("emocon: an older Emocon process is still using this profile; quit it (Ctrl+Q) first")
+                if conflict == 2 {
+                    write_stderr_line("emocon: failed to inspect or acquire legacy profile lock")
+                } else {
+                    write_stderr_line("emocon: an older Emocon process is still using this profile; quit it (Ctrl+Q) first")
+                }
                 return 1
             }
 
@@ -416,6 +420,17 @@ pub fn main() -> u8 {
                         }
                     }
                 } else {
+                    // Preflight GNOME bridge destination BEFORE modifying any shortcuts or desktop files!
+                    if run_setup && is_gnome_session() {
+                        let pre_b = preflight_gnome_bridge_for_exe(exe_dir)
+                        if !pre_b.ok {
+                            write_stderr_line(pre_b.msg)
+                            provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                            return 1
+                        }
+                    }
+                    let run_gs_setup = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
+                    let sc_snap = snapshot_gnome_shortcuts(run_gs_setup)
                     let st_p_setup = integration_state_path(cfg_d_lock)
                     let prev_int_opt = load_integration_state_from(st_p_setup)
                     let prev_int_existed = prev_int_opt is .Some(_)
@@ -425,15 +440,12 @@ pub fn main() -> u8 {
                     let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, true, logo_p)
                     write_stdout_line(r1.msg)
                     let ok_all = r1.ok
-                    let did_step1 = r1.ok
-                    let did_step2 = false
                     let saved_cfg_step2 = false
                     // Stop immediately on first setup failure so later steps do not accumulate partial mutations.
                     if ok_all && cfg_sc.snips_hotkey_enabled {
                         let r2 = install_snips_shortcut_for_exe_checked(exe_dir, true)
                         write_stdout_line(r2.msg)
                         if r2.ok {
-                            did_step2 = true
                             cfg_sc.snips_hotkey_synced = true
                             let saved = try { save_config(cfg_sc)?; true } catch { std.sys.IoError { .. } => false }
                             if saved {
@@ -452,20 +464,18 @@ pub fn main() -> u8 {
                             ok_all = false
                         }
                     }
-                    // Roll back partial setup mutations INSIDE the same exclusive profile lock!
+                    // Roll back partial setup mutations INSIDE the same exclusive profile lock, restoring
+                    // the exact captured GNOME shortcut snapshot (NEVER clobbering prior v2.1.1 shortcuts)!
                     if !ok_all {
-                        if did_step2 && !prev_int.bound_snips_shortcut {
-                            let _ = install_snips_shortcut_for_exe_checked(exe_dir, false)
-                        }
+                        restore_gnome_shortcuts(sc_snap)
                         if saved_cfg_step2 && !prev_cfg_snips_synced {
                             cfg_sc.snips_hotkey_synced = prev_cfg_snips_synced
                             let _ = try { save_config(cfg_sc)? } catch { std.sys.IoError { .. } => () }
                         }
-                        if did_step1 && !prev_int_existed {
-                            let _ = uninstall_user_setup_checked_env()
-                        } else if did_step1 && prev_int_existed && !prev_int.bound_main_shortcuts {
-                            let _ = install_launcher_and_shortcut_for_exe_checked(exe_dir, false, "")
+                        if prev_int_existed {
                             let _ = save_integration_state_to(prev_int, st_p_setup)
+                        } else {
+                            let _ = try { std.sys.Fs.remove(st_p_setup)? } catch { std.sys.IoError { .. } => () }
                         }
                     }
                     exit_code = if ok_all { 0 } else { 1 }
@@ -545,7 +555,11 @@ pub fn main() -> u8 {
             }
             if conflict != 0 {
                 provide { EmoconHost } { EmoconHost.release_instance_lock() }
-                write_stderr_line("emocon: an older Emocon process is still using this profile; quit it (Ctrl+Q) before starting")
+                if conflict == 2 {
+                    write_stderr_line("emocon: failed to inspect or acquire legacy profile lock")
+                } else {
+                    write_stderr_line("emocon: an older Emocon process is still using this profile; quit it (Ctrl+Q) before starting")
+                }
                 return 1
             }
         }

@@ -485,23 +485,31 @@ test "clipboard_disk_backed_budget_unpin_trash_and_orphan_recovery" {
         assert idx.trash.len() == 25
         assert load_clip_text(dir, surv_id) == "survivor clip text"
 
-        // Create orphan files + unrelated notes.txt + nested snippets/keep.png that must NOT be deleted
+        // Create orphan files + clip/edit/clip-<16hex>.txt + unrelated notes.txt & edit/draft.txt
         let orphan_txt = std.path.join(dir, "00000000deadbeef.txt")
         let orphan_tmp = std.path.join(dir, ".incoming-999.tmp")
         let user_notes = std.path.join(dir, "notes.txt")
+        let edit_dir = std.path.join(dir, "edit")
+        let _ = try { std.sys.Fs.make_dir_all(edit_dir)? } catch { std.sys.IoError { .. } => () }
+        let managed_edit = std.path.join(edit_dir, "clip-0123456789abcdef.txt")
+        let user_draft = std.path.join(edit_dir, "draft.txt")
         let sdir = std.path.join(dir, "snippets")
         let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
         let keep_snip = std.path.join(sdir, "keep.png")
         let _ = try { std.sys.write_text(orphan_txt, "stale")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(orphan_tmp, "stale")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(user_notes, "keep my personal notes")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(managed_edit, "temp clip edit")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(user_draft, "personal draft")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.write(keep_snip, fake_png)? } catch { std.sys.IoError { .. } => () }
 
         let loaded_idx = load_clip_index(dir)
         assert loaded_idx.items.len() == idx.items.len()
         assert !(try { std.sys.Fs.exists(orphan_txt)? } catch { std.sys.IoError { .. } => true })
         assert !(try { std.sys.Fs.exists(orphan_tmp)? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(managed_edit)? } catch { std.sys.IoError { .. } => true })
         assert (try { std.sys.Fs.exists(user_notes)? } catch { std.sys.IoError { .. } => false })
+        assert (try { std.sys.Fs.exists(user_draft)? } catch { std.sys.IoError { .. } => false })
         assert (try { std.sys.Fs.exists(keep_snip)? } catch { std.sys.IoError { .. } => false })
 
         // Corrupt index recovery returns empty index WITHOUT deleting existing payload files on disk!
@@ -652,10 +660,13 @@ test "host_protocol_end_to_end_edge_cases" {
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "TRASH_EMPTY")
         assert !(try { std.sys.Fs.exists(vc2_parts[2])? } catch { std.sys.IoError { .. } => true })
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "CLIP_CLEAR")
-        let stale_edit = std.path.join(std.path.join(clip_dir, "edit"), "stale-snippet.txt")
+        let stale_edit = std.path.join(std.path.join(clip_dir, "edit"), "0123456789abcdef.txt")
+        let keep_draft = std.path.join(std.path.join(clip_dir, "edit"), "draft.txt")
         let _ = try { std.sys.write_text(stale_edit, "stale")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(keep_draft, "keep")? } catch { std.sys.IoError { .. } => () }
         let _ = load_clip_index(clip_dir)
         assert !(try { std.sys.Fs.exists(stale_edit)? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.exists(keep_draft)? } catch { std.sys.IoError { .. } => false })
 
         // 3. Quick-saving two text clips with identical 40-byte prefix NEVER overwrites!
         assert ingest_clip_text(clip_dir, mut clip_idx, "https://github.com/Reneromero08/Emocon/pull/1 first version", 25)
@@ -800,25 +811,26 @@ test "host_protocol_end_to_end_edge_cases" {
         assert (try { std.sys.Fs.exists(saved_png_path)? } catch { std.sys.IoError { .. } => false })
         assert cfg.snippet_trash.len() == 25 && cfg.snippet_trash[24].title == "Saved image"
         assert has_snippet_title(cfg, "UndoEvictor")
-        // Verify REDO of DELSNIP with full 25-item trash + failed config save also preserves PNG and rolls back!
+        // Verify REDO of DELSNIP with full 25-item trash + failed config save preserves an INDEPENDENT
+        // unreferenced tail PNG (not shared with active snippets!) and restores the redo stack!
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "ADDSNIP\tRedoEvictor\tGeneral\t\tbody")
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "DELSNIP\tRedoEvictor")
-        // Re-seed "Saved image" at tail of 25-item trash by saving img_id3 and testing REDO failure
-        let qs3_ok = "CLIP_SAVE_SNIP\t"; qs3_ok.push(img_id3); qs3_ok.push("\tRedoImgTarget")
-        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, qs3_ok)
-        assert (try { std.sys.Fs.exists(new_png_path)? } catch { std.sys.IoError { .. } => false })
-        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "DELSNIP\tRedoImgTarget")
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "UNDO")
-        // Now "RedoImgTarget" is on redo stack (undo of del); push a sentinel entry so trash is full (25) with RedoImgTarget PNG at tail
-        let _ = cfg.snippet_trash.push(TextSnippet { title: "TailImg", text: new_png_path.clone(), category: "General", tags: [], is_image: true, width: 320, height: 240 })
+        let redo_len_before = undo_st.redo.len()
+        assert redo_len_before > 0
+        let tail_png_path = std.path.join(sdir_chk, "1122334455667788.png")
+        let _ = try { std.sys.Fs.write(tail_png_path, fake_png3)? } catch { std.sys.IoError { .. } => () }
+        assert (try { std.sys.Fs.exists(tail_png_path)? } catch { std.sys.IoError { .. } => false })
+        let _ = cfg.snippet_trash.push(TextSnippet { title: "IndependentTailImg", text: tail_png_path.clone(), category: "General", tags: [], is_image: true, width: 320, height: 240 })
         while cfg.snippet_trash.len() > 25 {
             let _ = try { cfg.snippet_trash.remove(0)?; true } catch { std.NotFound { .. } => false }
         }
-        assert cfg.snippet_trash.len() == 25 && cfg.snippet_trash[24].text == new_png_path
-        let (rfk, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, bad_cfg_path, clip_dir, gif_dir, "REDO"))
-        assert rfk == "STATUS"
-        assert (try { std.sys.Fs.exists(new_png_path)? } catch { std.sys.IoError { .. } => false })
-        assert cfg.snippet_trash.len() == 25 && cfg.snippet_trash[24].text == new_png_path
+        assert cfg.snippet_trash.len() == 25 && cfg.snippet_trash[24].text == tail_png_path
+        let (rfk, rmsg) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, bad_cfg_path, clip_dir, gif_dir, "REDO"))
+        assert rfk == "STATUS" && rmsg.contains("Failed to save")
+        assert (try { std.sys.Fs.exists(tail_png_path)? } catch { std.sys.IoError { .. } => false })
+        assert cfg.snippet_trash.len() == 25 && cfg.snippet_trash[24].text == tail_png_path
+        assert undo_st.redo.len() == redo_len_before
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "TRASH_EMPTY")
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }

@@ -157,6 +157,7 @@ jobs:
           echo "payload" > "$X_CACHE/emocon/clip/0123456789abcdef.txt"
           echo "temp" > "$X_CACHE/emocon/clip/.incoming-42-1.tmp"
           echo "user-notes" > "$X_CACHE/emocon/clip/notes.txt"
+          echo "clip-edit" > "$X_CACHE/emocon/clip/edit/clip-0123456789abcdef.txt"
           echo "user-draft" > "$X_CACHE/emocon/clip/edit/draft.txt"
           echo "thumb" > "$X_CACHE/emocon/gif-cache/thumbs/emocon_thumb_abc123.gif"
           echo "search" > "$X_CACHE/emocon/gif-cache/.search-42-1.json"
@@ -177,6 +178,7 @@ jobs:
           test ! -e "$X_CACHE/emocon/clip/0123456789abcdef.txt"
           test ! -e "$X_CACHE/emocon/clip/.incoming-42-1.tmp"
           test -f "$X_CACHE/emocon/clip/notes.txt"
+          test ! -e "$X_CACHE/emocon/clip/edit/clip-0123456789abcdef.txt"
           test -f "$X_CACHE/emocon/clip/edit/draft.txt"
           test ! -e "$X_CACHE/emocon/gif-cache"
           test ! -e "$X_DATA/emocon/gifs/0123456789abcdef.gif"
@@ -290,13 +292,24 @@ jobs:
           gboolean __wrap_ibus_bus_set_global_engine(IBusBus *b, const gchar *e) { (void)b; g_set_sync++; snprintf(g_last_sync, sizeof(g_last_sync), "%s", e ? e : ""); return TRUE; }
           void __wrap_ibus_engine_commit_text(IBusEngine *e, IBusText *t) { (void)e; g_commits++; snprintf(g_last_commit, sizeof(g_last_commit), "%s", ibus_text_get_text(t)); }
           static int g_bridge_rc = 0;
+          static int g_bridge_mode = 0; /* 0=normal, 1=timeout, 2=legacy_false */
+          static gboolean g_verify_active = TRUE;
           GVariant *__wrap_g_dbus_connection_call_sync(GDBusConnection *c, const gchar *b, const gchar *p, const gchar *i, const gchar *m, GVariant *pa, const GVariantType *rt, GDBusCallFlags f, gint t, GCancellable *ca, GError **e) {
-            (void)c;(void)b;(void)p;(void)i;(void)pa;(void)rt;(void)f;(void)t;(void)ca;(void)e;
+            (void)c;(void)b;(void)p;(void)i;(void)pa;(void)rt;(void)f;(void)t;(void)ca;
             if (m && strcmp(m, "InsertTextForTarget") == 0) {
+              if (g_bridge_mode == 1) { g_set_error(e, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "timeout"); return NULL; }
+              if (g_bridge_mode == 2) { g_set_error(e, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD, "legacy"); return NULL; }
               return g_variant_new("(i)", (gint32)g_bridge_rc);
             }
+            if (m && strcmp(m, "InsertTextV2") == 0) {
+              return g_variant_new("(b)", FALSE);
+            }
             if (m && strcmp(m, "CaptureAndFocusTarget") == 0) {
+              if (g_bridge_mode == 1) { g_set_error(e, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "timeout"); return NULL; }
               return g_variant_new("(t)", (guint64)0);
+            }
+            if (m && strcmp(m, "VerifyTargetActive") == 0) {
+              return g_variant_new("(b)", g_verify_active);
             }
             if (m && strcmp(m, "Get") == 0 && g_eng_name) {
               IBusEngineDesc *d = ibus_engine_desc_new(g_eng_name, "US", "US", "en", "MIT", "A", "", "us");
@@ -315,7 +328,7 @@ jobs:
           int main(void) {
             unsetenv("WAYLAND_DISPLAY");
             emocon_ibus_set_fail_cb(on_fail, NULL);
-            /* 1. Nested GlobalEngine happy path: commit -> create/enable -> commit_text -> acknowledged restore xkb:us::eng */
+            /* 1. Nested GlobalEngine happy path + overlapping commit during in-flight async restore that fails! */
             assert(emocon_ibus_commit("hello-ibus"));
             assert(g_set_async == 1 && strcmp(g_last_async, "emocon-commit") == 0);
             assert(g_create_cb != NULL);
@@ -328,7 +341,10 @@ jobs:
             g_restore_cb(NULL);
             assert(strcmp(g_last_async, "xkb:us::eng") == 0);
             assert(g_cb != NULL && emocon_ibus_has_pending());
-            /* Simulate async restore failure -> automatic synchronous fallback retry! */
+            /* Overlapping commit while async restore is in flight MUST NOT clobber g_restore_gen or g_prev_engine! */
+            assert(!emocon_ibus_commit("overlapping-during-restore"));
+            assert(emocon_ibus_has_pending());
+            /* Simulate async restore failure -> automatic synchronous fallback retry STILL recovers xkb:us::eng! */
             g_ok = FALSE;
             g_cb(g_bus_obj, NULL, g_ud);
             assert(g_set_sync == 1 && strcmp(g_last_sync, "xkb:us::eng") == 0);
@@ -362,16 +378,28 @@ jobs:
             char out_small[128] = {0};
             assert(!emocon_ibus_extract_engine_name_from_reply(brep, out_small, sizeof(out_small)));
             g_variant_unref(brep);
-            /* 6. Bridge rejection (-1) & EMOCON_TARGET_INVALID MUST NOT fall through to IBus! */
+            /* 6. Bridge rejection (-1), capture/insert timeout, legacy InsertTextV2=false -> 0 IBus commits! */
             setenv("WAYLAND_DISPLAY", "wayland-0", 1);
-            g_bridge_rc = -1;
+            g_bridge_rc = -1; g_bridge_mode = 0;
             int prev_async = g_set_async, prev_commits = g_commits;
             assert(emocon_ibus_commit_for_target("rejected-secret", 42) == -1);
             assert(g_set_async == prev_async && g_commits == prev_commits);
             assert(emocon_bridge_capture_target() == EMOCON_TARGET_INVALID);
             assert(emocon_ibus_commit_for_target("dead-target-secret", EMOCON_TARGET_INVALID) == -1);
+            g_bridge_mode = 1; /* timeout on capture & insert */
+            assert(emocon_bridge_capture_target() == EMOCON_TARGET_INVALID);
+            assert(emocon_ibus_commit_for_target("timeout-secret", 42) == -1);
+            g_bridge_mode = 2; /* legacy InsertTextV2=false */
+            assert(emocon_ibus_commit_for_target("legacy-false-secret", 42) == -1);
             assert(g_set_async == prev_async && g_commits == prev_commits);
-            printf("ok: IBus nested GlobalEngine + insert/fail/expire/restore + bridge-refusal 0-IBus verified\n");
+            /* 7. Verified XWayland fallback (InsertTextForTarget=0), focus changes to B before engine enable -> 0 IBus commits! */
+            g_bridge_mode = 0; g_bridge_rc = 0; g_verify_active = FALSE;
+            int fails_before = g_fails;
+            assert(emocon_ibus_commit_for_target("xwayland-retargeted", 42) == 1);
+            g_enable_cb(eng);
+            assert(g_commits == prev_commits);
+            assert(g_fails == fails_before + 1 && strcmp(g_last_fail, "xwayland-retargeted") == 0);
+            printf("ok: IBus nested GlobalEngine + overlapping restore + timeout/legacy + async target check verified\n");
             return 0;
           }
           EOF
@@ -437,9 +465,30 @@ jobs:
             assert.equal(res, false); assert.equal(keys.length, 4);
             assert.equal(impl.InsertTextForTarget('no-leak', tokA), -1);
             assert.equal(commits.length, 1);
+            // 6. Reloaded EmoconBridgeImpl with B focused MUST reject A's stale token (0 commits, 0 paste)!
+            const impl2 = new Cls(2);
+            setF(b, true);
+            const tokB2 = impl2.CaptureTarget();
+            assert.ok(tokB2 > 0 && tokB2 !== tokA);
+            assert.equal(impl2.VerifyTargetActive(tokA), false);
+            assert.equal(impl2.VerifyTargetActive(tokB2), true);
+            assert.equal(impl2.InsertTextForTarget('stale-after-reload', tokA), -1);
+            assert.equal(commits.length, 1);
+            res = null; impl2.PasteClipboardForTargetAsync(tokA, { return_value: (v) => { res = v.val[0]; } });
+            flush();
+            assert.equal(res, false); assert.equal(keys.length, 4);
+            // 7. Bounded eviction (>64 windows) cleans BOTH maps so revisiting window 0 still resolves cleanly!
+            const w0 = mkW('W0');
+            setF(w0, true);
+            const t0 = impl2.CaptureTarget();
+            for (let i = 1; i <= 70; i++) { setF(mkW('W' + i), true); }
+            setF(w0, true);
+            const t0_new = impl2.CaptureTarget();
+            assert.ok(t0_new > 0 && t0_new !== t0);
+            assert.equal(impl2.VerifyTargetActive(t0_new), true);
           };
           runCase(false); runCase(true);
-          console.log('ok: GNOME 46/51 notified transition, disappeared target & target-token delivery verified');
+          console.log('ok: GNOME 46/51 notified transition, disappeared target, reload & eviction verified');
           EOF
 
       - name: Run Xvfb UI & geometry governance suite (Blood)

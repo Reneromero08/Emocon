@@ -163,6 +163,8 @@ typedef struct {
     bool gif_snap_in_flight;
     char *gif_pending_path;
     bool gif_pending_close;
+    uint64_t gif_pending_target_token;
+    uint64_t gif_pending_show_gen;
     char *last_auto_gif_url;
     gint64 last_auto_gif_us;
     guint gif_sync_retry_id;
@@ -298,6 +300,7 @@ void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex);
 uint64_t emocon_stash_clip_fallback(AppCtx *ctx, GdkTexture *tex);
 void emocon_arm_clip_suppress(AppCtx *ctx);
 bool emocon_finish_clipboard_paste_delivery(AppCtx *ctx, bool had_focus, bool should_close, const char *pasted_msg, const char *copied_msg);
+bool emocon_finish_clipboard_paste_delivery_for_target(AppCtx *ctx, bool had_focus, bool should_close, uint64_t target_token, const char *pasted_msg, const char *copied_msg);
 void emocon_flush_pending_edit(AppCtx *ctx);
 void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const char *watch_key);
 void emocon_activate_window_for_typing(AppCtx *ctx, guint32 ev_time);

@@ -267,6 +267,15 @@ uint64_t emocon_bridge_capture_target(void) {
     return (uint64_t)(uintptr_t)target;
 }
 
+uint64_t emocon_bridge_peek_target(void) {
+    HWND target = load_target_hwnd();
+    HWND self_hwnd = load_emocon_hwnd();
+    if (!target || !IsWindow(target) || target == self_hwnd) {
+        return EMOCON_TARGET_INVALID;
+    }
+    return (uint64_t)(uintptr_t)target;
+}
+
 bool emocon_bridge_focus_last(void) {
     return win32_focus_target(load_target_hwnd());
 }

@@ -40,6 +40,48 @@ pub fn clip_index_path(dir: str) -> str {
     std.path.join(dir, "index.json")
 }
 
+pub fn is_managed_clip_edit_filename(nm: str, clips_only: bool) -> bool {
+    if nm.starts_with("clip-") && nm.ends_with(".txt") && nm.len() == 25 {
+        for i in 5..21 {
+            let c = nm.byte(i)
+            let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+            if !ok {
+                return false
+            }
+        }
+        return true
+    }
+    if clips_only {
+        return false
+    }
+    is_hex_payload_filename(nm, ".txt")
+}
+
+pub fn is_managed_incoming_filename(nm: str) -> bool {
+    if !nm.starts_with(".incoming-") {
+        return false
+    }
+    let ext_len: u64 = if nm.ends_with(".tmp") || nm.ends_with(".png") || nm.ends_with(".gif") || nm.ends_with(".txt") {
+        4
+    } else {
+        return false
+    }
+    if nm.len() <= 10 + ext_len {
+        return false
+    }
+    let body_end = nm.len() - ext_len
+    let saw_digit = false
+    for i in 10..body_end {
+        let c = nm.byte(i)
+        if c >= 48 && c <= 57 {
+            saw_digit = true
+        } else if c != 45 {
+            return false
+        }
+    }
+    saw_digit
+}
+
 pub fn prune_clip_edit_files(dir: str, keep_name: str, clips_only: bool) -> u64 needs { std.sys.Fs } {
     let edit_dir = std.path.join(dir, "edit")
     let entries = try { std.sys.Fs.list(edit_dir)? } catch { std.sys.IoError { .. } => return 0 }
@@ -51,12 +93,7 @@ pub fn prune_clip_edit_files(dir: str, keep_name: str, clips_only: bool) -> u64 
         if !keep_name.is_empty() && ent.name == keep_name {
             continue
         }
-        let matches = if clips_only {
-            ent.name.starts_with("clip-") && ent.name.ends_with(".txt")
-        } else {
-            ent.name.ends_with(".txt")
-        }
-        if matches {
+        if is_managed_clip_edit_filename(ent.name, clips_only) {
             let full = std.path.join(edit_dir, ent.name)
             let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
             if ok { removed += 1 }
@@ -214,7 +251,7 @@ pub fn prune_orphan_clip_files(dir: str, idx: ClipIndex) -> u64 needs { std.sys.
         let nm = ent.name
         let is_managed = is_hex_payload_filename(nm, ".txt")
             || is_hex_payload_filename(nm, ".png")
-            || nm.starts_with(".incoming-")
+            || is_managed_incoming_filename(nm)
         if is_managed && !tracked.contains(nm) {
             let full = std.path.join(dir, nm)
             let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }

@@ -458,6 +458,120 @@ fn bridge_dir_matches_digests(dir: str, mh: str, eh: str, ih: str) -> bool needs
     false
 }
 
+/// Exact digest tuples (`len:fnv1a64`) for untouched historical Emocon GNOME bridge releases
+/// (`v2.0.0`, `v2.1.0`, `v2.1.1`, and `v2.1.2` prereleases) so stock upgrades succeed without
+/// weakening digest verification for locally customized bridge files.
+pub fn is_known_shipped_bridge_dir(dir: str) -> bool needs { std.sys.Fs } {
+    let cm = file_digest_in(dir, "metadata.json")
+    let ce = file_digest_in(dir, "extension.js")
+    let ci = file_digest_in(dir, "bridge_impl.js")
+    if cm is .Some(m) && ce is .Some(e) && ci is .Some(i) {
+        // v2.0.0
+        if m == "304:0278834b20697189" && e == "5454:56d2e1d8eac82c6a" && i == "5730:b639e76a79526865" { return true }
+        // v2.1.0 / v2.1.1
+        if m == "304:0278834b20697189" && e == "5646:5d51860afef1816d" && i == "7478:a9a43350631b986a" { return true }
+        // v2.1.2 pre-release revisions
+        if m == "310:328ed86ea522321f" && e == "5647:8c92c71f76c89e80" && i == "7821:a7f599ff60218190" { return true }
+        if m == "310:328ed86ea522321f" && e == "5920:0837cb3925d77806" && i == "8931:6d1b2cfc58d28ec0" { return true }
+        if m == "310:328ed86ea522321f" && e == "5920:0837cb3925d77806" && i == "9098:128504017997c6a6" { return true }
+        if m == "310:328ed86ea522321f" && e == "6059:8ae0206b6bc4973b" && i == "12490:6974ddd2784c5a80" { return true }
+        if m == "310:328ed86ea522321f" && e == "6059:8ae0206b6bc4973b" && i == "12479:a1497509f731363d" { return true }
+    }
+    false
+}
+
+pub struct GnomeSlotSnapshot {
+    pub path: str = ""
+    pub valid: bool = false
+    pub name: str = ""
+    pub command: str = ""
+    pub binding: str = ""
+}
+
+pub struct GnomeShortcutSnapshot {
+    pub active: bool = false
+    pub has_kb_list: bool = false
+    pub kb_list: str = ""
+    pub has_tray: bool = false
+    pub tray_val: str = ""
+    pub slots: Vec<GnomeSlotSnapshot> = []
+}
+
+fn capture_gnome_slot(kb_path: str) -> GnomeSlotSnapshot needs { std.sys.Process } {
+    let schema = GNOME_KB_SCHEMA.clone()
+    schema.push(":")
+    schema.push(kb_path)
+    let r_n = run_prog_checked3("gsettings", "get", schema, "name")
+    let r_c = run_prog_checked3("gsettings", "get", schema, "command")
+    let r_b = run_prog_checked3("gsettings", "get", schema, "binding")
+    if r_n.ok && r_c.ok && r_b.ok {
+        return GnomeSlotSnapshot {
+            path: kb_path.clone(),
+            valid: true,
+            name: r_n.out,
+            command: r_c.out,
+            binding: r_b.out,
+        }
+    }
+    GnomeSlotSnapshot { path: kb_path.clone(), valid: false }
+}
+
+fn restore_gnome_slot(slot: GnomeSlotSnapshot) needs { std.sys.Process } {
+    if !slot.valid {
+        return
+    }
+    let schema = GNOME_KB_SCHEMA.clone()
+    schema.push(":")
+    schema.push(slot.path)
+    if gsettings_unquote_str(slot.command).is_empty()
+        && gsettings_unquote_str(slot.name).is_empty()
+        && gsettings_unquote_str(slot.binding).is_empty() {
+        let _ = run_prog_checked3("gsettings", "reset", schema, "name")
+        let _ = run_prog_checked3("gsettings", "reset", schema, "command")
+        let _ = run_prog_checked3("gsettings", "reset", schema, "binding")
+    } else {
+        let _ = run_prog_checked4("gsettings", "set", schema, "command", slot.command)
+        let _ = run_prog_checked4("gsettings", "set", schema, "name", slot.name)
+        let _ = run_prog_checked4("gsettings", "set", schema, "binding", slot.binding)
+    }
+}
+
+pub fn snapshot_gnome_shortcuts(run_gs: bool) -> GnomeShortcutSnapshot needs { std.sys.Process } {
+    if !run_gs {
+        return GnomeShortcutSnapshot { active: false }
+    }
+    let kb_r = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+    let tr_r = run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
+    let slots: Vec<GnomeSlotSnapshot> = [
+        capture_gnome_slot(GNOME_KB_PERIOD),
+        capture_gnome_slot(GNOME_KB_SEMICOLON),
+        capture_gnome_slot(GNOME_KB_SNIPS),
+    ]
+    GnomeShortcutSnapshot {
+        active: true,
+        has_kb_list: kb_r.ok && !kb_r.out.is_empty(),
+        kb_list: kb_r.out,
+        has_tray: tr_r.ok && !tr_r.out.is_empty(),
+        tray_val: tr_r.out,
+        slots: move slots,
+    }
+}
+
+pub fn restore_gnome_shortcuts(snap: GnomeShortcutSnapshot) needs { std.sys.Process } {
+    if !snap.active {
+        return
+    }
+    for s in snap.slots {
+        restore_gnome_slot(s)
+    }
+    if snap.has_kb_list {
+        let _ = run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", snap.kb_list)
+    }
+    if snap.has_tray {
+        let _ = run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", snap.tray_val)
+    }
+}
+
 /// True ONLY when a GNOME custom keybinding command belongs to Emocon (exact match against recorded
 /// installed command, or strict single-executable path ending in `/emocon-toggle` with no command prefix).
 pub fn is_emocon_slot_command(cmd_unquoted: str, recorded_cmd: str, is_snips: bool) -> bool {
@@ -981,7 +1095,8 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
         }
         let matches_recorded = bridge_dir_matches_digests(dst_dir, st.bridge_meta_hash, st.bridge_ext_hash, st.bridge_impl_hash)
         let matches_source = bridge_dir_matches_digests(dst_dir, src_mh, src_eh, src_ih)
-        if !matches_recorded && !matches_source {
+        let matches_shipped = is_known_shipped_bridge_dir(dst_dir)
+        if !matches_recorded && !matches_source && !matches_shipped {
             return SysResult { ok: false, msg: "Refusing to overwrite customized GNOME Shell bridge files (back up or remove emocon-bridge@emocon manually)" }
         }
     }
@@ -1214,6 +1329,49 @@ pub fn uninstall_user_setup_checked_env() -> SysResult needs { std.sys.Env, std.
     let cfg_d = config_dir()
     let run_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
     uninstall_user_setup_checked(home, data_r, cfg_d, run_gs)
+}
+
+pub fn preflight_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str) -> SysResult needs { std.sys.Fs, std.sys.Process } {
+    if src_dir.is_empty() {
+        return SysResult { ok: false, msg: "GNOME Shell bridge files not found next to executable or in /usr/share/emocon" }
+    }
+    let meta_raw = try { std.sys.Fs.read_text(std.path.join(src_dir, "metadata.json"))? } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    if !is_valid_bridge_meta_json(meta_raw) {
+        return SysResult { ok: false, msg: "GNOME Shell bridge files not found or invalid metadata.json" }
+    }
+    let src_mh = file_digest_in(src_dir, "metadata.json") ?? ""
+    let src_eh = file_digest_in(src_dir, "extension.js") ?? ""
+    let src_ih = file_digest_in(src_dir, "bridge_impl.js") ?? ""
+    if src_mh.is_empty() || src_eh.is_empty() || src_ih.is_empty() {
+        return SysResult { ok: false, msg: "Failed to read GNOME Shell bridge source files" }
+    }
+    let ext_root = std.path.join(std.path.join(data_root, "gnome-shell"), "extensions")
+    let dst_dir = std.path.join(ext_root, BRIDGE_UUID)
+    let dst_is_link = run_prog_checked2("test", "-L", dst_dir).ok
+    let had_old = dst_is_link || (try { std.sys.Fs.exists(dst_dir)? } catch { std.sys.IoError { .. } => false })
+    if had_old {
+        if !is_strictly_emocon_bridge_dir(dst_dir) {
+            return SysResult { ok: false, msg: "Refusing to overwrite GNOME Shell bridge directory containing unmanaged files or repository data" }
+        }
+        let st = load_integration_state_from(integration_state_path(cfg_dir)) ?? IntegrationState {}
+        let matches_recorded = bridge_dir_matches_digests(dst_dir, st.bridge_meta_hash, st.bridge_ext_hash, st.bridge_impl_hash)
+        let matches_source = bridge_dir_matches_digests(dst_dir, src_mh, src_eh, src_ih)
+        let matches_shipped = is_known_shipped_bridge_dir(dst_dir)
+        if !matches_recorded && !matches_source && !matches_shipped {
+            return SysResult { ok: false, msg: "Refusing to overwrite customized GNOME Shell bridge files (back up or remove emocon-bridge@emocon manually)" }
+        }
+    }
+    SysResult { ok: true, msg: "ok" }
+}
+
+pub fn preflight_gnome_bridge_for_exe(exe_dir: str) -> SysResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let data_r = xdg_data_root()
+    let cfg_d = config_dir()
+    let src_dir = resolve_verified_bridge_src_in(exe_dir, SYSTEM_SHARE_DIR)
+    preflight_gnome_bridge_checked(data_r, cfg_d, src_dir)
 }
 
 pub fn install_gnome_bridge_for_exe_checked(exe_dir: str) -> SysResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {

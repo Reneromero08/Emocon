@@ -119,6 +119,10 @@ uint64_t emocon_bridge_capture_target(void) {
     return 0;
 }
 
+uint64_t emocon_bridge_peek_target(void) {
+    return 0;
+}
+
 bool emocon_bridge_focus_last(void) {
     return false;
 }

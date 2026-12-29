@@ -718,9 +718,13 @@ typedef struct {
     char *path;
     bool should_close;
     bool restore_clipboard;
+    uint64_t target_token;
+    uint64_t show_gen;
 } GifDeliverReq;
 
-static void gif_deliver_now(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard) {
+static void gif_deliver_now(
+    AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard, uint64_t target_token)
+{
     if (!ctx || !ctx->running || !path || !*path) return;
     GdkContentProvider *prov = make_gif_content_provider(path);
     if (!prov) return;
@@ -743,8 +747,8 @@ static void gif_deliver_now(AppCtx *ctx, const char *path, bool should_close, bo
 
     bool has_saved = restore_clipboard && (ctx->saved_clip_text != NULL || ctx->saved_clip_tex != NULL);
     /* Defer auto-close when we plan to restore the prior clipboard so we finish restoring BEFORE quitting! */
-    bool auto_pasted = emocon_finish_clipboard_paste_delivery(
-        ctx, had_focus, has_saved ? false : should_close,
+    bool auto_pasted = emocon_finish_clipboard_paste_delivery_for_target(
+        ctx, had_focus, has_saved ? false : should_close, target_token,
         has_saved ? "GIF placed ✓ (clipboard preserved)" : "GIF pasted ✓",
         "GIF copied · press " EMOCON_PASTE_KEY " to paste");
 
@@ -767,18 +771,31 @@ static void finish_snapshot_and_deliver(GifDeliverReq *req, char *txt, GdkTextur
     AppCtx *ctx = req->ctx;
     if (ctx && ctx->running) {
         ctx->gif_snap_in_flight = false;
+        /* If user clicked a second GIF while snapshot was in flight, deliver the latest one */
+        char *deliver_path = req->path;
+        bool deliver_close = req->should_close;
+        uint64_t deliver_tok = req->target_token;
+        uint64_t deliver_gen = req->show_gen;
+        if (ctx->gif_pending_path) {
+            deliver_path = ctx->gif_pending_path;
+            deliver_close = ctx->gif_pending_close;
+            deliver_tok = ctx->gif_pending_target_token;
+            deliver_gen = ctx->gif_pending_show_gen;
+        }
+        /* Abort stale deliveries if the picker was hidden, dismissed, or reopened while snapshot ran! */
+        if (!ctx->win || !gtk_widget_get_visible(ctx->win) || deliver_gen != ctx->show_generation) {
+            g_free(txt);
+            if (tex) g_object_unref(tex);
+            g_clear_pointer(&ctx->gif_pending_path, g_free);
+            g_free(req->path);
+            g_free(req);
+            return;
+        }
         g_clear_pointer(&ctx->saved_clip_text, g_free);
         g_clear_object(&ctx->saved_clip_tex);
         ctx->saved_clip_text = txt;
         ctx->saved_clip_tex = tex;
-        /* If user clicked a second GIF while snapshot was in flight, deliver the latest one */
-        char *deliver_path = req->path;
-        bool deliver_close = req->should_close;
-        if (ctx->gif_pending_path) {
-            deliver_path = ctx->gif_pending_path;
-            deliver_close = ctx->gif_pending_close;
-        }
-        gif_deliver_now(ctx, deliver_path, deliver_close, req->restore_clipboard);
+        gif_deliver_now(ctx, deliver_path, deliver_close, req->restore_clipboard, deliver_tok);
         g_clear_pointer(&ctx->gif_pending_path, g_free);
     } else {
         g_free(txt);
@@ -830,6 +847,10 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, b
     if (!ctx || !path || !*path || getenv("EMOCON_SELFTEST")) return;
     if (!ctx->win || !gtk_widget_get_visible(ctx->win)) return;
 
+    /* Capture immutable target token & picker generation right at selection time (BEFORE async snapshot). */
+    uint64_t target_token = emocon_bridge_peek_target();
+    uint64_t show_gen = ctx->show_generation;
+
     if (!restore_clipboard) {
         emocon_gif_discard_pending_restore(ctx);
     }
@@ -844,7 +865,7 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, b
                 g_source_remove(ctx->gif_close_after_id);
                 ctx->gif_close_after_id = 0;
             }
-            gif_deliver_now(ctx, path, should_close, true);
+            gif_deliver_now(ctx, path, should_close, true, target_token);
             return;
         }
         /* Snapshot already in flight: update pending target instead of re-reading our own GIF */
@@ -852,6 +873,8 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, b
             g_free(ctx->gif_pending_path);
             ctx->gif_pending_path = g_strdup(path);
             ctx->gif_pending_close = should_close;
+            ctx->gif_pending_target_token = target_token;
+            ctx->gif_pending_show_gen = show_gen;
             return;
         }
 
@@ -872,6 +895,8 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, b
                     req->path = g_strdup(path);
                     req->should_close = should_close;
                     req->restore_clipboard = true;
+                    req->target_token = target_token;
+                    req->show_gen = show_gen;
                     gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_saved_clip_tex_ready, req);
                     return;
                 }
@@ -884,6 +909,8 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, b
                     req->path = g_strdup(path);
                     req->should_close = should_close;
                     req->restore_clipboard = true;
+                    req->target_token = target_token;
+                    req->show_gen = show_gen;
                     gdk_clipboard_read_text_async(cb, ctx->gif_cancellable, on_saved_clip_text_ready, req);
                     return;
                 }
@@ -891,7 +918,7 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, b
         }
     }
     clear_saved_clipboard(ctx);
-    gif_deliver_now(ctx, path, should_close, false);
+    gif_deliver_now(ctx, path, should_close, false, target_token);
 }
 
 /* ---- Native Local GIF Multi-File Chooser ---- */

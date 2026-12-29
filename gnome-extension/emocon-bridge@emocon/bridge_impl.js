@@ -9,12 +9,25 @@ import Meta from 'gi://Meta';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 export class EmoconBridgeImpl {
-    constructor() {
+    constructor(instanceSeq = 0) {
         this._windowListenerId = 0;
         this._focusListenerId = 0;
         this._lastTargetWindow = null;
         this._hadTrackedTarget = false;
-        this._nextTargetToken = 1;
+        // Non-repeating epoch namespace across dynamic reloads so stale tokens from a prior
+        // EmoconBridgeImpl instance can NEVER resolve to a different window after reload.
+        const baseEpoch = (typeof globalThis !== 'undefined' && Number.isInteger(globalThis.__emoconBridgeEpoch))
+            ? globalThis.__emoconBridgeEpoch
+            : ((Number((typeof GLib !== 'undefined' && typeof GLib.get_monotonic_time === 'function')
+                ? GLib.get_monotonic_time()
+                : Date.now()) & 0x0fffffff) || 1);
+        let nextEpoch = ((baseEpoch + 1) & 0x0fffffff) || 1;
+        if (Number(instanceSeq) > 0 && nextEpoch === baseEpoch)
+            nextEpoch = ((nextEpoch + Number(instanceSeq)) & 0x0fffffff) || 1;
+        if (typeof globalThis !== 'undefined')
+            globalThis.__emoconBridgeEpoch = nextEpoch;
+        this._tokenEpoch = nextEpoch;
+        this._nextTargetSeq = 1;
         this._winToToken = new WeakMap();
         this._tokenToWin = new Map();
         this._pendingPasteTimerId = 0;
@@ -89,13 +102,22 @@ export class EmoconBridgeImpl {
         if (!this._isWindowAlive(win))
             return 0;
         let tok = this._winToToken.get(win);
-        if (!tok) {
-            tok = this._nextTargetToken++;
+        if (!tok || !this._tokenToWin.has(tok)) {
+            if (this._nextTargetSeq >= 0x0fffff) {
+                this._tokenEpoch = ((this._tokenEpoch + 1) & 0x0fffffff) || 1;
+                if (typeof globalThis !== 'undefined')
+                    globalThis.__emoconBridgeEpoch = this._tokenEpoch;
+                this._nextTargetSeq = 1;
+            }
+            tok = (this._tokenEpoch * 0x100000) + (this._nextTargetSeq++);
             this._winToToken.set(win, tok);
             this._tokenToWin.set(tok, win);
             if (this._tokenToWin.size > 64) {
-                const oldest = this._tokenToWin.keys().next().value;
-                this._tokenToWin.delete(oldest);
+                const oldestTok = this._tokenToWin.keys().next().value;
+                const oldestWin = this._tokenToWin.get(oldestTok);
+                this._tokenToWin.delete(oldestTok);
+                if (oldestWin)
+                    this._winToToken.delete(oldestWin);
             }
         }
         return tok;
@@ -252,6 +274,43 @@ export class EmoconBridgeImpl {
     CaptureAndFocusTarget() {
         const win = this._focusTarget();
         return win ? this._tokenForWindow(win) : 0;
+    }
+
+    CaptureTarget() {
+        if (this._lastTargetWindow) {
+            if (this._isWindowAlive(this._lastTargetWindow))
+                return this._tokenForWindow(this._lastTargetWindow);
+            this._lastTargetWindow = null;
+            return 0;
+        }
+        if (this._hadTrackedTarget)
+            return 0;
+        try {
+            const cur = global.display.get_focus_window();
+            if (cur && !this._isEmoconWindow(cur) && this._isWindowAlive(cur)) {
+                this._lastTargetWindow = cur;
+                this._hadTrackedTarget = true;
+                return this._tokenForWindow(cur);
+            }
+        } catch (_e) {
+            // ignore
+        }
+        return 0;
+    }
+
+    VerifyTargetActive(targetToken) {
+        const tok = Number(targetToken);
+        if (!tok)
+            return false;
+        const expected = this._resolveToken(tok);
+        if (!expected)
+            return false;
+        try {
+            const nowFocus = global.display.get_focus_window();
+            return Boolean(nowFocus && nowFocus === expected && this._isWindowAlive(nowFocus));
+        } catch (_e) {
+            return false;
+        }
     }
 
     FocusLastWindow() {

@@ -35,6 +35,13 @@ const DBUS_IFACE = `
     <method name="CaptureAndFocusTarget">
       <arg type="t" direction="out" name="target_token"/>
     </method>
+    <method name="CaptureTarget">
+      <arg type="t" direction="out" name="target_token"/>
+    </method>
+    <method name="VerifyTargetActive">
+      <arg type="t" direction="in" name="target_token"/>
+      <arg type="b" direction="out" name="active"/>
+    </method>
     <method name="PasteClipboard">
       <arg type="b" direction="out" name="ok"/>
     </method>
@@ -81,7 +88,7 @@ export default class EmoconBridgeExtension extends Extension {
             if (!mod || !mod.EmoconBridgeImpl)
                 return false;
             const prev = this._impl;
-            this._impl = new mod.EmoconBridgeImpl();
+            this._impl = new mod.EmoconBridgeImpl(seq);
             if (prev) {
                 try {
                     prev.destroy();
@@ -143,6 +150,14 @@ export default class EmoconBridgeExtension extends Extension {
 
     CaptureAndFocusTarget() {
         return this._impl ? this._impl.CaptureAndFocusTarget() : 0;
+    }
+
+    CaptureTarget() {
+        return this._impl ? this._impl.CaptureTarget() : 0;
+    }
+
+    VerifyTargetActive(targetToken) {
+        return this._impl ? this._impl.VerifyTargetActive(targetToken) : false;
     }
 
     PasteClipboardAsync(_params, invocation) {

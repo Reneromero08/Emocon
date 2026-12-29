@@ -1249,12 +1249,12 @@ static void schedule_post_paste_close(AppCtx *ctx) {
     ctx->post_paste_close_id = g_timeout_add(delay_ms, delayed_hide_or_quit_cb, ctx);
 }
 
-bool emocon_finish_clipboard_paste_delivery(
-    AppCtx *ctx, bool had_focus, bool should_close,
+bool emocon_finish_clipboard_paste_delivery_for_target(
+    AppCtx *ctx, bool had_focus, bool should_close, uint64_t target_token,
     const char *pasted_msg, const char *copied_msg)
 {
-    uint64_t tok = emocon_bridge_capture_target();
-    if (emocon_bridge_paste_clipboard_for_target(tok)) {
+    uint64_t tok = (target_token != 0) ? target_token : emocon_bridge_capture_target();
+    if (tok != EMOCON_TARGET_INVALID && emocon_bridge_paste_clipboard_for_target(tok)) {
         if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
         if (should_close) schedule_post_paste_close(ctx);
         return true;
@@ -1275,6 +1275,14 @@ bool emocon_finish_clipboard_paste_delivery(
         ctx->remap_focus_id = g_timeout_add(90, remap_after_search_cb, ctx);
     }
     return false;
+}
+
+bool emocon_finish_clipboard_paste_delivery(
+    AppCtx *ctx, bool had_focus, bool should_close,
+    const char *pasted_msg, const char *copied_msg)
+{
+    return emocon_finish_clipboard_paste_delivery_for_target(
+        ctx, had_focus, should_close, 0, pasted_msg, copied_msg);
 }
 
 static void deliver_clip_image(AppCtx *ctx, const char *path, bool should_close) {
@@ -4089,7 +4097,7 @@ static bool proc_uses_same_profile_cfg(pid_t pid, const char *target_cfg_dir) {
 #endif
 
 /* Returns 1 if an incompatible older Emocon resident (legacy cache_dir/instance.lock or pre-lock process)
- * is actively using the same profile config_dir; 0 if clear. */
+ * is actively using the same profile config_dir; 2 on legacy lock inspection/creation error; 0 if clear. */
 uint64_t emocon_host_check_profile_conflicts(
     const uint8_t *cfg_dir, size_t cfg_dir_len,
     const uint8_t *legacy_lock_path, size_t legacy_lock_len)
@@ -4098,33 +4106,48 @@ uint64_t emocon_host_check_profile_conflicts(
 #ifndef _WIN32
     if (legacy_lock_path && legacy_lock_len > 0) {
         char *lp = g_strndup((const char *)legacy_lock_path, legacy_lock_len);
-        int fd = open(lp, O_RDWR | O_CLOEXEC);
+        char *dir = g_path_get_dirname(lp);
+        if (dir && dir[0] && g_mkdir_with_parents(dir, 0700) != 0) {
+            g_free(dir);
+            g_free(lp);
+            return 2;
+        }
+        g_free(dir);
+        int open_flags = O_RDWR | O_CREAT | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+        open_flags |= O_NOFOLLOW;
+#endif
+        int fd = open(lp, open_flags, 0600);
         g_free(lp);
-        if (fd >= 0) {
-            /* Skip when legacy_lock_path resolves to the EXACT SAME inode as our already-held
-             * g_inst_lock_fd (e.g. XDG_CONFIG_HOME == XDG_CACHE_HOME or symlinked roots)! */
-            bool same_inode = false;
-            if (g_inst_lock_fd >= 0) {
-                struct stat st_cur, st_leg;
-                if (fstat(g_inst_lock_fd, &st_cur) == 0 && fstat(fd, &st_leg) == 0
-                    && st_cur.st_dev == st_leg.st_dev && st_cur.st_ino == st_leg.st_ino) {
-                    same_inode = true;
-                }
-            }
-            if (!same_inode) {
-                if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-                    int saved = errno;
-                    close(fd);
-                    if (saved == EWOULDBLOCK || saved == EAGAIN) return 1;
-                } else {
-                    /* Keep any distinct legacy cache lock held for the FULL process lifetime so
-                     * an older cache-lock-only Emocon cannot start concurrently alongside us! */
-                    if (g_legacy_lock_fd >= 0) close(g_legacy_lock_fd);
-                    g_legacy_lock_fd = fd;
-                }
-            } else {
+        if (fd < 0) {
+            return 2;
+        }
+        /* Skip when legacy_lock_path resolves to the EXACT SAME inode as our already-held
+         * g_inst_lock_fd (e.g. XDG_CONFIG_HOME == XDG_CACHE_HOME or symlinked roots)! */
+        bool same_inode = false;
+        if (g_inst_lock_fd >= 0) {
+            struct stat st_cur, st_leg;
+            if (fstat(g_inst_lock_fd, &st_cur) != 0 || fstat(fd, &st_leg) != 0) {
                 close(fd);
+                return 2;
             }
+            if (st_cur.st_dev == st_leg.st_dev && st_cur.st_ino == st_leg.st_ino) {
+                same_inode = true;
+            }
+        }
+        if (!same_inode) {
+            if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+                int saved = errno;
+                close(fd);
+                if (saved == EWOULDBLOCK || saved == EAGAIN) return 1;
+                return 2;
+            }
+            /* Keep any distinct legacy cache lock held for the FULL process lifetime so
+             * an older cache-lock-only Emocon cannot start concurrently alongside us! */
+            if (g_legacy_lock_fd >= 0) close(g_legacy_lock_fd);
+            g_legacy_lock_fd = fd;
+        } else {
+            close(fd);
         }
     }
 #endif
