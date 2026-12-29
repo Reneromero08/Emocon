@@ -361,7 +361,7 @@ pub fn resolve_base_hex(cat: Catalog, hexcode: str) -> str {
     cat.base_by_norm.lookup(norm) ?? strip_tones(hexcode)
 }
 
-pub fn catalog_cache_path() -> str needs { std.sys.Env } {
+pub fn catalog_cache_path() -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(std.path.join(xdg_cache_root(), "emocon"), "catalog-v2.bin")
 }
 

@@ -20,7 +20,7 @@ pub struct ClipIndex {
     pub trash: Vec<ClipItem> = []
 }
 
-pub fn clip_cache_dir() -> str needs { std.sys.Env } {
+pub fn clip_cache_dir() -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(std.path.join(xdg_cache_root(), "emocon"), "clip")
 }
 

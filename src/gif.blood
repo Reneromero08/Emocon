@@ -124,11 +124,11 @@ struct GiphyResp {
     pagination: Option<GiphyPagination> = .None
 }
 
-pub fn gif_vault_dir() -> str needs { std.sys.Env } {
+pub fn gif_vault_dir() -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(std.path.join(xdg_data_root(), "emocon"), "gifs")
 }
 
-pub fn gif_cache_dir() -> str needs { std.sys.Env } {
+pub fn gif_cache_dir() -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(std.path.join(xdg_cache_root(), "emocon"), "gif-cache")
 }
 

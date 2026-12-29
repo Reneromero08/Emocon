@@ -392,9 +392,9 @@ static gboolean quit_after_ibus_cb(gpointer data) {
 
 static bool hide_window_to_bg(AppCtx *ctx);
 
-static void deliver_text_with_fallback(AppCtx *ctx, const char *text) {
-    if (!text || !*text) return;
-    if (emocon_ibus_commit(text)) return;
+static bool deliver_text_with_fallback(AppCtx *ctx, const char *text) {
+    if (!text || !*text) return true;
+    if (emocon_ibus_commit(text)) return true;
     /* Neither GNOME Wayland bridge nor IBus/native input succeeded — never silently drop the pick! */
     GdkDisplay *disp = gdk_display_get_default();
     GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
@@ -408,29 +408,60 @@ static void deliver_text_with_fallback(AppCtx *ctx, const char *text) {
     if (ctx && ctx->footer_label) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Copied to clipboard — press Ctrl+V");
     }
+    return false;
+}
+
+static void quit_after_clipboard_store_cb(GObject *src, GAsyncResult *res, gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    gboolean stored = gdk_clipboard_store_finish(GDK_CLIPBOARD(src), res, NULL);
+    if (!ctx || !ctx->running || ctx->keep_in_background) return;
+    if (ctx->win && gtk_widget_get_visible(ctx->win)) return;
+    if (stored) {
+        emocon_quit(ctx);
+    } else {
+        /* No clipboard manager accepted ownership (e.g. minimal X11/Wayland); stay hidden in
+         * background so the user's Ctrl+V paste still reads the fallback text cleanly. */
+        hide_window_to_bg(ctx);
+    }
+}
+
+static void finish_close_after_deliver(AppCtx *ctx, bool direct_ok) {
+    if (!ctx || !ctx->running) return;
+    if (ctx->keep_in_background) {
+        hide_window_to_bg(ctx);
+        return;
+    }
+    if (!direct_ok) {
+        GdkDisplay *disp = gdk_display_get_default();
+        GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+        if (cb) {
+            gdk_clipboard_store_async(cb, G_PRIORITY_DEFAULT, NULL, quit_after_clipboard_store_cb, ctx);
+            return;
+        }
+    }
+    if (emocon_ibus_has_pending()) {
+        QuitAfterIbus *q = g_new0(QuitAfterIbus, 1);
+        q->ctx = ctx;
+        g_timeout_add(25, quit_after_ibus_cb, q);
+    } else {
+        emocon_quit(ctx);
+    }
 }
 
 static gboolean commit_after_unmap_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
     AppCtx *ctx = job->ctx;
     bool should_close = job->should_close;
+    bool direct_ok = true;
     if (ctx && ctx->running) {
-        deliver_text_with_fallback(ctx, job->text);
+        direct_ok = deliver_text_with_fallback(ctx, job->text);
     }
     g_free(job->text);
     g_free(job);
     if (!ctx || !ctx->running) return G_SOURCE_REMOVE;
     if (should_close) {
         ctx->restoring_focus = false;
-        if (ctx->keep_in_background) {
-            hide_window_to_bg(ctx);
-        } else if (emocon_ibus_has_pending()) {
-            QuitAfterIbus *q = g_new0(QuitAfterIbus, 1);
-            q->ctx = ctx;
-            g_timeout_add(25, quit_after_ibus_cb, q);
-        } else {
-            emocon_quit(ctx);
-        }
+        finish_close_after_deliver(ctx, direct_ok);
         return G_SOURCE_REMOVE;
     }
     if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
@@ -442,19 +473,14 @@ static gboolean commit_after_bridge_focus_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
     AppCtx *ctx = job->ctx;
     bool should_quit = job->should_close;
+    bool direct_ok = true;
     if (ctx && ctx->running) {
-        deliver_text_with_fallback(ctx, job->text);
+        direct_ok = deliver_text_with_fallback(ctx, job->text);
     }
     g_free(job->text);
     g_free(job);
     if (ctx && ctx->running && should_quit) {
-        if (emocon_ibus_has_pending()) {
-            QuitAfterIbus *q = g_new0(QuitAfterIbus, 1);
-            q->ctx = ctx;
-            g_timeout_add(25, quit_after_ibus_cb, q);
-        } else {
-            emocon_quit(ctx);
-        }
+        finish_close_after_deliver(ctx, direct_ok);
     }
     return G_SOURCE_REMOVE;
 }
@@ -3504,6 +3530,24 @@ static void on_instance_dbus_call(
                 emocon_quit(ctx);
             } else if (strcmp(arg, "snippets") == 0) {
                 on_sigusr2_snips(ctx);
+            } else if (strcmp(arg, "emoji") == 0 || strcmp(arg, "kaomoji") == 0
+                    || strcmp(arg, "symbols") == 0 || strcmp(arg, "gifs") == 0) {
+                if (gtk_widget_get_visible(ctx->win)) {
+                    switch_to_page(ctx, arg);
+                    ctx->search_active = true;
+                    ctx->esc_cleared_search = false;
+                    gtk_window_present(GTK_WINDOW(ctx->win));
+                    if (ctx->search_entry) {
+                        gtk_widget_grab_focus(ctx->search_entry);
+                        gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+                    }
+                    if (ctx->xid) {
+                        emocon_x11_set_accept_input(ctx->xid, true);
+                        emocon_x11_activate_window(ctx->xid, 0);
+                    }
+                } else {
+                    show_window_from_bg(ctx, arg);
+                }
             } else {
                 on_sigusr1_toggle(ctx);
             }

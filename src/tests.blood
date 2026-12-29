@@ -2483,10 +2483,10 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert is_abs_dir_path("/home/u")
         assert is_abs_dir_path("C:\\Users\\u")
         assert !is_abs_dir_path("") && !is_abs_dir_path("relative/dir")
-        assert xdg_config_root_from("", "C:\\Users\\u\\AppData\\Roaming", "/tmp") == "C:\\Users\\u\\AppData\\Roaming"
-        assert xdg_config_root_from("relative", "", "/home/u") == "/home/u/.config"
-        assert xdg_cache_root_from("/custom/cache", "C:\\Local", "/home/u") == "/custom/cache"
-        assert xdg_data_root_from("", "C:\\Users\\u\\AppData\\Local", "/tmp") == "C:\\Users\\u\\AppData\\Local"
+        assert resolve_storage_root_with_legacy("", "C:\\Users\\u\\AppData\\Roaming", "/tmp/.config", "emocon") == "C:\\Users\\u\\AppData\\Roaming"
+        assert resolve_storage_root_with_legacy("relative", "", "/home/u/.config", "emocon") == "/home/u/.config"
+        assert resolve_storage_root_with_legacy("/custom/cache", "C:\\Local", "/home/u/.cache", "emocon") == "/custom/cache"
+        assert resolve_storage_root_with_legacy("", "C:\\Users\\u\\AppData\\Local", "/tmp/.local/share", "emocon") == "C:\\Users\\u\\AppData\\Local"
 
         assert gsettings_quote_str("\"/home/my user/.local/bin/emocon-toggle\" --snips") == "'\"/home/my user/.local/bin/emocon-toggle\" --snips'"
         assert gsettings_quote_str("it's\\ok") == "'it\\'s\\\\ok'"
@@ -2530,9 +2530,27 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert resolve_asset_path_in("assets/only_exe.css", fake_exe, fake_sys) == std.path.join(fake_exe, "assets/only_exe.css")
         assert resolve_asset_path_in("assets/only_sys.css", fake_exe, fake_sys) == std.path.join(fake_sys, "assets/only_sys.css")
 
-        // 3. resolve_app_dir_in prefers exe_dir when emocon-blood exists there, else falls back to cwd
+        // 3. resolve_app_dir_in prefers exe_dir when emocon-blood exists there, resolves versioned
+        //    portable layouts (<app>/versions/<slug>) to stable <app>/current, else falls back to cwd.
         assert resolve_app_dir_in(fake_cwd, fake_exe) == fake_exe
         assert resolve_app_dir_in(fake_cwd, fake_sys) == fake_cwd
+        let ver_app = std.path.join(tmp, "portable_app")
+        let ver_slug = std.path.join(std.path.join(ver_app, "versions"), "v2.1.2-1")
+        let cur_dir = std.path.join(ver_app, "current")
+        let _ = try { std.sys.Fs.make_dir_all(ver_slug)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(cur_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(ver_slug, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(cur_dir, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
+        assert resolve_app_dir_in(fake_cwd, ver_slug) == cur_dir
+
+        // 3b. Windows upgrade preserves legacy HOME/.config/emocon when APPDATA/emocon does not exist yet
+        let win_appdata = std.path.join(tmp, "win_appdata")
+        let win_legacy = std.path.join(tmp, "win_legacy_cfg")
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(win_legacy, "emocon"))? } catch { std.sys.IoError { .. } => () }
+        assert resolve_storage_root_with_legacy("", win_appdata, win_legacy, "emocon") == win_legacy
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(win_appdata, "emocon"))? } catch { std.sys.IoError { .. } => () }
+        assert resolve_storage_root_with_legacy("", win_appdata, win_legacy, "emocon") == win_appdata
+        assert resolve_storage_root_with_legacy("/explicit/xdg", win_appdata, win_legacy, "emocon") == "/explicit/xdg"
 
         // 4. resolve_verified_bridge_src_in NEVER reads CWD and requires valid UUID + all 3 files
         assert resolve_verified_bridge_src_in(fake_exe, fake_sys).is_empty()

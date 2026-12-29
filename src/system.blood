@@ -43,10 +43,10 @@ pub fn format_desktop_exec(path: str) -> str {
 }
 
 pub fn build_toggle_script(cwd: str) -> str {
-    let b = std.bytes.Bytes.with_capacity(cwd.len() + 512)
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 560)
     b.push_str("#!/usr/bin/env bash\nset -e\n")
     b.push_str("ACT_ARG=\"\"\n")
-    b.push_str("if [ \"$1\" = \"--snips\" ]; then ACT_ARG=\"snippets\"; fi\n")
+    b.push_str("if [ \"$1\" = \"--snips\" ]; then\n    ACT_ARG=\"snippets\"\nelif [ \"$1\" = \"--page\" ] && [ -n \"$2\" ]; then\n    ACT_ARG=\"$2\"\nfi\n")
     b.push_str("if [ -n \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && command -v gdbus >/dev/null 2>&1; then\n")
     b.push_str("    if gdbus call --session --timeout 1 --dest io.github.reneromero08.Emocon.Instance --object-path /io/github/reneromero08/Emocon/Instance --method io.github.reneromero08.Emocon.Instance.Activate \"$$ACT_ARG\" >/dev/null 2>&1; then\n")
     b.push_str("        exit 0\n")
@@ -623,6 +623,23 @@ pub fn resolve_verified_bridge_src_in(exe_dir: str, sys_dir: str) -> str needs {
 
 pub fn resolve_app_dir_in(cwd: str, exe_dir: str) -> str needs { std.sys.Fs } {
     if !exe_dir.is_empty() {
+        // Portable versioned installs run from <app_dir>/versions/<slug> after /proc/self/exe
+        // resolves the <app_dir>/current symlink. Point launchers/shortcuts at <app_dir>/current
+        // so atomic upgrades (including --no-shortcuts) never orphan emocon-toggle.
+        let ver_parent = try { std.path.parent(exe_dir)? } catch { std.NotFound { .. } => "" }
+        if !ver_parent.is_empty() {
+            let ver_base = try { std.path.file_name(ver_parent)? } catch { std.NotFound { .. } => "" }
+            if ver_base == "versions" {
+                let app_root = try { std.path.parent(ver_parent)? } catch { std.NotFound { .. } => "" }
+                if !app_root.is_empty() {
+                    let cur_dir = std.path.join(app_root, "current")
+                    let cur_bin = std.path.join(cur_dir, "emocon-blood")
+                    if try { std.sys.Fs.exists(cur_bin)? } catch { std.sys.IoError { .. } => false } {
+                        return cur_dir
+                    }
+                }
+            }
+        }
         let exe_bin = std.path.join(exe_dir, "emocon-blood")
         if try { std.sys.Fs.exists(exe_bin)? } catch { std.sys.IoError { .. } => false } {
             return exe_dir.clone()

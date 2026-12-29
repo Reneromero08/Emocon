@@ -9,6 +9,8 @@ set -euo pipefail
 _EMOCON_TMP_DIR=""
 _EMOCON_CAND_DIR=""
 _EMOCON_LOCK_DIR=""
+_EMOCON_APP_DIR=""
+_EMOCON_CREATED_APP_DIR=0
 
 _emocon_cleanup() {
     if [ -n "${_EMOCON_TMP_DIR:-}" ] && [ -d "${_EMOCON_TMP_DIR}" ]; then
@@ -19,6 +21,14 @@ _emocon_cleanup() {
     fi
     if [ -n "${_EMOCON_LOCK_DIR:-}" ] && [ -d "${_EMOCON_LOCK_DIR}" ]; then
         rmdir "${_EMOCON_LOCK_DIR}" 2>/dev/null || true
+    fi
+    # If activation did not complete on a fresh/empty APP_DIR, remove the empty staging
+    # folders so a subsequent retry is not blocked by the unrecognized-directory guard.
+    if [ -n "${_EMOCON_APP_DIR:-}" ] && [ ! -e "${_EMOCON_APP_DIR}/install.json" ] && [ ! -L "${_EMOCON_APP_DIR}/current" ]; then
+        rmdir "${_EMOCON_APP_DIR}/versions" 2>/dev/null || true
+        if [ "${_EMOCON_CREATED_APP_DIR:-0}" -eq 1 ]; then
+            rmdir "${_EMOCON_APP_DIR}" 2>/dev/null || true
+        fi
     fi
 }
 
@@ -422,6 +432,10 @@ EOF
     fi
 
     # Serialize concurrent installs on the same destination
+    _EMOCON_APP_DIR="$APP_DIR"
+    if [ ! -e "$APP_DIR" ]; then
+        _EMOCON_CREATED_APP_DIR=1
+    fi
     mkdir -p "$APP_DIR/versions" "$BIN_DIR"
     local LOCK_DIR="$APP_DIR/.install.lock"
     if ! mkdir "$LOCK_DIR" 2>/dev/null; then
@@ -494,6 +508,7 @@ EOF
 
     printf '{"schema":1,"app":"emocon","install_mode":"portable","version":"%s","active":"%s"}\n' \
         "$(printf '%s' "$INSTALLED_VER" | tr -d '"\\')" "$VER_SLUG" > "$APP_DIR/install.json"
+    _EMOCON_CREATED_APP_DIR=0
 
     # Remove legacy top-level files from older pre-versioned installs if present
     rm -rf "$APP_DIR/emocon-blood" "$APP_DIR/assets" "$APP_DIR/data" "$APP_DIR/gnome-extension" 2>/dev/null || true

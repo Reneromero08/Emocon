@@ -48,7 +48,11 @@ cat > "$DEB_ROOT/usr/bin/emocon-toggle" <<'EOF'
 #!/usr/bin/env bash
 set -e
 ACT_ARG=""
-if [ "${1:-}" = "--snips" ]; then ACT_ARG="snippets"; fi
+if [ "${1:-}" = "--snips" ]; then
+    ACT_ARG="snippets"
+elif [ "${1:-}" = "--page" ] && [ -n "${2:-}" ]; then
+    ACT_ARG="$2"
+fi
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v gdbus >/dev/null 2>&1; then
     if gdbus call --session --timeout 1 \
         --dest io.github.reneromero08.Emocon.Instance \

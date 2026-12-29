@@ -242,53 +242,57 @@ pub fn resolve_home_dir() -> str needs { std.sys.Env } {
     "/tmp"
 }
 
-pub fn xdg_config_root_from(xdg: str, appdata: str, home: str) -> str {
+/// Preserve pre-existing Windows user data saved under legacy `HOME/.config/emocon`
+/// or `HOME/.local/share/emocon` when upgrading to APPDATA/LOCALAPPDATA roots.
+pub fn resolve_storage_root_with_legacy(xdg: str, win_root: str, legacy_root: str, app_sub: str) -> str needs { std.sys.Fs } {
     if is_abs_dir_path(xdg) {
         return xdg.clone()
     }
-    if is_abs_dir_path(appdata) {
-        return appdata.clone()
+    if is_abs_dir_path(win_root) {
+        if is_abs_dir_path(legacy_root) && win_root != legacy_root {
+            let new_app = std.path.join(win_root, app_sub)
+            let old_app = std.path.join(legacy_root, app_sub)
+            let has_new = try { std.sys.Fs.exists(new_app)? } catch { std.sys.IoError { .. } => false }
+            let has_old = try { std.sys.Fs.exists(old_app)? } catch { std.sys.IoError { .. } => false }
+            if !has_new && has_old {
+                return legacy_root.clone()
+            }
+        }
+        return win_root.clone()
     }
-    std.path.join(home, ".config")
+    legacy_root.clone()
 }
 
-pub fn xdg_cache_root_from(xdg: str, localappdata: str, home: str) -> str {
-    if is_abs_dir_path(xdg) {
-        return xdg.clone()
+pub fn xdg_config_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = resolve_home_dir()
+    let legacy_home = std.sys.Env.var("HOME") ?? ""
+    let legacy_root = if is_abs_dir_path(legacy_home) { std.path.join(legacy_home, ".config") } else { std.path.join(home, ".config") }
+    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("APPDATA") ?? "", legacy_root, "emocon")
+}
+
+pub fn xdg_cache_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = resolve_home_dir()
+    let legacy_home = std.sys.Env.var("HOME") ?? ""
+    let legacy_root = if is_abs_dir_path(legacy_home) { std.path.join(legacy_home, ".cache") } else { std.path.join(home, ".cache") }
+    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_CACHE_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", legacy_root, "emocon")
+}
+
+pub fn xdg_data_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = resolve_home_dir()
+    let legacy_home = std.sys.Env.var("HOME") ?? ""
+    let legacy_root = if is_abs_dir_path(legacy_home) {
+        std.path.join(std.path.join(legacy_home, ".local"), "share")
+    } else {
+        std.path.join(std.path.join(home, ".local"), "share")
     }
-    if is_abs_dir_path(localappdata) {
-        return localappdata.clone()
-    }
-    std.path.join(home, ".cache")
+    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_DATA_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", legacy_root, "emocon")
 }
 
-pub fn xdg_data_root_from(xdg: str, localappdata: str, home: str) -> str {
-    if is_abs_dir_path(xdg) {
-        return xdg.clone()
-    }
-    if is_abs_dir_path(localappdata) {
-        return localappdata.clone()
-    }
-    std.path.join(std.path.join(home, ".local"), "share")
-}
-
-pub fn xdg_config_root() -> str needs { std.sys.Env } {
-    xdg_config_root_from(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("APPDATA") ?? "", resolve_home_dir())
-}
-
-pub fn xdg_cache_root() -> str needs { std.sys.Env } {
-    xdg_cache_root_from(std.sys.Env.var("XDG_CACHE_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", resolve_home_dir())
-}
-
-pub fn xdg_data_root() -> str needs { std.sys.Env } {
-    xdg_data_root_from(std.sys.Env.var("XDG_DATA_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", resolve_home_dir())
-}
-
-pub fn config_dir() -> str needs { std.sys.Env } {
+pub fn config_dir() -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(xdg_config_root(), "emocon")
 }
 
-pub fn config_path() -> str needs { std.sys.Env } {
+pub fn config_path() -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(config_dir(), "config.json")
 }
 
@@ -298,7 +302,7 @@ pub struct NextPosHint {
     pub y: i64
 }
 
-pub fn next_pos_hint_path() -> str needs { std.sys.Env } {
+pub fn next_pos_hint_path() -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(config_dir(), "next_pos.json")
 }
 
