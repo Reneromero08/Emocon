@@ -8,6 +8,19 @@ extern service EmoconHost {
     fn close(handle: u64) = "emocon_host_close";
     fn count_unknown_glyphs(chars: [u8]) -> u64 = "emocon_host_count_unknown_glyphs";
     fn load_cldr_tsv(dict_path: [u8], mut out: [u8]) -> u64 = "emocon_host_load_cldr_tsv";
+    fn exe_dir(mut out: [u8]) -> u64 = "emocon_host_exe_dir";
+}
+
+pub fn host_exe_dir() -> str needs { EmoconHost } {
+    let buf: Vec<u8> = Vec.with_capacity(4096)
+    for _ in 0..4096 {
+        buf.push(0u8)
+    }
+    let n = EmoconHost.exe_dir(mut buf.slice_mut(0, 4096))
+    if n == 0 || n > 4096 {
+        return ""
+    }
+    try { std.text.from_utf8_slice(buf.view_of()[0..n])? } catch { std.Malformed { .. } => "" }
 }
 
 @export("emocon_blood_grid_cols")
@@ -1907,12 +1920,13 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
         let parts = raw.split("\t")
         let enable = (parts.len() >= 2 && parts[1] == "1")
         let logo = if parts.len() >= 3 { unescape_tsv(parts[2]) } else { "assets/emocon.svg" }
+        let exe = host_exe_dir()
         let msg = if no_gsettings {
             if enable { "Super+. / Super+; shortcut enabled ✓" } else { "Global shortcut disabled" }
         } else {
-            let m = install_launcher_and_shortcut(enable, logo)
+            let m = install_launcher_and_shortcut_for_exe(exe, enable, logo)
             if enable && cfg.snips_hotkey_enabled && !check_gnome_snips_hotkey_bound() {
-                let _ = install_snips_shortcut(true)
+                let _ = install_snips_shortcut_for_exe(exe, true)
                 cfg.snips_hotkey_synced = true
                 let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
             }
@@ -1932,10 +1946,11 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
         cfg.snips_hotkey_enabled = enable
         cfg.snips_hotkey_synced = true
         let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+        let exe = host_exe_dir()
         let msg = if no_gsettings {
             if enable { "Super+V Snips shortcut enabled ✓" } else { "Super+V Snips shortcut disabled" }
         } else {
-            install_snips_shortcut(enable)
+            install_snips_shortcut_for_exe(exe, enable)
         }
         let main_bound = if no_gsettings { false } else { check_gnome_hotkey_bound() }
         let snips_bound = if no_gsettings { enable } else if enable { check_gnome_snips_hotkey_bound() } else { false }
@@ -1948,12 +1963,13 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
     if raw.starts_with("SYS_REINSTALL_LAUNCHER\t") {
         let parts = raw.split("\t")
         let logo = if parts.len() >= 2 { unescape_tsv(parts[1]) } else { "assets/emocon.svg" }
+        let exe = host_exe_dir()
         let msg = if no_gsettings {
             if cfg.snips_hotkey_enabled { "Super+. / Super+; & Super+V shortcuts enabled ✓" } else { "Super+. / Super+; shortcut enabled ✓" }
         } else {
-            let m = install_launcher_and_shortcut(true, logo)
+            let m = install_launcher_and_shortcut_for_exe(exe, true, logo)
             if cfg.snips_hotkey_enabled {
-                let _ = install_snips_shortcut(true)
+                let _ = install_snips_shortcut_for_exe(exe, true)
                 cfg.snips_hotkey_synced = true
                 let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
                 "Super+. / Super+; & Super+V shortcuts enabled ✓"
@@ -1970,7 +1986,7 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
         return
     }
     if raw == "SYS_INSTALL_BRIDGE" {
-        let msg = install_gnome_bridge()
+        let msg = install_gnome_bridge_for_exe(host_exe_dir())
         EmoconHost.apply_response(handle, std.bytes.of_str("STATUS"), std.bytes.of_str(msg))
         return
     }

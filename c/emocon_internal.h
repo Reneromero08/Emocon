@@ -33,6 +33,7 @@ extern uint64_t emocon_blood_gif_cols(uint64_t panel_w);
 extern uint64_t emocon_blood_gif_tile_h(uint64_t col_w, uint64_t img_w, uint64_t img_h);
 extern uint64_t emocon_blood_valid_gif_header(uint64_t lo, uint64_t hi);
 extern uint64_t emocon_blood_should_close_pick(uint64_t close_on_pick, uint64_t close_on_enter, uint64_t via_enter, uint64_t shift_held);
+uint64_t emocon_host_exe_dir(uint8_t *out, size_t out_cap);
 
 extern const char *EMOJI_CATS[6];
 

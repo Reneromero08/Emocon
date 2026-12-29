@@ -2458,6 +2458,74 @@ test "snips_organization_pinned_first_reorder_recat_and_undo" {
     }
 }
 
+test "onboarding_path_resolution_and_setup_guards" {
+    provide { std.sys.Host, EmoconHost } {
+        let exe_dir = host_exe_dir()
+        assert !exe_dir.is_empty()
+        assert (try { std.sys.Fs.exists(exe_dir)? } catch { std.sys.IoError { .. } => false })
+
+        let tmp = "/tmp/emocon-test-onboard-paths"
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+        let fake_exe = std.path.join(tmp, "exe_app")
+        let fake_sys = std.path.join(tmp, "sys_share")
+        let fake_cwd = std.path.join(tmp, "user_home")
+        let fake_home = std.path.join(tmp, "home")
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_exe, "data"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_exe, "assets"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_sys, "data"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_sys, "assets"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_cwd, "data"))? } catch { std.sys.IoError { .. } => () }
+
+        // Put real assets in fake_sys and fake_exe, and binary in fake_exe
+        let _ = try { std.sys.write_text(std.path.join(fake_exe, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_exe, "data"), "emoji.json"), "[]")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_sys, "data"), "emoji.json"), "[]")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_sys, "assets"), "only_sys.css"), "body{}")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_exe, "assets"), "only_exe.css"), "body{}")? } catch { std.sys.IoError { .. } => () }
+
+        // 1. resolve_asset_path_in falls back CWD -> exe_dir -> sys_dir
+        let p_exe = resolve_asset_path_in("assets/only_exe.css", fake_exe, fake_sys)
+        assert p_exe == std.path.join(fake_exe, "assets/only_exe.css")
+        let p_sys = resolve_asset_path_in("assets/only_sys.css", fake_exe, fake_sys)
+        assert p_sys == std.path.join(fake_sys, "assets/only_sys.css")
+
+        // 2. resolve_dir_with_file_in ignores a decoy directory missing the sentinel file
+        let decoy_rel = std.path.join(fake_cwd, "data")
+        let d_res = resolve_dir_with_file_in(decoy_rel, "emoji.json", fake_exe, fake_sys)
+        assert d_res == decoy_rel // when rel is absolute without sentinel, stays fallback
+        let d_exe = resolve_dir_with_file_in("nonexistent_data_dir", "emoji.json", fake_exe, fake_sys)
+        assert d_exe == "nonexistent_data_dir"
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_exe, "sub_data"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_exe, "sub_data"), "emoji.json"), "[]")? } catch { std.sys.IoError { .. } => () }
+        let d_hit = resolve_dir_with_file_in("sub_data", "emoji.json", fake_exe, fake_sys)
+        assert d_hit == std.path.join(fake_exe, "sub_data")
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_sys, "sys_only_data"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_sys, "sys_only_data"), "emoji.json"), "[]")? } catch { std.sys.IoError { .. } => () }
+        let d_sys = resolve_dir_with_file_in("sys_only_data", "emoji.json", fake_exe, fake_sys)
+        assert d_sys == std.path.join(fake_sys, "sys_only_data")
+
+        // 3. resolve_app_dir_in prefers exe_dir when emocon-blood exists there, else falls back to cwd
+        assert resolve_app_dir_in(fake_cwd, fake_exe) == fake_exe
+        assert resolve_app_dir_in(fake_cwd, fake_sys) == fake_cwd
+
+        // 4. install_gnome_bridge_in reports missing files instead of claiming success
+        let missing_msg = install_gnome_bridge_in(fake_home, std.path.join(tmp, "no_such_ext"), false)
+        assert missing_msg.contains("not found")
+        let ok_ext = std.path.join(fake_sys, "ext")
+        let _ = try { std.sys.Fs.make_dir_all(ok_ext)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(ok_ext, "metadata.json"), "{\"uuid\":\"emocon-bridge@emocon\"}")? } catch { std.sys.IoError { .. } => () }
+        let ok_msg = install_gnome_bridge_in(fake_home, ok_ext, false)
+        assert ok_msg.contains("installed")
+        let installed_meta = std.path.join(
+            std.path.join(std.path.join(std.path.join(fake_home, ".local"), "share"), "gnome-shell"),
+            std.path.join("extensions", std.path.join("emocon-bridge@emocon", "metadata.json")),
+        )
+        assert (try { std.sys.Fs.exists(installed_meta)? } catch { std.sys.IoError { .. } => false })
+
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

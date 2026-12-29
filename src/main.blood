@@ -12,23 +12,41 @@ struct SelftestOut {
     recents_expanded: bool
 }
 
-fn find_asset_dir(rel: str) -> str needs { std.sys.Fs } {
-    let ok = try { std.sys.Fs.exists(rel)? } catch { std.sys.IoError { .. } => false }
-    if ok {
-        return rel.clone()
-    }
-    rel.clone()
+fn find_asset_dir(rel: str, exe_dir: str) -> str needs { std.sys.Fs } {
+    resolve_asset_path_in(rel, exe_dir, SYSTEM_SHARE_DIR)
+}
+
+fn is_gnome_session() -> bool needs { std.sys.Env } {
+    let cur = ascii_lower(std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "")
+    let sess = ascii_lower(std.sys.Env.var("DESKTOP_SESSION") ?? "")
+    cur.contains("gnome") || sess.contains("gnome") || sess.contains("ubuntu")
+}
+
+fn write_stdout_line(s: str) needs { std.sys.Stdio } {
+    let out = s.clone()
+    out.push("\n")
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(out))? } catch { std.sys.IoError { .. } => () }
+}
+
+fn write_stderr_line(s: str) needs { std.sys.Stdio } {
+    let out = s.clone()
+    out.push("\n")
+    let _ = try { std.sys.Stdio.write_err_bytes(std.bytes.of_str(out))? } catch { std.sys.IoError { .. } => () }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         let show_version = false
+        let show_help = false
         let selftest = false
         let verify_ui = false
         let build_data = false
         let check_repo = false
         let install_shortcuts = false
+        let uninstall_shortcuts = false
+        let install_bridge = false
+        let run_setup = false
         let snap_dir = ""
         let query = ""
         let start_page = ""
@@ -38,12 +56,20 @@ pub fn main() -> u8 {
             let a = args[i]
             if a == "--version" || a == "-V" {
                 show_version = true
+            } else if a == "--help" || a == "-h" {
+                show_help = true
             } else if a == "--selftest" {
                 selftest = true
             } else if a == "--check-repo" {
                 check_repo = true
             } else if a == "--install-shortcuts" {
                 install_shortcuts = true
+            } else if a == "--uninstall-shortcuts" {
+                uninstall_shortcuts = true
+            } else if a == "--install-bridge" {
+                install_bridge = true
+            } else if a == "--setup" {
+                run_setup = true
             } else if a == "--verify-ui" {
                 verify_ui = true
                 if i + 1 < args.len() && !args[i + 1].starts_with("-") {
@@ -67,6 +93,27 @@ pub fn main() -> u8 {
             i += 1
         }
 
+        if show_help {
+            let help = VERSION.clone()
+            help.push("\nUsage: emocon-blood [OPTIONS]\n\nOptions:\n")
+            help.push("  --snips                 Open directly on the Snips & Clipboard tab\n")
+            help.push("  --page <tab>            Open on emoji|kaomoji|symbols|gifs|snippets\n")
+            help.push("  --query <text>          Prefill search box\n")
+            help.push("  --setup                 Install launcher, .desktop entry, shortcuts & GNOME bridge\n")
+            help.push("  --install-shortcuts     Install emocon-toggle, .desktop entry, Super+. & Super+V\n")
+            help.push("  --uninstall-shortcuts   Remove Emocon GNOME shortcuts and restore Super+V\n")
+            help.push("  --install-bridge        Install and enable the GNOME Shell Wayland bridge extension\n")
+            help.push("  --version, -V           Print version\n")
+            help.push("  --help, -h              Show this help\n")
+            let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(help))? } catch { std.sys.IoError { .. } => () }
+            return 0
+        }
+
+        if show_version {
+            write_stdout_line(VERSION)
+            return 0
+        }
+
         if check_repo {
             return run_repo_check()
         }
@@ -78,40 +125,71 @@ pub fn main() -> u8 {
                 return run_build_data()
             }
         }
-        if install_shortcuts {
+
+        let exe_dir = provide { EmoconHost } { host_exe_dir() }
+
+        if uninstall_shortcuts {
+            let m1 = install_launcher_and_shortcut_for_exe(exe_dir, false, "")
+            let m2 = install_snips_shortcut_for_exe(exe_dir, false)
+            write_stdout_line(m1)
+            write_stdout_line(m2)
+            return 0
+        }
+
+        if install_shortcuts || run_setup {
             let cfg_sc = load_config()
-            let logo_p = find_asset_dir("assets/emocon.svg")
-            let m1 = install_launcher_and_shortcut(true, logo_p)
-            let out_line = m1.clone()
+            let logo_p = find_asset_dir("assets/emocon.svg", exe_dir)
+            if run_setup && !install_shortcuts && !is_gnome_session() {
+                let home_s = std.sys.Env.var("HOME") ?? "/tmp"
+                let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+                let app_d = resolve_app_dir_in(cwd_s, exe_dir)
+                let _ = install_launcher_and_shortcut_in(home_s, app_d, logo_p, true, false)
+                write_stdout_line("Desktop launcher & emocon-toggle installed ✓")
+                return 0
+            }
+            let m1 = install_launcher_and_shortcut_for_exe(exe_dir, true, logo_p)
+            write_stdout_line(m1)
             if cfg_sc.snips_hotkey_enabled {
-                let m2 = install_snips_shortcut(true)
-                out_line.push("\n")
-                out_line.push(m2)
+                let m2 = install_snips_shortcut_for_exe(exe_dir, true)
+                write_stdout_line(m2)
                 cfg_sc.snips_hotkey_synced = true
                 let _ = try { save_config(cfg_sc)? } catch { std.sys.IoError { .. } => () }
             }
-            out_line.push("\n")
-            let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(out_line))? } catch { std.sys.IoError { .. } => () }
+            if run_setup && is_gnome_session() {
+                let m3 = install_gnome_bridge_for_exe(exe_dir)
+                write_stdout_line(m3)
+            }
             return 0
         }
 
-        if show_version {
-            let line = VERSION.clone()
-            line.push("\n")
-            let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(line))? } catch { std.sys.IoError { .. } => () }
+        if install_bridge {
+            let m = install_gnome_bridge_for_exe(exe_dir)
+            write_stdout_line(m)
             return 0
         }
 
-        let data_dir = find_asset_dir("data")
-        let css_path = find_asset_dir("assets/style.css")
-        let logo_path = find_asset_dir("assets/emocon.svg")
+        let data_dir = resolve_dir_with_file_in("data", "emoji.json", exe_dir, SYSTEM_SHARE_DIR)
+        let css_path = find_asset_dir("assets/style.css", exe_dir)
+        let logo_path = find_asset_dir("assets/emocon.svg", exe_dir)
 
         // Load catalog and config ONCE at startup (cached in memory; uses checksummed binary cache on disk!)
         let cache_p = catalog_cache_path()
         let cat = try { load_catalog_fast(data_dir, cache_p, !selftest)? } catch {
-            std.sys.IoError { .. } => return 1,
-            std.Malformed { .. } => return 1,
-            std.json.Bad { .. } => return 1,
+            std.sys.IoError { .. } => {
+                let err_msg = "emocon: failed to load catalog from '"
+                err_msg.push(data_dir)
+                err_msg.push("' (expected data/emoji.json next to emocon-blood or in /usr/share/emocon/data)")
+                write_stderr_line(err_msg)
+                return 1
+            },
+            std.Malformed { .. } => {
+                write_stderr_line("emocon: catalog data is malformed; run `./emocon-blood --build-data` or reinstall")
+                return 1
+            },
+            std.json.Bad { .. } => {
+                write_stderr_line("emocon: catalog JSON is invalid; run `./emocon-blood --build-data` or reinstall")
+                return 1
+            },
         }
         let cfg = load_config()
 
@@ -149,7 +227,7 @@ pub fn main() -> u8 {
                 let has_tog = try { std.sys.Fs.exists(tog_p)? } catch { std.sys.IoError { .. } => false }
                 let has_logo = try { std.sys.Fs.exists(logo_path)? } catch { std.sys.IoError { .. } => false }
                 if has_tog && has_logo && check_gnome_hotkey_bound() {
-                    let _ = install_snips_shortcut(true)
+                    let _ = install_snips_shortcut_for_exe(exe_dir, true)
                     cfg.snips_hotkey_synced = true
                     let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
                 }

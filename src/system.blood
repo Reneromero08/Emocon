@@ -377,25 +377,102 @@ pub fn install_snips_shortcut_in(
     "Super+V Snips shortcut disabled"
 }
 
-pub fn install_launcher_and_shortcut(enable: bool, logo_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub const SYSTEM_SHARE_DIR: str = "/usr/share/emocon"
+
+/// Resolve an application asset or data path across:
+/// 1. current working directory (dev checkouts / tests)
+/// 2. executable directory (portable tarball / Windows zip / ~/.local/share/emocon-app)
+/// 3. system share directory (/usr/share/emocon for .deb / distro packages)
+pub fn resolve_asset_path_in(rel: str, exe_dir: str, sys_dir: str) -> str needs { std.sys.Fs } {
+    if try { std.sys.Fs.exists(rel)? } catch { std.sys.IoError { .. } => false } {
+        return rel.clone()
+    }
+    if !exe_dir.is_empty() {
+        let p1 = std.path.join(exe_dir, rel)
+        if try { std.sys.Fs.exists(p1)? } catch { std.sys.IoError { .. } => false } {
+            return p1
+        }
+    }
+    if !sys_dir.is_empty() {
+        let p2 = std.path.join(sys_dir, rel)
+        if try { std.sys.Fs.exists(p2)? } catch { std.sys.IoError { .. } => false } {
+            return p2
+        }
+    }
+    rel.clone()
+}
+
+/// Resolve a directory containing a specific sentinel file across CWD, exe_dir, and sys_dir.
+/// Prevents unrelated user directories (e.g. `~/data`) from shadowing Emocon's catalog or extension.
+pub fn resolve_dir_with_file_in(rel_dir: str, sentinel: str, exe_dir: str, sys_dir: str) -> str needs { std.sys.Fs } {
+    let cwd_check = std.path.join(rel_dir, sentinel)
+    if try { std.sys.Fs.exists(cwd_check)? } catch { std.sys.IoError { .. } => false } {
+        return rel_dir.clone()
+    }
+    if !exe_dir.is_empty() {
+        let d1 = std.path.join(exe_dir, rel_dir)
+        let c1 = std.path.join(d1, sentinel)
+        if try { std.sys.Fs.exists(c1)? } catch { std.sys.IoError { .. } => false } {
+            return d1
+        }
+    }
+    if !sys_dir.is_empty() {
+        let d2 = std.path.join(sys_dir, rel_dir)
+        let c2 = std.path.join(d2, sentinel)
+        if try { std.sys.Fs.exists(c2)? } catch { std.sys.IoError { .. } => false } {
+            return d2
+        }
+    }
+    rel_dir.clone()
+}
+
+/// Prefer the directory containing the running `emocon-blood` binary over CWD so
+/// running `--setup` or enabling shortcuts from $HOME never bakes $HOME into emocon-toggle.
+pub fn resolve_app_dir_in(cwd: str, exe_dir: str) -> str needs { std.sys.Fs } {
+    if !exe_dir.is_empty() {
+        let exe_bin = std.path.join(exe_dir, "emocon-blood")
+        if try { std.sys.Fs.exists(exe_bin)? } catch { std.sys.IoError { .. } => false } {
+            return exe_dir.clone()
+        }
+    }
+    cwd.clone()
+}
+
+pub fn install_launcher_and_shortcut_for_exe(exe_dir: str, enable: bool, logo_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     let cwd = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
-    install_launcher_and_shortcut_in(home, cwd, logo_path, enable, true)
+    let app_dir = resolve_app_dir_in(cwd, exe_dir)
+    let run_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
+    install_launcher_and_shortcut_in(home, app_dir, logo_path, enable, run_gs)
+}
+
+pub fn install_snips_shortcut_for_exe(exe_dir: str, enable: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let cwd = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+    let app_dir = resolve_app_dir_in(cwd, exe_dir)
+    let run_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
+    install_snips_shortcut_in(home, app_dir, enable, run_gs)
+}
+
+pub fn install_launcher_and_shortcut(enable: bool, logo_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    install_launcher_and_shortcut_for_exe("", enable, logo_path)
 }
 
 pub fn install_snips_shortcut(enable: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let cwd = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
-    install_snips_shortcut_in(home, cwd, enable, true)
+    install_snips_shortcut_for_exe("", enable)
 }
 
 pub fn install_gnome_bridge_in(home: str, src_dir: str, enable_ext: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+    let entries = try { std.sys.Fs.list(src_dir)? } catch { std.sys.IoError { .. } => [] }
+    if entries.is_empty() {
+        return "GNOME Shell bridge files not found"
+    }
     let dst_dir = std.path.join(
         std.path.join(std.path.join(std.path.join(home, ".local"), "share"), "gnome-shell"),
         std.path.join("extensions", "emocon-bridge@emocon"),
     )
     let _ = try { std.sys.Fs.make_dir_all(dst_dir)? } catch { std.sys.IoError { .. } => () }
-    let entries = try { std.sys.Fs.list(src_dir)? } catch { std.sys.IoError { .. } => [] }
+    let copied: u64 = 0
     for ent in entries {
         if ent.kind == std.sys.FileKind.File {
             let src_p = std.path.join(src_dir, ent.name)
@@ -403,8 +480,12 @@ pub fn install_gnome_bridge_in(home: str, src_dir: str, enable_ext: bool) -> str
             let data = try { std.sys.Fs.read(src_p)? } catch { std.sys.IoError { .. } => [] }
             if !data.is_empty() {
                 let _ = try { std.sys.Fs.write(dst_p, data)? } catch { std.sys.IoError { .. } => () }
+                copied += 1
             }
         }
+    }
+    if copied == 0 {
+        return "GNOME Shell bridge files not found"
     }
     if enable_ext {
         let _ = run_prog2("gnome-extensions", "enable", "emocon-bridge@emocon")
@@ -412,7 +493,13 @@ pub fn install_gnome_bridge_in(home: str, src_dir: str, enable_ext: bool) -> str
     "GNOME Shell bridge installed ✓"
 }
 
-pub fn install_gnome_bridge() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn install_gnome_bridge_for_exe(exe_dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
-    install_gnome_bridge_in(home, "gnome-extension/emocon-bridge@emocon", true)
+    let src_dir = resolve_dir_with_file_in("gnome-extension/emocon-bridge@emocon", "metadata.json", exe_dir, SYSTEM_SHARE_DIR)
+    let enable_ext = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
+    install_gnome_bridge_in(home, src_dir, enable_ext)
+}
+
+pub fn install_gnome_bridge() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    install_gnome_bridge_for_exe("")
 }

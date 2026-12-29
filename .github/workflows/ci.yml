@@ -96,6 +96,36 @@ jobs:
             exit 1
           fi
 
+      - name: Verify install.sh & .deb packaging (hermetic local install, CWD-free launch, uninstall)
+        run: |
+          bash -n install.sh
+          T_HOME="$(mktemp -d)"
+          T_RUN="$(mktemp -d)"
+          T_DEB="$(mktemp -d)"
+          trap 'rm -rf "$T_HOME" "$T_RUN" "$T_DEB"' EXIT
+          mkdir -p "$T_RUN/data"
+          HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 XDG_CURRENT_DESKTOP=GNOME bash ./install.sh --local
+          test -x "$T_HOME/.local/share/emocon-app/emocon-blood"
+          test -L "$T_HOME/.local/bin/emocon"
+          test -x "$T_HOME/.local/bin/emocon-toggle"
+          test -f "$T_HOME/.local/share/applications/emocon.desktop"
+          test -f "$T_HOME/.local/share/gnome-shell/extensions/emocon-bridge@emocon/metadata.json"
+          (cd "$T_RUN" && HOME="$T_HOME" EMOCON_SELFTEST=1 "$T_HOME/.local/bin/emocon" --selftest --query laugh | grep -q '"result_count":[1-9]')
+          HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 bash "$T_HOME/.local/share/emocon-app/install.sh" --uninstall --purge
+          test ! -e "$T_HOME/.local/share/emocon-app"
+          test ! -e "$T_HOME/.local/bin/emocon"
+          test ! -e "$T_HOME/.local/bin/emocon-toggle"
+
+          # Verify .deb packaging succeeds with dpkg-deb
+          mkdir -p "$T_DEB/DEBIAN" "$T_DEB/usr/bin" "$T_DEB/usr/share/emocon" "$T_DEB/usr/share/applications" "$T_DEB/usr/share/icons/hicolor/scalable/apps"
+          cp emocon-blood "$T_DEB/usr/bin/emocon-blood"
+          ln -s emocon-blood "$T_DEB/usr/bin/emocon"
+          cp -r assets data gnome-extension "$T_DEB/usr/share/emocon/"
+          cp assets/emocon.svg "$T_DEB/usr/share/icons/hicolor/scalable/apps/emocon.svg"
+          printf 'Package: emocon\nVersion: 2.1.1\nSection: utils\nPriority: optional\nArchitecture: amd64\nMaintainer: Reneromero08 <Reneromero08@users.noreply.github.com>\nDepends: libgtk-4-1 (>= 4.10), libadwaita-1-0, libibus-1.0-5, libsoup-3.0-0, libx11-6, fonts-noto-color-emoji\nDescription: Fast emoji, kaomoji, symbol, GIF, snippet, and clipboard picker\n Types directly into your active app.\n' > "$T_DEB/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$T_DEB" "$T_RUN/emocon-test.deb"
+          dpkg-deb --info "$T_RUN/emocon-test.deb" | grep -q "Package: emocon"
+
       - name: Run Xvfb UI & geometry governance suite (Blood)
         run: |
           F="$(mktemp)"

@@ -12,6 +12,8 @@
 #endif
 #include <signal.h>
 #include <unistd.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 #include <glib/gstdio.h>
 #include <math.h>
@@ -3452,6 +3454,46 @@ static void tighten_config_dir_perms(void) {
 
 /* ---- FFI entry points driven by Blood's main loop ---- */
 
+uint64_t emocon_host_exe_dir(uint8_t *out, size_t out_cap) {
+    if (!out || out_cap == 0) return 0;
+    char *dir = NULL;
+#ifdef __linux__
+    char buf[4096];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n > 0 && n < (ssize_t)(sizeof(buf) - 1)) {
+        buf[n] = '\0';
+        dir = g_path_get_dirname(buf);
+    }
+#elif defined(_WIN32)
+    wchar_t wbuf[4096];
+    DWORD wn = GetModuleFileNameW(NULL, wbuf, 4096);
+    if (wn > 0 && wn < 4096) {
+        char *u8 = g_utf16_to_utf8((const gunichar2 *)wbuf, (glong)wn, NULL, NULL, NULL);
+        if (u8) {
+            dir = g_path_get_dirname(u8);
+            g_free(u8);
+        }
+    }
+#elif defined(__APPLE__)
+    char raw[4096];
+    uint32_t sz = (uint32_t)sizeof(raw);
+    if (_NSGetExecutablePath(raw, &sz) == 0) {
+        char *resolved = realpath(raw, NULL);
+        dir = g_path_get_dirname(resolved ? resolved : raw);
+        free(resolved);
+    }
+#endif
+    if (!dir) return 0;
+    size_t len = strlen(dir);
+    if (len > out_cap) {
+        g_free(dir);
+        return 0;
+    }
+    memcpy(out, dir, len);
+    g_free(dir);
+    return (uint64_t)len;
+}
+
 uint64_t emocon_host_open(
     const uint8_t *css_path, size_t css_path_len,
     const uint8_t *logo_path, size_t logo_path_len,
@@ -3459,6 +3501,16 @@ uint64_t emocon_host_open(
     const uint8_t *config_kv, size_t config_kv_len)
 {
     tighten_config_dir_perms();
+#ifdef _WIN32
+    /* When double-clicked from Explorer, Windows spawns a dedicated console for us.
+     * Detach it so no black CMD window appears behind Emocon, while keeping output in PowerShell/cmd. */
+    {
+        DWORD pids[2];
+        if (GetConsoleProcessList(pids, 2) == 1) {
+            FreeConsole();
+        }
+    }
+#endif
 #ifdef __linux__
     if (getenv("DISPLAY")) {
         setenv("GDK_BACKEND", "x11", 0);

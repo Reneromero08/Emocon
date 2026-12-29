@@ -51,17 +51,78 @@ jobs:
           ./emocon-blood --build-data
           blood test
 
-      - name: Package Linux archive
+      - name: Package Linux archive & .deb
         run: |
           mkdir -p dist/emocon
-          cp emocon-blood README.md DESIGN.md LICENSE Makefile dist/emocon/
+          cp emocon-blood install.sh README.md DESIGN.md LICENSE Makefile dist/emocon/
+          chmod 0755 dist/emocon/emocon-blood dist/emocon/install.sh
           cp -r assets data gnome-extension dist/emocon/
           tar -czf emocon-linux-x86_64.tar.gz -C dist emocon
+
+          DEB_VER="${GITHUB_REF_NAME#v}"
+          case "$DEB_VER" in [0-9]*) ;; *) DEB_VER="2.1.1" ;; esac
+          DEB_ROOT="dist/deb"
+          mkdir -p \
+            "$DEB_ROOT/DEBIAN" \
+            "$DEB_ROOT/usr/bin" \
+            "$DEB_ROOT/usr/share/emocon" \
+            "$DEB_ROOT/usr/share/applications" \
+            "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
+          cp emocon-blood "$DEB_ROOT/usr/bin/emocon-blood"
+          chmod 0755 "$DEB_ROOT/usr/bin/emocon-blood"
+          ln -s emocon-blood "$DEB_ROOT/usr/bin/emocon"
+          cat > "$DEB_ROOT/usr/bin/emocon-toggle" <<'EOF'
+          #!/usr/bin/env bash
+          set -e
+          if pgrep -x emocon-blood >/dev/null 2>&1; then
+              if [ "$1" = "--snips" ]; then
+                  pkill -USR2 -x emocon-blood
+              else
+                  pkill -USR1 -x emocon-blood
+              fi
+              exit 0
+          fi
+          exec /usr/bin/emocon-blood "$@"
+          EOF
+          chmod 0755 "$DEB_ROOT/usr/bin/emocon-toggle"
+          cp -r assets data gnome-extension "$DEB_ROOT/usr/share/emocon/"
+          cp assets/emocon.svg "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/emocon.svg"
+          cat > "$DEB_ROOT/usr/share/applications/emocon.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Emocon
+          GenericName=Emoji, GIF & Snippet Picker
+          Comment=Fast zero-clipboard emoji, kaomoji, symbol, GIF, snippet & clipboard picker
+          Exec=/usr/bin/emocon-toggle
+          Icon=emocon
+          Terminal=false
+          Categories=Utility;
+          Keywords=emoji;kaomoji;symbol;gif;snippet;clipboard;emoticon;picker;
+          StartupNotify=false
+          EOF
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: emocon
+          Version: ${DEB_VER}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Reneromero08 <Reneromero08@users.noreply.github.com>
+          Homepage: https://github.com/Reneromero08/Emocon
+          Depends: libgtk-4-1 (>= 4.10), libadwaita-1-0, libibus-1.0-5, libsoup-3.0-0, libx11-6, fonts-noto-color-emoji
+          Description: Fast emoji, kaomoji, symbol, GIF, snippet, and clipboard picker
+           Types directly into your active app without stealing focus or clobbering
+           your clipboard. Built with a majority-Blood core and GTK4/libadwaita host.
+          EOF
+          dpkg-deb --root-owner-group --build "$DEB_ROOT" emocon-linux-x86_64.deb
+          dpkg-deb --info emocon-linux-x86_64.deb
+          ls -lh emocon-linux-x86_64.tar.gz emocon-linux-x86_64.deb
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
-          path: emocon-linux-x86_64.tar.gz
+          path: |
+            emocon-linux-x86_64.tar.gz
+            emocon-linux-x86_64.deb
 
   macos:
     name: macOS arm64
@@ -187,6 +248,7 @@ jobs:
         run: |
           cd artifacts
           test -f emocon-linux-x86_64.tar.gz
+          test -f emocon-linux-x86_64.deb
           test -f emocon-windows-x86_64.zip
           sha256sum emocon-* > SHA256SUMS.txt
           ls -lh

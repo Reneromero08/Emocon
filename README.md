@@ -1,9 +1,62 @@
 # <img src="assets/emocon.svg" width="32" align="absmiddle" alt="Emocon" /> Emocon
 
+[![Latest Release](https://img.shields.io/github/v/release/Reneromero08/Emocon?color=C81E32&label=release)](https://github.com/Reneromero08/Emocon/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-111111)](https://github.com/Reneromero08/Emocon/releases/latest)
+[![Powered by Blood](https://img.shields.io/badge/core-Blood%200.0.25-8F1524)](https://github.com/anomalyco/blood)
+[![License: MIT](https://img.shields.io/badge/license-MIT-444444)](LICENSE)
+
 A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker** that types directly into whatever app you're using — without stealing focus, blinking, or clobbering your clipboard.
 
 <img width="1150" height="400" alt="image" src="https://github.com/user-attachments/assets/94e84065-2bb3-4880-ad4e-5585de6bce6d" />
 
+## Install in 10 Seconds
+
+No compiler or build tools needed — grab the prebuilt release (`~1 MB` on Linux, self-contained `.zip` on Windows):
+
+### Linux (Recommended — Ubuntu 24.04+, Fedora, Arch, Mint 22+, Pop!_OS 24.04+, Debian 13+)
+
+**One-line install** *(zero `sudo`, SHA-256 verified, installs to `~/.local/share/emocon-app`, sets up app icon, `Super+.` / `Super+V` & GNOME Shell bridge)*:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Reneromero08/Emocon/main/install.sh | bash
+```
+
+**Or native `.deb` package** *(Ubuntu / Debian / Pop!_OS / Mint — automatically installs runtime GTK4/Adwaita/emoji deps)*:
+
+```bash
+curl -fsSLO https://github.com/Reneromero08/Emocon/releases/latest/download/emocon-linux-x86_64.deb
+sudo apt install ./emocon-linux-x86_64.deb
+emocon --setup
+```
+
+> **First launch on GNOME Wayland:** Press **`Super+.`** (or **`Super+V`** for Snips & Clipboard) right away — Emocon works immediately via IBus. Log out and back in **once** so GNOME Shell activates the bundled `< 3ms` bridge extension (enabling instant zero-clipboard insertion, native image/GIF paste, and cross-monitor placement).
+>
+> **Uninstall anytime:** `~/.local/share/emocon-app/install.sh --uninstall` *(keeps your saved Snips & GIF Vault; add `--purge` to delete user data too)* or `sudo apt remove emocon`.
+
+<details>
+<summary><strong>Using KDE Plasma, Hyprland, Sway, or XFCE?</strong> (2-line shortcut setup)</summary>
+
+Run the one-line installer above, then bind these two commands in your desktop/WM shortcut config:
+
+- **Toggle Emocon (`Super+.`):** `~/.local/bin/emocon-toggle` *(or `/usr/bin/emocon-toggle` for `.deb`)*
+- **Open Snips & Clipboard (`Super+V`):** `~/.local/bin/emocon-toggle --snips`
+
+Example for **Hyprland** (`hyprland.conf`):
+```ini
+bind = SUPER, period, exec, ~/.local/bin/emocon-toggle
+bind = SUPER, V, exec, ~/.local/bin/emocon-toggle --snips
+```
+
+</details>
+
+### Windows (`x86_64`)
+
+Download the self-contained [**`emocon-windows-x86_64.zip`**](https://github.com/Reneromero08/Emocon/releases/latest/download/emocon-windows-x86_64.zip) (`~21 MB`, bundles all GTK4/Adwaita DLLs), unzip, and double-click **`emocon-blood.exe`** *(press **`Win+Shift+.`** to toggle)*.
+<sub>Because the binary is indie/unsigned, Windows SmartScreen may prompt once — click **More info → Run anyway**.</sub>
+
+### macOS (`arm64`, experimental)
+
+Experimental untested builds are published on [**GitHub Releases**](https://github.com/Reneromero08/Emocon/releases/latest) (requires `brew install gtk4 libadwaita libsoup`).
 
 ## Highlights
 
@@ -47,19 +100,7 @@ Measured locally on Linux (Xvfb `1920×2160`, `/proc/<pid>/smaps_rollup`, `/proc
 > - **macOS (`arm64`):** **Experimental / untested on real Apple hardware** — compiled automatically in CI (Homebrew GTK4 + CoreGraphics `CGEvent` backend) without interactive hardware verification.
 > - **Future native Blood GPU UI (`pkg/ui`):** Once Blood's built-in [`pkg/ui`](https://github.com/anomalyco/blood/tree/main/pkg/ui) adds Linux color emoji (`FT_LOAD_COLOR` / BGRA) and Linux `ui.desktop` portal/MIME clipboard support, Emocon plans to replace the C11 GTK4 host with a 100% Blood GPU frontend.
 
-## Quick Start
-
-```bash
-make build                                # Compile native ./emocon-blood (-O2)
-make run                                  # Build and launch Emocon
-make install-bridge                       # Install companion GNOME Shell Wayland bridge
-./emocon-blood --snips                    # Launch directly on the Snips & Clipboard tab
-./emocon-blood --query laugh              # Launch with search prefilled
-./emocon-blood --version                  # Print version
-./emocon-blood --selftest --query laugh   # Machine-readable search JSON
-```
-
-### Keyboard & Mouse Controls
+## Keyboard & Mouse Controls
 
 | Input | Action |
 |---|---|
@@ -83,12 +124,15 @@ make install-bridge                       # Install companion GNOME Shell Waylan
 | `Super+V` | Open **Snips & Clipboard** directly (or toggle closed if already on Snips) via `emocon-toggle --snips` (`SIGUSR2`, enabled by default in **Settings → System**) |
 | `Ctrl+Q` | Save window geometry and fully quit Emocon (even in background mode) |
 
-## Requirements
+### CLI Flags
 
-- **Blood `0.0.25`** toolchain (`~/.blood/bin/blood`) + **Clang / lld** (for building `emocon-blood`)
-- **GTK4** (`libgtk-4-dev`), **libadwaita** (`libadwaita-1-dev`), **IBus** (`libibus-1.0-dev`), **libsoup-3.0** (`libsoup-3.0-dev`), **libX11** (`libx11-dev`)
-- **Noto Color Emoji** font (for full Unicode Emoji 17.0 rendering)
-- **Recommended on GNOME Wayland:** companion hot-reloadable extension `gnome-extension/emocon-bridge@emocon` (installed to `~/.local/share/gnome-shell/extensions/emocon-bridge@emocon/` for `< 3ms` `InsertTextV2`, dedicated `PasteClipboard`, `FocusLastWindow`, `GetPointerMonitor`, and cross-monitor `move_frame`).
+```bash
+emocon --snips                    # Launch directly on the Snips & Clipboard tab
+emocon --query laugh              # Launch with search prefilled
+emocon --setup                    # Install launcher, .desktop entry, shortcuts & GNOME bridge
+emocon --version                  # Print version
+emocon --help                     # Show all CLI options
+```
 
 ## Configuration & Storage
 
@@ -119,7 +163,7 @@ src/                           100% Blood core, catalog builder, tests, and UI v
   repo_check.blood             Pure-Blood static C safety, namespace/CSS hygiene, and Linux/Win32/macOS symbol parity checker (`--check-repo`)
   build_data.blood             Pure Blood catalog builder (`./emocon-blood --build-data`)
   verify_ui.blood              Pure Blood 46-check Xvfb geometry, live animated GIF, Snips reorder/undo, 4-tab Settings, centering, Enter-to-close, reset-to-Emoji, Esc, `SIGUSR1` & `SIGUSR2` (`Super+V`) verifier (`--verify-ui`)
-  tests.blood                  22 Blood unit, protocol, binary-cache, bitmask-search, clipboard, GIF vault/cache, close-on-enter, Snips organization/undo, `Super+V` shortcut, XWayland IBus guard, placement, system, repo-check & 3,943-emoji 0-tofu test suites
+  tests.blood                  23 Blood unit, protocol, binary-cache, bitmask-search, clipboard, GIF vault/cache, close-on-enter, Snips organization/undo, `Super+V` shortcut, XWayland IBus guard, onboarding path resolution, placement, system, repo-check & 3,943-emoji 0-tofu test suites
 c/                             Modular C11 GTK4 / libadwaita host & cross-OS backends
   emocon_internal.h            Shared AppCtx & module prototypes
   emocon_host.c                Grid, GIF masonry, snippet/clip cards, clipboard capture, editor watcher, shortcuts, Blood loop
@@ -141,16 +185,25 @@ data/
   emoji-test.txt               Unicode Emoji 17.0 source table
   windows_panels.json          Category ordering, Kaomoji (470) & Symbols (1,273) + search tags
 .githooks/
-  pre-commit                   5-gate governance hook (clang, pure-Blood --check-repo, 22 Blood tests, blood lint, 46-check Xvfb UI)
+  pre-commit                   5-gate governance hook (clang, pure-Blood --check-repo, 23 Blood tests, blood lint, 46-check Xvfb UI)
+install.sh                     Zero-sudo SHA-256-verified Linux installer & uninstaller (offline tarball + online GitHub Releases)
 ```
 
-## Development & Verification
+## Build from Source & Development
+
+### Build Requirements
+
+- **Blood `0.0.25`** toolchain (`~/.blood/bin/blood`) + **Clang / lld**
+- **GTK4** (`libgtk-4-dev`), **libadwaita** (`libadwaita-1-dev`), **IBus** (`libibus-1.0-dev`), **libsoup-3.0** (`libsoup-3.0-dev`), **libX11** (`libx11-dev`)
+- **Noto Color Emoji** font (`fonts-noto-color-emoji` / `google-noto-emoji-color-fonts` / `noto-fonts-emoji`)
 
 ```bash
-make test            # Run `blood check` and all 22 `blood test` suites (incl. binary cache, bitmask search, GIF vault/cache, Snips organization, Super+V, placement, repo-check & 3,943-emoji 0-tofu check)
+make build           # Compile native ./emocon-blood (-O2)
+make run             # Build and launch Emocon
+./install.sh --local # Install your local build to ~/.local/share/emocon-app & configure shortcuts
+make test            # Run `blood check` and all 23 `blood test` suites (incl. binary cache, bitmask search, GIF vault/cache, Snips organization, Super+V, onboarding paths, placement, repo-check & 3,943-emoji 0-tofu check)
 make check-repo      # Build and run pure-Blood static C safety, hygiene & Linux/Win32/macOS C parity checks
 make test-ui         # Build and run the 46-check Xvfb UI & geometry governance suite
-make build           # Compile native ./emocon-blood (-O2)
 make build-data      # Rebuild data/emoji.json from emoji-test.txt + system CLDR emoji-en.dict
 make install-bridge  # Install & enable GNOME Shell bridge extension
 make clean           # Prune legacy local .blood directory and binary
