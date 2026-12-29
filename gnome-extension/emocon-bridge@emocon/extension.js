@@ -93,7 +93,7 @@ export default class EmoconBridgeExtension extends Extension {
     }
 
     Ping() {
-        return this._impl ? this._impl.Ping() : true;
+        return this._impl ? this._impl.Ping() : false;
     }
 
     Reload() {

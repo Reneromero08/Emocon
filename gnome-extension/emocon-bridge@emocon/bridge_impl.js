@@ -164,6 +164,14 @@ export class EmoconBridgeImpl {
         }
     }
 
+    _getBackend() {
+        if (typeof global !== 'undefined' && global.backend)
+            return global.backend;
+        if (typeof Clutter.get_default_backend === 'function')
+            return Clutter.get_default_backend();
+        return null;
+    }
+
     InsertText(text) {
         return this.InsertTextV2(text);
     }
@@ -171,7 +179,8 @@ export class EmoconBridgeImpl {
     PasteClipboard() {
         try {
             this._focusTarget();
-            const seat = Clutter.get_default_backend().get_default_seat();
+            const backend = this._getBackend();
+            const seat = backend ? backend.get_default_seat() : null;
             if (!seat)
                 return false;
             if (!this._vkb)
@@ -217,7 +226,8 @@ export class EmoconBridgeImpl {
             const target = global.display.get_focus_window() || this._lastTargetWindow;
             if (!target || target.get_client_type() !== Meta.WindowClientType.WAYLAND)
                 return false;
-            const im = Clutter.get_default_backend().get_input_method();
+            const backend = this._getBackend();
+            const im = backend ? backend.get_input_method() : null;
             if (!im)
                 return false;
             im.commit(text);

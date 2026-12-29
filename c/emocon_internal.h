@@ -34,6 +34,9 @@ extern uint64_t emocon_blood_gif_tile_h(uint64_t col_w, uint64_t img_w, uint64_t
 extern uint64_t emocon_blood_valid_gif_header(uint64_t lo, uint64_t hi);
 extern uint64_t emocon_blood_should_close_pick(uint64_t close_on_pick, uint64_t close_on_enter, uint64_t via_enter, uint64_t shift_held);
 uint64_t emocon_host_exe_dir(uint8_t *out, size_t out_cap);
+uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len);
+uint64_t emocon_host_check_bridge_ready(void);
+uint64_t emocon_host_check_ibus_ready(void);
 
 extern const char *EMOJI_CATS[6];
 
@@ -54,6 +57,9 @@ typedef struct {
     guint tick_id;
     guint sigusr1_id;
     guint sigusr2_id;
+    GDBusConnection *dbus_bus;
+    guint dbus_reg_id;
+    guint dbus_owner_id;
     guint edit_debounce_id;
     guint clip_suppress_id;
     guint post_paste_close_id;
@@ -168,6 +174,7 @@ typedef struct {
     GtkWidget *sw_bg;
     GtkWidget *sw_clipboard;
     GtkWidget *sw_clip_clear_startup;
+    GtkWidget *sw_clip_auto_gif_url;
     GtkWidget *gif_paste_btns[2];
     GtkWidget *gif_anim_btns[2];
     GtkWidget *sw_gif_restore_clip;
@@ -203,6 +210,7 @@ typedef struct {
     bool snips_hotkey_enabled;
     bool clipboard_enabled;
     bool clipboard_clear_on_startup;
+    bool clipboard_auto_gif_url;
     char gif_paste_mode[16];
     char gif_animate_mode[16];
     bool gif_restore_clipboard;

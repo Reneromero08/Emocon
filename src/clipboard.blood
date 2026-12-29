@@ -21,9 +21,7 @@ pub struct ClipIndex {
 }
 
 pub fn clip_cache_dir() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let xdg = std.sys.Env.var("XDG_CACHE_HOME") ?? std.path.join(home, ".cache")
-    std.path.join(std.path.join(xdg, "emocon"), "clip")
+    std.path.join(std.path.join(xdg_cache_root(), "emocon"), "clip")
 }
 
 pub fn clip_file_path(dir: str, id: str) -> str {

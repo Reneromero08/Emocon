@@ -3,6 +3,6 @@
   "name": "Emocon Bridge",
   "description": "Direct non-focus-stealing text insertion and always-on-top support for Emocon on GNOME Wayland.",
   "version": 1,
-  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
   "url": "https://github.com/Reneromero08/Emocon"
 }

@@ -9,6 +9,9 @@ extern service EmoconHost {
     fn count_unknown_glyphs(chars: [u8]) -> u64 = "emocon_host_count_unknown_glyphs";
     fn load_cldr_tsv(dict_path: [u8], mut out: [u8]) -> u64 = "emocon_host_load_cldr_tsv";
     fn exe_dir(mut out: [u8]) -> u64 = "emocon_host_exe_dir";
+    fn try_activate_existing(arg: [u8]) -> u64 = "emocon_host_try_activate_existing";
+    fn check_bridge_ready() -> u64 = "emocon_host_check_bridge_ready";
+    fn check_ibus_ready() -> u64 = "emocon_host_check_ibus_ready";
 }
 
 pub fn host_exe_dir() -> str needs { EmoconHost } {
@@ -203,6 +206,7 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("snips_hotkey_enabled="); b.push_str(if cfg.snips_hotkey_enabled { "1\n" } else { "0\n" })
     b.push_str("clipboard_enabled="); b.push_str(if cfg.clipboard_enabled { "1\n" } else { "0\n" })
     b.push_str("clipboard_clear_on_startup="); b.push_str(if cfg.clipboard_clear_on_startup { "1\n" } else { "0\n" })
+    b.push_str("clipboard_auto_gif_url="); b.push_str(if cfg.clipboard_auto_gif_url { "1\n" } else { "0\n" })
     b.push_str("gif_paste_mode="); b.push_str(cfg.gif_paste_mode); b.push_str("\n")
     b.push_str("gif_animate_mode="); b.push_str(cfg.gif_animate_mode); b.push_str("\n")
     b.push_str("gif_restore_clipboard="); b.push_str(if cfg.gif_restore_clipboard { "1\n" } else { "0\n" })
@@ -809,6 +813,8 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         cfg.clipboard_enabled = (val == "1" || val == "true")
     } else if key == "clipboard_clear_on_startup" {
         cfg.clipboard_clear_on_startup = (val == "1" || val == "true")
+    } else if key == "clipboard_auto_gif_url" {
+        cfg.clipboard_auto_gif_url = (val == "1" || val == "true")
     } else if key == "gif_paste_mode" {
         cfg.gif_paste_mode = val.clone()
     } else if key == "gif_animate_mode" {
@@ -1128,7 +1134,7 @@ pub fn handle_host_cmd(
         if cfg.clipboard_enabled {
             let ok = ingest_clip_file(clip_dir, mut clip_idx, parts[1], cfg.clipboard_limit)
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
-            if ok && !clip_idx.items.is_empty() && !clip_idx.items[0].is_image && clip_idx.items[0].bytes <= 2048 {
+            if ok && cfg.clipboard_auto_gif_url && !clip_idx.items.is_empty() && !clip_idx.items[0].is_image && clip_idx.items[0].bytes <= 2048 {
                 let prev = clip_idx.items[0].preview
                 if prev.starts_with("http://") || prev.starts_with("https://") {
                     let full_u = load_clip_text(clip_dir, clip_idx.items[0].id).trim()
@@ -1143,7 +1149,7 @@ pub fn handle_host_cmd(
     } else if op == "CLIP_CHECK_HTML_GIF" && parts.len() >= 2 {
         let seq = if parts.len() >= 3 { parts[1].clone() } else { "" }
         let raw_html = unescape_tsv(if parts.len() >= 3 { parts[2] } else { parts[1] })
-        if cfg.clipboard_enabled {
+        if cfg.clipboard_enabled && cfg.clipboard_auto_gif_url {
             if extract_gif_url_from_html(raw_html) is .Some(hit) {
                 let resp = escape_tsv(hit.url)
                 resp.push("\t")
@@ -1205,7 +1211,11 @@ pub fn handle_host_cmd(
             let src_png = clip_media_path(clip_dir, clip_id, true)
             let img_bytes = try { std.sys.Fs.read(src_png)? } catch { std.sys.IoError { .. } => [] }
             if !img_bytes.is_empty() {
-                let sdir = std.path.join(clip_dir, "snippets")
+                // Store permanent saved image snippets in durable XDG data dir rather than disposable cache
+                let sdir = std.path.join(
+                    try { std.path.parent(gif_dir)? } catch { std.NotFound { .. } => clip_dir.clone() },
+                    "snippets",
+                )
                 let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
                 let dst_png = clip_media_path(sdir, clip_id, true)
                 let _ = try { std.sys.Fs.write(dst_png, img_bytes)? } catch { std.sys.IoError { .. } => () }
@@ -1924,13 +1934,15 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
         let msg = if no_gsettings {
             if enable { "Super+. / Super+; shortcut enabled ✓" } else { "Global shortcut disabled" }
         } else {
-            let m = install_launcher_and_shortcut_for_exe(exe, enable, logo)
-            if enable && cfg.snips_hotkey_enabled && !check_gnome_snips_hotkey_bound() {
-                let _ = install_snips_shortcut_for_exe(exe, true)
-                cfg.snips_hotkey_synced = true
-                let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+            let r1 = install_launcher_and_shortcut_for_exe_checked(exe, enable, logo)
+            if r1.ok && enable && cfg.snips_hotkey_enabled && !check_gnome_snips_hotkey_bound() {
+                let r2 = install_snips_shortcut_for_exe_checked(exe, true)
+                if r2.ok {
+                    cfg.snips_hotkey_synced = true
+                    let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+                }
             }
-            m
+            r1.msg
         }
         let main_bound = if no_gsettings { enable } else if enable { check_gnome_hotkey_bound() } else { false }
         let snips_bound = if no_gsettings { cfg.snips_hotkey_enabled } else { check_gnome_snips_hotkey_bound() }
@@ -1950,7 +1962,12 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
         let msg = if no_gsettings {
             if enable { "Super+V Snips shortcut enabled ✓" } else { "Super+V Snips shortcut disabled" }
         } else {
-            install_snips_shortcut_for_exe(exe, enable)
+            let r = install_snips_shortcut_for_exe_checked(exe, enable)
+            if !r.ok {
+                cfg.snips_hotkey_synced = false
+                let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+            }
+            r.msg
         }
         let main_bound = if no_gsettings { false } else { check_gnome_hotkey_bound() }
         let snips_bound = if no_gsettings { enable } else if enable { check_gnome_snips_hotkey_bound() } else { false }
@@ -1967,14 +1984,20 @@ pub fn dispatch_host_cmd(handle: u64, cat: Catalog, mut cfg: Config, mut clip_id
         let msg = if no_gsettings {
             if cfg.snips_hotkey_enabled { "Super+. / Super+; & Super+V shortcuts enabled ✓" } else { "Super+. / Super+; shortcut enabled ✓" }
         } else {
-            let m = install_launcher_and_shortcut_for_exe(exe, true, logo)
-            if cfg.snips_hotkey_enabled {
-                let _ = install_snips_shortcut_for_exe(exe, true)
-                cfg.snips_hotkey_synced = true
-                let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
-                "Super+. / Super+; & Super+V shortcuts enabled ✓"
+            let r1 = install_launcher_and_shortcut_for_exe_checked(exe, true, logo)
+            if !r1.ok {
+                r1.msg
+            } else if cfg.snips_hotkey_enabled {
+                let r2 = install_snips_shortcut_for_exe_checked(exe, true)
+                if r2.ok {
+                    cfg.snips_hotkey_synced = true
+                    let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+                    "Super+. / Super+; & Super+V shortcuts enabled ✓"
+                } else {
+                    r2.msg
+                }
             } else {
-                m
+                r1.msg
             }
         }
         let main_bound = if no_gsettings { true } else { check_gnome_hotkey_bound() }

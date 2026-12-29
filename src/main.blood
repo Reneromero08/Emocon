@@ -12,14 +12,31 @@ struct SelftestOut {
     recents_expanded: bool
 }
 
-fn find_asset_dir(rel: str, exe_dir: str) -> str needs { std.sys.Fs } {
-    resolve_asset_path_in(rel, exe_dir, SYSTEM_SHARE_DIR)
+@derive(std.Json)
+struct DoctorOut {
+    version: str
+    exe_dir: str
+    install_kind: str
+    asset_root: str
+    catalog_ok: bool
+    emoji_count: u64
+    desktop: str
+    session_type: str
+    gnome_session: bool
+    bridge_ready: bool
+    ibus_ready: bool
+    text_delivery: str
+    gif_delivery: str
+    main_shortcut_bound: bool
+    snips_shortcut_bound: bool
+    clipboard_enabled: bool
+    clipboard_auto_gif_url: bool
 }
 
 fn is_gnome_session() -> bool needs { std.sys.Env } {
-    let cur = ascii_lower(std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "")
-    let sess = ascii_lower(std.sys.Env.var("DESKTOP_SESSION") ?? "")
-    cur.contains("gnome") || sess.contains("gnome") || sess.contains("ubuntu")
+    let cur = std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? ""
+    let sess = std.sys.Env.var("DESKTOP_SESSION") ?? ""
+    is_gnome_desktop_env(cur, sess)
 }
 
 fn write_stdout_line(s: str) needs { std.sys.Stdio } {
@@ -48,6 +65,9 @@ pub fn main() -> u8 {
         let uninstall_user = false
         let install_bridge = false
         let run_setup = false
+        let run_doctor = false
+        let json_out = false
+        let send_quit = false
         let snap_dir = ""
         let query = ""
         let start_page = ""
@@ -73,6 +93,12 @@ pub fn main() -> u8 {
                 install_bridge = true
             } else if a == "--setup" {
                 run_setup = true
+            } else if a == "--doctor" {
+                run_doctor = true
+            } else if a == "--json" {
+                json_out = true
+            } else if a == "--quit" {
+                send_quit = true
             } else if a == "--verify-ui" {
                 verify_ui = true
                 if i + 1 < args.len() && !args[i + 1].starts_with("-") {
@@ -102,11 +128,13 @@ pub fn main() -> u8 {
             help.push("  --snips                 Open directly on the Snips & Clipboard tab\n")
             help.push("  --page <tab>            Open on emoji|kaomoji|symbols|gifs|snippets\n")
             help.push("  --query <text>          Prefill search box\n")
+            help.push("  --doctor [--json]       Check runtime, catalog, shortcuts, IBus & GNOME bridge\n")
             help.push("  --setup                 Install launcher, .desktop entry, shortcuts & GNOME bridge\n")
             help.push("  --install-shortcuts     Install emocon-toggle, .desktop entry, Super+. & Super+V\n")
-            help.push("  --uninstall-shortcuts   Remove Emocon GNOME shortcuts and restore Super+V\n")
+            help.push("  --uninstall-shortcuts   Remove Emocon GNOME shortcuts and restore Super+V (if owned)\n")
             help.push("  --uninstall-user        Remove per-user launcher, .desktop, shortcuts & GNOME bridge\n")
             help.push("  --install-bridge        Install and enable the GNOME Shell Wayland bridge extension\n")
+            help.push("  --quit                  Gracefully quit a running background Emocon instance\n")
             help.push("  --version, -V           Print version\n")
             help.push("  --help, -h              Show this help\n")
             let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(help))? } catch { std.sys.IoError { .. } => () }
@@ -130,56 +158,195 @@ pub fn main() -> u8 {
             }
         }
 
-        let exe_dir = provide { EmoconHost } { host_exe_dir() }
-
-        if uninstall_user {
-            write_stdout_line(uninstall_user_setup())
+        if send_quit {
+            let stopped = provide { EmoconHost } {
+                EmoconHost.try_activate_existing(std.bytes.of_str("__quit__")) != 0
+            }
+            if stopped {
+                write_stdout_line("Emocon stopped ✓")
+            } else {
+                write_stdout_line("Emocon is not running")
+            }
             return 0
         }
 
+        let exe_dir = provide { EmoconHost } { host_exe_dir() }
+        let allow_cwd = std.sys.Env.var("EMOCON_DEV_CWD") is .Some(_)
+        let asset_root = resolve_verified_root_in(exe_dir, SYSTEM_SHARE_DIR, allow_cwd)
+        let pkg_mode = is_package_install_in(exe_dir, SYSTEM_TOGGLE_BIN, SYSTEM_SHARE_DIR)
+
+        if run_doctor {
+            let cfg_d = load_config()
+            let data_d = if !asset_root.is_empty() { std.path.join(asset_root, "data") } else { "data" }
+            let cat_ok = false
+            let emoji_n: u64 = 0
+            let cache_p = catalog_cache_path()
+            if !asset_root.is_empty() {
+                let maybe_cat: Option<Catalog> = try { Option.Some(load_catalog_fast(data_d, cache_p, false)?) } catch {
+                    std.sys.IoError { .. } => .None,
+                    std.Malformed { .. } => .None,
+                    std.json.Bad { .. } => .None,
+                }
+                if maybe_cat is .Some(cat_doc) {
+                    cat_ok = true
+                    emoji_n = cat_doc.all_emoji.len()
+                }
+            }
+            let desk_s = std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? ""
+            let sess_t = std.sys.Env.var("XDG_SESSION_TYPE") ?? ""
+            let gnome_s = is_gnome_session()
+            let bridge_ok = provide { EmoconHost } { EmoconHost.check_bridge_ready() != 0 }
+            let ibus_ok = provide { EmoconHost } { EmoconHost.check_ibus_ready() != 0 }
+            let no_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
+            let main_kb = if gnome_s && !no_gs { check_gnome_hotkey_bound() } else { false }
+            let snips_kb = if gnome_s && !no_gs { check_gnome_snips_hotkey_bound() } else { false }
+            let text_mode = if bridge_ok {
+                "Direct (GNOME Wayland bridge)"
+            } else if ibus_ok {
+                "Direct (IBus)"
+            } else {
+                "Clipboard copy fallback (Ctrl+V)"
+            }
+            let gif_mode = if bridge_ok {
+                "Automated paste + drag-and-drop"
+            } else {
+                "Copy + Ctrl+V / drag-and-drop"
+            }
+            let ikind = if pkg_mode { "package" } else { "portable" }
+            let report = DoctorOut {
+                version: VERSION.clone(),
+                exe_dir: exe_dir.clone(),
+                install_kind: ikind.clone(),
+                asset_root: asset_root.clone(),
+                catalog_ok: cat_ok,
+                emoji_count: emoji_n,
+                desktop: desk_s.clone(),
+                session_type: sess_t.clone(),
+                gnome_session: gnome_s,
+                bridge_ready: bridge_ok,
+                ibus_ready: ibus_ok,
+                text_delivery: text_mode.clone(),
+                gif_delivery: gif_mode.clone(),
+                main_shortcut_bound: main_kb,
+                snips_shortcut_bound: snips_kb,
+                clipboard_enabled: cfg_d.clipboard_enabled,
+                clipboard_auto_gif_url: cfg_d.clipboard_auto_gif_url,
+            }
+            if json_out {
+                write_stdout_line(std.json.encode(report))
+                return if cat_ok { 0 } else { 1 }
+            }
+            write_stdout_line(VERSION)
+            let env_ln = "Install: "; env_ln.push(ikind); env_ln.push(" ("); env_ln.push(exe_dir); env_ln.push(")")
+            write_stdout_line(env_ln)
+            let d_ln = "Desktop: "; d_ln.push(if desk_s.is_empty() { "unknown" } else { desk_s }); d_ln.push(" · "); d_ln.push(if sess_t.is_empty() { "unknown" } else { sess_t })
+            write_stdout_line(d_ln)
+            if cat_ok {
+                let c_ln = "  ✓ Catalog           "; c_ln.push(std.json.encode(emoji_n)); c_ln.push(" emojis loaded ("); c_ln.push(asset_root); c_ln.push(")")
+                write_stdout_line(c_ln)
+            } else {
+                write_stdout_line("  ✗ Catalog           Missing emoji.json / windows_panels.json")
+            }
+            if gnome_s {
+                write_stdout_line(if main_kb { "  ✓ Super+. / ;       Registered" } else { "  ! Super+. / ;       Not bound (run emocon --setup)" })
+                write_stdout_line(if snips_kb { "  ✓ Super+V (Snips)   Registered" } else { "  ! Super+V (Snips)   Not bound (run emocon --setup)" })
+                write_stdout_line(if bridge_ok { "  ✓ GNOME bridge      Active" } else { "  ! GNOME bridge      Inactive (run emocon --setup, then log out/in once on Wayland)" })
+            }
+            write_stdout_line(if ibus_ok { "  ✓ IBus              Connected" } else { "  ! IBus              Not connected" })
+            let t_ln = "  • Text insertion:   "; t_ln.push(text_mode); write_stdout_line(t_ln)
+            let g_ln = "  • GIF / images:     "; g_ln.push(gif_mode); write_stdout_line(g_ln)
+            write_stdout_line(if cfg_d.clipboard_enabled { "  • Clipboard sync:   Local only (auto .gif URL fetch: off unless enabled)" } else { "  • Clipboard sync:   Disabled" })
+            return if cat_ok { 0 } else { 1 }
+        }
+
+        if uninstall_user {
+            let res = uninstall_user_setup_checked_env()
+            write_stdout_line(res.msg)
+            return if res.ok { 0 } else { 1 }
+        }
+
         if uninstall_shortcuts {
-            let m1 = install_launcher_and_shortcut_for_exe(exe_dir, false, "")
-            let m2 = install_snips_shortcut_for_exe(exe_dir, false)
-            write_stdout_line(m1)
-            write_stdout_line(m2)
-            return 0
+            let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, false, "")
+            let r2 = install_snips_shortcut_for_exe_checked(exe_dir, false)
+            write_stdout_line(r1.msg)
+            write_stdout_line(r2.msg)
+            return if r1.ok && r2.ok { 0 } else { 1 }
         }
 
         if install_shortcuts || run_setup {
             let cfg_sc = load_config()
-            let logo_p = find_asset_dir("assets/emocon.svg", exe_dir)
+            let logo_p = if !asset_root.is_empty() {
+                std.path.join(asset_root, "assets/emocon.svg")
+            } else {
+                resolve_asset_path_in("assets/emocon.svg", exe_dir, SYSTEM_SHARE_DIR)
+            }
             if run_setup && !install_shortcuts && !is_gnome_session() {
-                let home_s = std.sys.Env.var("HOME") ?? "/tmp"
+                if pkg_mode {
+                    write_stdout_line("System package launcher already installed at /usr/bin/emocon-toggle ✓")
+                    return 0
+                }
+                let home_s = resolve_home_dir()
+                let data_r = xdg_data_root()
+                let cfg_d = config_dir()
                 let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
                 let app_d = resolve_app_dir_in(cwd_s, exe_dir)
-                let _ = install_launcher_and_shortcut_in(home_s, app_d, logo_p, true, false)
+                let res = install_launcher_and_shortcut_checked(home_s, data_r, cfg_d, app_d, logo_p, false, true, false)
+                if !res.ok {
+                    write_stderr_line(res.msg)
+                    return 1
+                }
                 write_stdout_line("Desktop launcher & emocon-toggle installed ✓")
                 return 0
             }
-            let m1 = install_launcher_and_shortcut_for_exe(exe_dir, true, logo_p)
-            write_stdout_line(m1)
+            let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, true, logo_p)
+            write_stdout_line(r1.msg)
+            let ok_all = r1.ok
             if cfg_sc.snips_hotkey_enabled {
-                let m2 = install_snips_shortcut_for_exe(exe_dir, true)
-                write_stdout_line(m2)
-                cfg_sc.snips_hotkey_synced = true
-                let _ = try { save_config(cfg_sc)? } catch { std.sys.IoError { .. } => () }
+                let r2 = install_snips_shortcut_for_exe_checked(exe_dir, true)
+                write_stdout_line(r2.msg)
+                if r2.ok {
+                    cfg_sc.snips_hotkey_synced = true
+                    let _ = try { save_config(cfg_sc)? } catch { std.sys.IoError { .. } => () }
+                } else {
+                    ok_all = false
+                }
             }
             if run_setup && is_gnome_session() {
-                let m3 = install_gnome_bridge_for_exe(exe_dir)
-                write_stdout_line(m3)
+                let r3 = install_gnome_bridge_for_exe_checked(exe_dir)
+                write_stdout_line(r3.msg)
+                if !r3.ok {
+                    ok_all = false
+                }
             }
-            return 0
+            return if ok_all { 0 } else { 1 }
         }
 
         if install_bridge {
-            let m = install_gnome_bridge_for_exe(exe_dir)
-            write_stdout_line(m)
-            return 0
+            let r = install_gnome_bridge_for_exe_checked(exe_dir)
+            write_stdout_line(r.msg)
+            return if r.ok { 0 } else { 1 }
         }
 
-        let data_dir = resolve_dir_with_file_in("data", "emoji.json", exe_dir, SYSTEM_SHARE_DIR)
-        let css_path = find_asset_dir("assets/style.css", exe_dir)
-        let logo_path = find_asset_dir("assets/emocon.svg", exe_dir)
+        // Single-instance check BEFORE catalog load or cache pruning (prevents split-brain clipboard/GIF state)
+        if !selftest && query.is_empty() {
+            let activated = provide { EmoconHost } {
+                EmoconHost.try_activate_existing(std.bytes.of_str(start_page)) != 0
+            }
+            if activated {
+                return 0
+            }
+        }
+
+        if asset_root.is_empty() {
+            let err_msg = "emocon: failed to locate complete catalog (data/emoji.json + data/windows_panels.json) next to '"
+            err_msg.push(exe_dir)
+            err_msg.push("' or in /usr/share/emocon")
+            write_stderr_line(err_msg)
+            return 1
+        }
+        let data_dir = std.path.join(asset_root, "data")
+        let css_path = std.path.join(asset_root, "assets/style.css")
+        let logo_path = std.path.join(asset_root, "assets/emocon.svg")
 
         // Load catalog and config ONCE at startup (cached in memory; uses checksummed binary cache on disk!)
         let cache_p = catalog_cache_path()
@@ -236,9 +403,11 @@ pub fn main() -> u8 {
                 let has_tog = try { std.sys.Fs.exists(tog_p)? } catch { std.sys.IoError { .. } => false }
                 let has_logo = try { std.sys.Fs.exists(logo_path)? } catch { std.sys.IoError { .. } => false }
                 if has_tog && has_logo && check_gnome_hotkey_bound() {
-                    let _ = install_snips_shortcut_for_exe(exe_dir, true)
-                    cfg.snips_hotkey_synced = true
-                    let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+                    let sync_res = install_snips_shortcut_for_exe_checked(exe_dir, true)
+                    if sync_res.ok {
+                        cfg.snips_hotkey_synced = true
+                        let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+                    }
                 }
             }
         }

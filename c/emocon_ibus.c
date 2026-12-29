@@ -260,15 +260,17 @@ bool emocon_ibus_commit(const char *utf8_text) {
         g_source_remove(g_restore_id);
         g_restore_id = 0;
     }
+    if (!g_engine_active_or_pending && !g_active_engine) {
+        /* Refresh current IBus engine per transaction so multilingual users who switched
+         * input methods while Emocon slept in background are never reverted to an old layout. */
+        read_prev_engine_silent();
+        g_prev_engine_loaded = true;
+    }
     g_engine_active_or_pending = true;
     if (g_active_engine) {
         g_queue_push_tail(&g_queue, g_strdup(utf8_text));
         flush_queue();
         return true;
-    }
-    if (!g_prev_engine_loaded) {
-        read_prev_engine_silent();
-        g_prev_engine_loaded = true;
     }
     g_queue_push_tail(&g_queue, g_strdup(utf8_text));
     if (g_queue_expire_id) {

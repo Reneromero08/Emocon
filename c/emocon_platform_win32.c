@@ -177,7 +177,7 @@ bool emocon_ibus_commit(const char *utf8_text) {
     UINT sent = SendInput((UINT)(n_units * 2), inputs, (int)sizeof(INPUT));
     free(inputs);
     free(wbuf);
-    return sent > 0;
+    return sent == (UINT)(n_units * 2);
 }
 
 bool emocon_ibus_has_pending(void) { return false; }
@@ -201,8 +201,8 @@ bool emocon_bridge_paste_clipboard(void) {
     in[1].type = INPUT_KEYBOARD; in[1].ki.wVk = 'V';
     in[2].type = INPUT_KEYBOARD; in[2].ki.wVk = 'V'; in[2].ki.dwFlags = KEYEVENTF_KEYUP;
     in[3].type = INPUT_KEYBOARD; in[3].ki.wVk = VK_CONTROL; in[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(4, in, sizeof(INPUT));
-    return true;
+    UINT sent = SendInput(4, in, sizeof(INPUT));
+    return sent == 4;
 }
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {

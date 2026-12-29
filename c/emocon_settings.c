@@ -80,6 +80,7 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     if (ctx->sw_bg) gtk_switch_set_active(GTK_SWITCH(ctx->sw_bg), ctx->keep_in_background);
     if (ctx->sw_clipboard) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clipboard), ctx->clipboard_enabled);
     if (ctx->sw_clip_clear_startup) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clip_clear_startup), ctx->clipboard_clear_on_startup);
+    if (ctx->sw_clip_auto_gif_url) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clip_auto_gif_url), ctx->clipboard_auto_gif_url);
     const char *gpmodes[2] = { "file", "url" };
     for (int i = 0; i < 2; i++) {
         if (ctx->gif_paste_btns[i]) {
@@ -204,11 +205,13 @@ static void on_sw_ontop(GObject *obj, GParamSpec *pspec, gpointer data) {
     if (ctx->xid) emocon_x11_set_window_states(ctx->xid, ctx->always_on_top, true);
 }
 
+#ifdef __linux__
 static void request_hotkey_install(AppCtx *ctx, bool enable) {
     char *el = emocon_escape_tsv(ctx->logo_path ? ctx->logo_path : "assets/emocon.svg");
     emocon_queue_cmdf(ctx, "SYS_SET_HOTKEY\t%d\t%s", enable ? 1 : 0, el);
     g_free(el);
 }
+#endif
 
 static void on_sw_bg(GObject *obj, GParamSpec *pspec, gpointer data) {
     (void)pspec;
@@ -233,6 +236,14 @@ static void on_sw_clip_clear_startup(GObject *obj, GParamSpec *pspec, gpointer d
     if (ctx->syncing_settings) return;
     ctx->clipboard_clear_on_startup = gtk_switch_get_active(GTK_SWITCH(obj));
     emocon_set_setting(ctx, "clipboard_clear_on_startup", ctx->clipboard_clear_on_startup ? "1" : "0");
+}
+
+static void on_sw_clip_auto_gif_url(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->syncing_settings) return;
+    ctx->clipboard_auto_gif_url = gtk_switch_get_active(GTK_SWITCH(obj));
+    emocon_set_setting(ctx, "clipboard_auto_gif_url", ctx->clipboard_auto_gif_url ? "1" : "0");
 }
 
 static void on_clear_clipboard(GtkButton *btn, gpointer data) {
@@ -352,6 +363,7 @@ static void on_gif_api_remove(GtkButton *btn, gpointer data) {
     gtk_label_set_text(GTK_LABEL(ctx->footer_label), "API key removed (local vault only)");
 }
 
+#ifdef __linux__
 static void on_sw_hotkey(GObject *obj, GParamSpec *pspec, gpointer data) {
     (void)pspec;
     AppCtx *ctx = (AppCtx *)data;
@@ -382,6 +394,7 @@ static void on_install_bridge(GtkButton *btn, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     emocon_queue_cmd(ctx, "SYS_INSTALL_BRIDGE");
 }
+#endif
 
 static void on_export_saved(GObject *source, GAsyncResult *res, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
@@ -939,8 +952,9 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
 
     GtkWidget *ccard = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_add_css_class(ccard, "emocon-settings-card");
-    ctx->sw_clipboard = add_toggle_row(ccard, "Clipboard history", "Save copied text & images to Snips", G_CALLBACK(on_sw_clipboard), ctx);
+    ctx->sw_clipboard = add_toggle_row(ccard, "Clipboard history", "Save copied text & images locally to Snips", G_CALLBACK(on_sw_clipboard), ctx);
     ctx->sw_clip_clear_startup = add_toggle_row(ccard, "Clear clipboard on startup", "Wipe unpinned copies on restart", G_CALLBACK(on_sw_clip_clear_startup), ctx);
+    ctx->sw_clip_auto_gif_url = add_toggle_row(ccard, "Auto-download copied .gif URLs", "Fetch direct .gif links copied to clipboard", G_CALLBACK(on_sw_clip_auto_gif_url), ctx);
     gtk_box_append(GTK_BOX(med_root), ccard);
     gtk_stack_add_named(GTK_STACK(st), med_page, "media");
 
@@ -953,10 +967,13 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     ctx->sw_close_on_pick = add_toggle_row(sc_card, "Close after picking", "Auto-hide panel after clicking or pressing Enter", G_CALLBACK(on_sw_close), ctx);
     ctx->sw_close_on_enter = add_toggle_row(sc_card, "Close on Enter", "Auto-hide panel when inserting with Enter", G_CALLBACK(on_sw_close_on_enter), ctx);
     ctx->sw_always_on_top = add_toggle_row(sc_card, "Keep on top", "Float Emocon above other windows", G_CALLBACK(on_sw_ontop), ctx);
+#ifdef __linux__
     ctx->sw_hotkey = add_toggle_row(sc_card, "Global toggle shortcut", "Super+. and Super+; toggle Emocon", G_CALLBACK(on_sw_hotkey), ctx);
     ctx->sw_snips_hotkey = add_toggle_row(sc_card, "Snips shortcut (Super+V)", "Open Snips & Clipboard directly with Super+V", G_CALLBACK(on_sw_snips_hotkey), ctx);
+#endif
     ctx->sw_bg = add_toggle_row(sc_card, "Keep running in background", "Stay resident in RAM for instant toggle", G_CALLBACK(on_sw_bg), ctx);
 
+#ifdef __linux__
     GtkWidget *srow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_set_homogeneous(GTK_BOX(srow), TRUE);
     GtkWidget *re_btn = gtk_button_new_with_label("Reinstall launcher");
@@ -971,6 +988,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     g_signal_connect(br_btn, "clicked", G_CALLBACK(on_install_bridge), ctx);
     gtk_box_append(GTK_BOX(srow), br_btn);
     gtk_box_append(GTK_BOX(sc_card), srow);
+#endif
     gtk_box_append(GTK_BOX(sys_root), sc_card);
 
     GtkWidget *brow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);

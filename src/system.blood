@@ -43,10 +43,17 @@ pub fn format_desktop_exec(path: str) -> str {
 }
 
 pub fn build_toggle_script(cwd: str) -> str {
-    let b = std.bytes.Bytes.with_capacity(cwd.len() + 300)
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 512)
     b.push_str("#!/usr/bin/env bash\nset -e\n")
+    b.push_str("ACT_ARG=\"\"\n")
+    b.push_str("if [ \"$1\" = \"--snips\" ]; then ACT_ARG=\"snippets\"; fi\n")
+    b.push_str("if [ -n \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && command -v gdbus >/dev/null 2>&1; then\n")
+    b.push_str("    if gdbus call --session --timeout 1 --dest io.github.reneromero08.Emocon.Instance --object-path /io/github/reneromero08/Emocon/Instance --method io.github.reneromero08.Emocon.Instance.Activate \"$$ACT_ARG\" >/dev/null 2>&1; then\n")
+    b.push_str("        exit 0\n")
+    b.push_str("    fi\n")
+    b.push_str("fi\n")
     b.push_str("UID_NOW=\"$(id -u)\"\n")
-    b.push_str("if pgrep -u \"$$UID_NOW\" -x emocon-blood >/dev/null 2>&1; then\n")
+    b.push_str("if [ -z \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && pgrep -u \"$$UID_NOW\" -x emocon-blood >/dev/null 2>&1; then\n")
     b.push_str("    if [ \"$1\" = \"--snips\" ]; then\n")
     b.push_str("        pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood\n")
     b.push_str("    else\n")
@@ -170,6 +177,38 @@ pub fn gsettings_list_remove(raw: str, item: str, case_insensitive: bool) -> str
     format_gsettings_str_list(kept)
 }
 
+/// Quote a string as a GVariant literal (`'...'` with `\` and `'` escaped) so
+/// `gsettings set` accepts commands containing double-quotes or spaces safely.
+pub fn gsettings_quote_str(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 8)
+    b.push_str("'")
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch == 92 { // '\'
+            b.push_str("\\\\")
+        } else if ch == 39 { // '\''
+            b.push_str("\\'")
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    b.push_str("'")
+    try { b.to_str()? } catch { std.Malformed { .. } => "''" }
+}
+
+/// Exact colon-separated desktop token check (matches `GNOME` or `ubuntu:GNOME`, never `xubuntu`).
+pub fn is_gnome_desktop_env(xdg_cur: str, desk_sess: str) -> bool {
+    let cur = ascii_lower(xdg_cur)
+    for tok in cur.split(":") {
+        if tok.trim() == "gnome" {
+            return true
+        }
+    }
+    let sess = ascii_lower(desk_sess.trim())
+    sess == "gnome" || sess == "gnome-wayland" || sess == "gnome-xorg"
+        || sess == "ubuntu" || sess == "ubuntu-wayland" || sess == "ubuntu-xorg"
+}
+
 pub fn build_desktop_entry(toggle_path: str) -> str {
     let b = std.bytes.Bytes.with_capacity(toggle_path.len() + 256)
     b.push_str("[Desktop Entry]\nType=Application\nName=Emocon\n")
@@ -180,37 +219,54 @@ pub fn build_desktop_entry(toggle_path: str) -> str {
     try { b.to_str()? } catch { std.Malformed { .. } => "" }
 }
 
-fn run_prog2(prog: str, a1: str, a2: str) -> str needs { std.sys.Process } {
+pub struct CmdRes {
+    pub ok: bool
+    pub out: str
+}
+
+pub struct SysResult {
+    pub ok: bool
+    pub msg: str
+}
+
+fn run_prog_checked2(prog: str, a1: str, a2: str) -> CmdRes needs { std.sys.Process } {
     let cmd = std.sys.command(prog)
     std.sys.arg(mut cmd, a1)
     std.sys.arg(mut cmd, a2)
     let out = try { std.sys.Process.run_status(cmd)? } catch {
-        std.sys.IoError { .. } => return "",
+        std.sys.IoError { .. } => return CmdRes { ok: false, out: "" },
     }
-    out.stdout.trim()
+    let ok = out.status is std.sys.Exit.Code { code: 0 }
+    CmdRes { ok: ok, out: out.stdout.trim() }
 }
 
-fn run_prog3(prog: str, a1: str, a2: str, a3: str) -> str needs { std.sys.Process } {
+fn run_prog_checked3(prog: str, a1: str, a2: str, a3: str) -> CmdRes needs { std.sys.Process } {
     let cmd = std.sys.command(prog)
     std.sys.arg(mut cmd, a1)
     std.sys.arg(mut cmd, a2)
     std.sys.arg(mut cmd, a3)
     let out = try { std.sys.Process.run_status(cmd)? } catch {
-        std.sys.IoError { .. } => return "",
+        std.sys.IoError { .. } => return CmdRes { ok: false, out: "" },
     }
-    out.stdout.trim()
+    let ok = out.status is std.sys.Exit.Code { code: 0 }
+    CmdRes { ok: ok, out: out.stdout.trim() }
 }
 
-fn run_prog4(prog: str, a1: str, a2: str, a3: str, a4: str) -> str needs { std.sys.Process } {
+fn run_prog_checked4(prog: str, a1: str, a2: str, a3: str, a4: str) -> CmdRes needs { std.sys.Process } {
     let cmd = std.sys.command(prog)
     std.sys.arg(mut cmd, a1)
     std.sys.arg(mut cmd, a2)
     std.sys.arg(mut cmd, a3)
     std.sys.arg(mut cmd, a4)
     let out = try { std.sys.Process.run_status(cmd)? } catch {
-        std.sys.IoError { .. } => return "",
+        std.sys.IoError { .. } => return CmdRes { ok: false, out: "" },
     }
-    out.stdout.trim()
+    let ok = out.status is std.sys.Exit.Code { code: 0 }
+    CmdRes { ok: ok, out: out.stdout.trim() }
+}
+
+fn run_prog3(prog: str, a1: str, a2: str, a3: str) -> str needs { std.sys.Process } {
+    run_prog_checked3(prog, a1, a2, a3).out
 }
 
 pub const GNOME_KB_BASE: str = "org.gnome.settings-daemon.plugins.media-keys"
@@ -219,10 +275,60 @@ pub const GNOME_KB_PERIOD: str = "/org/gnome/settings-daemon/plugins/media-keys/
 pub const GNOME_KB_SEMICOLON: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-semicolon/"
 pub const GNOME_KB_SNIPS: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emocon-snips/"
 pub const GNOME_SHELL_KB: str = "org.gnome.shell.keybindings"
+pub const GNOME_SHELL_SCHEMA: str = "org.gnome.shell"
+pub const BRIDGE_UUID: str = "emocon-bridge@emocon"
+pub const SYSTEM_SHARE_DIR: str = "/usr/share/emocon"
+pub const SYSTEM_TOGGLE_BIN: str = "/usr/bin/emocon-toggle"
+
+@derive(std.Json)
+pub struct IntegrationState {
+    pub install_kind: str = "user"
+    pub created_toggle: bool = false
+    pub created_desktop: bool = false
+    pub created_icon: bool = false
+    pub bound_main_shortcuts: bool = false
+    pub bound_snips_shortcut: bool = false
+    pub removed_gnome_tray_super_v: bool = false
+    pub installed_gnome_bridge: bool = false
+}
+
+pub fn integration_state_path(cfg_dir: str) -> str {
+    std.path.join(cfg_dir, "integration.json")
+}
+
+pub fn load_integration_state_from(path: str) -> Option<IntegrationState> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let st = try { std.json.decode<IntegrationState>(raw)? } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    .Some(move st)
+}
+
+pub fn save_integration_state_to(st: IntegrationState, path: str) -> bool needs { std.sys.Fs } {
+    let parent = try { std.path.parent(path)? } catch { std.NotFound { .. } => "" }
+    if !parent.is_empty() {
+        let _ = try { std.sys.Fs.make_dir_all(parent)? } catch { std.sys.IoError { .. } => return false }
+    }
+    let out = std.json.encode(st)
+    out.push("\n")
+    try { std.sys.write_text(path, out)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn is_package_install_in(exe_dir: str, sys_toggle: str, sys_share: str) -> bool needs { std.sys.Fs } {
+    if exe_dir != "/usr/bin" {
+        return false
+    }
+    let has_tog = try { std.sys.Fs.exists(sys_toggle)? } catch { std.sys.IoError { .. } => false }
+    let has_cat = try { std.sys.Fs.exists(std.path.join(std.path.join(sys_share, "data"), "emoji.json"))? } catch { std.sys.IoError { .. } => false }
+    has_tog && has_cat
+}
 
 pub fn check_gnome_hotkey_bound() -> bool needs { std.sys.Process } {
-    let list_raw = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
-    if !list_raw.contains(GNOME_KB_PERIOD) {
+    let list_res = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+    if !list_res.ok || !list_res.out.contains(GNOME_KB_PERIOD) {
         return false
     }
     let schema = GNOME_KB_SCHEMA.clone()
@@ -233,8 +339,8 @@ pub fn check_gnome_hotkey_bound() -> bool needs { std.sys.Process } {
 }
 
 pub fn check_gnome_snips_hotkey_bound() -> bool needs { std.sys.Process } {
-    let list_raw = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
-    if !list_raw.contains(GNOME_KB_SNIPS) {
+    let list_res = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+    if !list_res.ok || !list_res.out.contains(GNOME_KB_SNIPS) {
         return false
     }
     let schema = GNOME_KB_SCHEMA.clone()
@@ -245,21 +351,47 @@ pub fn check_gnome_snips_hotkey_bound() -> bool needs { std.sys.Process } {
     cmd_out.contains("emocon-toggle") && cmd_out.contains("--snips") && bind_out.contains("<super>v")
 }
 
-pub fn install_launcher_and_shortcut_in(
+fn reset_gnome_custom_kb_if_owned(kb_path: str) -> bool needs { std.sys.Process } {
+    let schema = GNOME_KB_SCHEMA.clone()
+    schema.push(":")
+    schema.push(kb_path)
+    let cmd_res = run_prog_checked3("gsettings", "get", schema, "command")
+    if cmd_res.ok && !cmd_res.out.contains("emocon-toggle") && cmd_res.out != "''" && !cmd_res.out.is_empty() {
+        // User reassigned this slot to a different command — never clobber it!
+        return true
+    }
+    let ok1 = run_prog_checked3("gsettings", "reset", schema, "name").ok
+    let ok2 = run_prog_checked3("gsettings", "reset", schema, "binding").ok
+    let ok3 = run_prog_checked3("gsettings", "reset", schema, "command").ok
+    let cur = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+    if cur.ok && !cur.out.is_empty() {
+        let next_list = gsettings_list_remove(cur.out, kb_path, false)
+        let ok4 = run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", next_list).ok
+        return ok1 && ok2 && ok3 && ok4
+    }
+    ok1 && ok2 && ok3
+}
+
+pub fn install_launcher_and_shortcut_checked(
     home: str,
-    cwd: str,
+    data_root: str,
+    cfg_dir: str,
+    app_dir: str,
     logo_path: str,
+    pkg_mode: bool,
     enable: bool,
     run_gsettings: bool,
-) -> str needs { std.sys.Fs, std.sys.Process } {
+) -> SysResult needs { std.sys.Fs, std.sys.Process } {
     let local_dir = std.path.join(home, ".local")
     let bin_dir = std.path.join(local_dir, "bin")
-    let toggle_path = std.path.join(bin_dir, "emocon-toggle")
-    let share_dir = std.path.join(local_dir, "share")
-    let icon_dir = std.path.join(std.path.join(std.path.join(share_dir, "icons"), "hicolor"), std.path.join("scalable", "apps"))
+    let user_toggle = std.path.join(bin_dir, "emocon-toggle")
+    let toggle_path = if pkg_mode { SYSTEM_TOGGLE_BIN.clone() } else { user_toggle.clone() }
+    let icon_dir = std.path.join(std.path.join(std.path.join(data_root, "icons"), "hicolor"), std.path.join("scalable", "apps"))
     let icon_dst = std.path.join(icon_dir, "emocon.svg")
-    let desk_dir = std.path.join(share_dir, "applications")
+    let desk_dir = std.path.join(data_root, "applications")
     let desk_path = std.path.join(desk_dir, "emocon.desktop")
+    let st_path = integration_state_path(cfg_dir)
+    let st = load_integration_state_from(st_path) ?? IntegrationState {}
 
     let s1 = GNOME_KB_SCHEMA.clone()
     s1.push(":")
@@ -269,125 +401,181 @@ pub fn install_launcher_and_shortcut_in(
     s2.push(GNOME_KB_SEMICOLON)
 
     if enable {
-        let _ = try { std.sys.Fs.make_dir_all(bin_dir)? } catch { std.sys.IoError { .. } => () }
-        let _ = try { std.sys.Fs.make_dir_all(icon_dir)? } catch { std.sys.IoError { .. } => () }
-        let _ = try { std.sys.Fs.make_dir_all(desk_dir)? } catch { std.sys.IoError { .. } => () }
-
-        let _ = try { std.sys.write_text(toggle_path, build_toggle_script(cwd))? } catch { std.sys.IoError { .. } => () }
-        let _ = run_prog2("chmod", "0755", toggle_path)
-
-        if !logo_path.is_empty() {
-            let svg = try { std.sys.Fs.read(logo_path)? } catch { std.sys.IoError { .. } => [] }
-            if !svg.is_empty() {
-                let _ = try { std.sys.Fs.write(icon_dst, svg)? } catch { std.sys.IoError { .. } => () }
+        st.install_kind = if pkg_mode { "package" } else { "user" }
+        if !pkg_mode {
+            let mk_ok = try {
+                std.sys.Fs.make_dir_all(bin_dir)?
+                std.sys.Fs.make_dir_all(icon_dir)?
+                std.sys.Fs.make_dir_all(desk_dir)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if !mk_ok {
+                return SysResult { ok: false, msg: "Failed to create launcher directories" }
             }
-        }
+            let wt_ok = try { std.sys.write_text(user_toggle, build_toggle_script(app_dir))?; true } catch { std.sys.IoError { .. } => false }
+            if !wt_ok || !run_prog_checked2("chmod", "0755", user_toggle).ok {
+                return SysResult { ok: false, msg: "Failed to write emocon-toggle launcher" }
+            }
+            st.created_toggle = true
 
-        let _ = try { std.sys.write_text(desk_path, build_desktop_entry(toggle_path))? } catch { std.sys.IoError { .. } => () }
+            if !logo_path.is_empty() {
+                let svg = try { std.sys.Fs.read(logo_path)? } catch { std.sys.IoError { .. } => [] }
+                if !svg.is_empty() {
+                    if try { std.sys.Fs.write(icon_dst, svg)?; true } catch { std.sys.IoError { .. } => false } {
+                        st.created_icon = true
+                    }
+                }
+            }
+            let wd_ok = try { std.sys.write_text(desk_path, build_desktop_entry(user_toggle))?; true } catch { std.sys.IoError { .. } => false }
+            if !wd_ok {
+                return SysResult { ok: false, msg: "Failed to write emocon.desktop launcher" }
+            }
+            st.created_desktop = true
+        }
 
         if run_gsettings {
-            let cur = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
-            if !cur.is_empty() {
-                let list_val = gsettings_list_add(cur, GNOME_KB_PERIOD, false)
-                list_val = gsettings_list_add(list_val, GNOME_KB_SEMICOLON, false)
-                let _ = run_prog4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val)
-                let _ = run_prog4("gsettings", "set", s1, "name", "Emocon")
-                let _ = run_prog4("gsettings", "set", s1, "binding", "<Super>period")
-                let _ = run_prog4("gsettings", "set", s1, "command", toggle_path)
-                let _ = run_prog4("gsettings", "set", s2, "name", "Emocon (alternate)")
-                let _ = run_prog4("gsettings", "set", s2, "binding", "<Super>semicolon")
-                let _ = run_prog4("gsettings", "set", s2, "command", toggle_path)
+            let cur = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+            if !cur.ok || cur.out.is_empty() {
+                let _ = save_integration_state_to(st, st_path)
+                return SysResult { ok: false, msg: "Failed to read GNOME custom-keybindings (gsettings unavailable)" }
             }
+            let list_val = gsettings_list_add(cur.out, GNOME_KB_PERIOD, false)
+            list_val = gsettings_list_add(list_val, GNOME_KB_SEMICOLON, false)
+            let cmd_gv = gsettings_quote_str(format_desktop_exec(toggle_path))
+            let ok = run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val).ok
+                && run_prog_checked4("gsettings", "set", s1, "name", gsettings_quote_str("Emocon")).ok
+                && run_prog_checked4("gsettings", "set", s1, "binding", gsettings_quote_str("<Super>period")).ok
+                && run_prog_checked4("gsettings", "set", s1, "command", cmd_gv).ok
+                && run_prog_checked4("gsettings", "set", s2, "name", gsettings_quote_str("Emocon (alternate)")).ok
+                && run_prog_checked4("gsettings", "set", s2, "binding", gsettings_quote_str("<Super>semicolon")).ok
+                && run_prog_checked4("gsettings", "set", s2, "command", cmd_gv).ok
+            if !ok {
+                let _ = save_integration_state_to(st, st_path)
+                return SysResult { ok: false, msg: "Failed to configure GNOME Super+. / Super+; shortcuts" }
+            }
+            st.bound_main_shortcuts = true
         }
-        return "Super+. / Super+; shortcut enabled ✓"
+        let _ = save_integration_state_to(st, st_path)
+        return SysResult { ok: true, msg: "Super+. / Super+; shortcut enabled ✓" }
     }
 
+    let ok_all = true
     if run_gsettings {
-        let _ = run_prog3("gsettings", "reset", s1, "binding")
-        let _ = run_prog3("gsettings", "reset", s1, "command")
-        let _ = run_prog3("gsettings", "reset", s2, "binding")
-        let _ = run_prog3("gsettings", "reset", s2, "command")
-        let cur = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
-        if !cur.is_empty() {
-            let next_list = gsettings_list_remove(cur, GNOME_KB_PERIOD, false)
-            next_list = gsettings_list_remove(next_list, GNOME_KB_SEMICOLON, false)
-            let _ = run_prog4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", next_list)
-        }
+        let o1 = reset_gnome_custom_kb_if_owned(GNOME_KB_PERIOD)
+        let o2 = reset_gnome_custom_kb_if_owned(GNOME_KB_SEMICOLON)
+        ok_all = o1 && o2
+        st.bound_main_shortcuts = false
+        let _ = save_integration_state_to(st, st_path)
     }
-    "Global shortcut disabled"
+    SysResult { ok: ok_all, msg: if ok_all { "Global shortcut disabled" } else { "Failed to disable global shortcut" } }
 }
 
-pub fn install_snips_shortcut_in(
+pub fn install_snips_shortcut_checked(
     home: str,
-    cwd: str,
+    cfg_dir: str,
+    app_dir: str,
+    pkg_mode: bool,
     enable: bool,
     run_gsettings: bool,
-) -> str needs { std.sys.Fs, std.sys.Process } {
-    let local_dir = std.path.join(home, ".local")
-    let bin_dir = std.path.join(local_dir, "bin")
-    let toggle_path = std.path.join(bin_dir, "emocon-toggle")
+) -> SysResult needs { std.sys.Fs, std.sys.Process } {
+    let bin_dir = std.path.join(std.path.join(home, ".local"), "bin")
+    let user_toggle = std.path.join(bin_dir, "emocon-toggle")
+    let toggle_path = if pkg_mode { SYSTEM_TOGGLE_BIN.clone() } else { user_toggle.clone() }
+    let st_path = integration_state_path(cfg_dir)
+    let st = load_integration_state_from(st_path) ?? IntegrationState {}
 
     let s_snips = GNOME_KB_SCHEMA.clone()
     s_snips.push(":")
     s_snips.push(GNOME_KB_SNIPS)
 
     if enable {
-        let _ = try { std.sys.Fs.make_dir_all(bin_dir)? } catch { std.sys.IoError { .. } => () }
-        let _ = try { std.sys.write_text(toggle_path, build_toggle_script(cwd))? } catch { std.sys.IoError { .. } => () }
-        let _ = run_prog2("chmod", "0755", toggle_path)
+        if !pkg_mode {
+            let mk_ok = try { std.sys.Fs.make_dir_all(bin_dir)?; true } catch { std.sys.IoError { .. } => false }
+            let wt_ok = mk_ok && (try { std.sys.write_text(user_toggle, build_toggle_script(app_dir))?; true } catch { std.sys.IoError { .. } => false })
+            if !wt_ok || !run_prog_checked2("chmod", "0755", user_toggle).ok {
+                return SysResult { ok: false, msg: "Failed to write emocon-toggle launcher" }
+            }
+            st.created_toggle = true
+        }
 
         if run_gsettings {
-            // Free <Super>v from GNOME Shell's notification tray (preserving <Super>m)
-            let tray_raw = run_prog3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
-            if !tray_raw.is_empty() {
-                let tray_next = gsettings_list_remove(tray_raw, "<Super>v", true)
-                if tray_next != tray_raw {
-                    let _ = run_prog4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_next)
+            // Free <Super>v from GNOME Shell's notification tray (preserving <Super>m) and record ownership
+            let tray_res = run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
+            if tray_res.ok && !tray_res.out.is_empty() {
+                let tray_next = gsettings_list_remove(tray_res.out, "<Super>v", true)
+                if tray_next != tray_res.out {
+                    if run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_next).ok {
+                        st.removed_gnome_tray_super_v = true
+                    }
                 }
             }
-            let cur = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
-            if !cur.is_empty() {
-                let list_val = gsettings_list_add(cur, GNOME_KB_SNIPS, false)
-                let _ = run_prog4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val)
-                let _ = run_prog4("gsettings", "set", s_snips, "name", "Emocon Snips")
-                let _ = run_prog4("gsettings", "set", s_snips, "binding", "<Super>v")
-                let _ = run_prog4("gsettings", "set", s_snips, "command", build_snips_gnome_command(toggle_path))
+            let cur = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+            if !cur.ok || cur.out.is_empty() {
+                let _ = save_integration_state_to(st, st_path)
+                return SysResult { ok: false, msg: "Failed to read GNOME custom-keybindings (gsettings unavailable)" }
             }
+            let list_val = gsettings_list_add(cur.out, GNOME_KB_SNIPS, false)
+            let snips_gv = gsettings_quote_str(build_snips_gnome_command(toggle_path))
+            let ok = run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val).ok
+                && run_prog_checked4("gsettings", "set", s_snips, "name", gsettings_quote_str("Emocon Snips")).ok
+                && run_prog_checked4("gsettings", "set", s_snips, "binding", gsettings_quote_str("<Super>v")).ok
+                && run_prog_checked4("gsettings", "set", s_snips, "command", snips_gv).ok
+            if !ok {
+                let _ = save_integration_state_to(st, st_path)
+                return SysResult { ok: false, msg: "Failed to configure GNOME Super+V Snips shortcut" }
+            }
+            st.bound_snips_shortcut = true
         }
-        return "Super+V Snips shortcut enabled ✓"
+        let _ = save_integration_state_to(st, st_path)
+        return SysResult { ok: true, msg: "Super+V Snips shortcut enabled ✓" }
     }
 
+    let ok_all = true
     if run_gsettings {
-        let _ = run_prog3("gsettings", "reset", s_snips, "name")
-        let _ = run_prog3("gsettings", "reset", s_snips, "binding")
-        let _ = run_prog3("gsettings", "reset", s_snips, "command")
-        let cur = run_prog3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
-        if !cur.is_empty() {
-            let next_list = gsettings_list_remove(cur, GNOME_KB_SNIPS, false)
-            let _ = run_prog4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", next_list)
-        }
-        // Restore GNOME Shell's default <Super>v notification tray binding cleanly
-        let tray_raw = run_prog3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
-        if !tray_raw.is_empty() {
-            let tray_restored = gsettings_list_prepend(tray_raw, "<Super>v", true)
-            if tray_restored != tray_raw {
-                let _ = run_prog4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_restored)
+        ok_all = reset_gnome_custom_kb_if_owned(GNOME_KB_SNIPS)
+        // Only restore <Super>v to GNOME Shell's notification tray if Emocon actually removed it
+        if st.removed_gnome_tray_super_v {
+            let tray_res = run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
+            if tray_res.ok && !tray_res.out.is_empty() {
+                let tray_restored = gsettings_list_prepend(tray_res.out, "<Super>v", true)
+                if tray_restored != tray_res.out {
+                    let _ = run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_restored)
+                }
             }
+            st.removed_gnome_tray_super_v = false
         }
+        st.bound_snips_shortcut = false
+        let _ = save_integration_state_to(st, st_path)
     }
-    "Super+V Snips shortcut disabled"
+    SysResult { ok: ok_all, msg: if ok_all { "Super+V Snips shortcut disabled" } else { "Failed to disable Super+V Snips shortcut" } }
 }
 
-pub const SYSTEM_SHARE_DIR: str = "/usr/share/emocon"
-
-/// Resolve an application asset or data path across:
-/// 1. current working directory (dev checkouts / tests)
-/// 2. executable directory (portable tarball / Windows zip / ~/.local/share/emocon-app)
-/// 3. system share directory (/usr/share/emocon for .deb / distro packages)
-pub fn resolve_asset_path_in(rel: str, exe_dir: str, sys_dir: str) -> str needs { std.sys.Fs } {
-    if try { std.sys.Fs.exists(rel)? } catch { std.sys.IoError { .. } => false } {
-        return rel.clone()
+pub fn has_complete_catalog_dir(root: str) -> bool needs { std.sys.Fs } {
+    if root.is_empty() {
+        return false
     }
+    let data_d = std.path.join(root, "data")
+    let has_e = try { std.sys.Fs.exists(std.path.join(data_d, "emoji.json"))? } catch { std.sys.IoError { .. } => false }
+    let has_w = try { std.sys.Fs.exists(std.path.join(data_d, "windows_panels.json"))? } catch { std.sys.IoError { .. } => false }
+    has_e && has_w
+}
+
+/// Resolve one verified application root containing a complete catalog (`emoji.json` + `windows_panels.json`).
+/// Checks `<exe_dir>` first, then `<sys_dir>` (`/usr/share/emocon`), and only uses CWD when `allow_cwd` is set.
+pub fn resolve_verified_root_in(exe_dir: str, sys_dir: str, allow_cwd: bool) -> str needs { std.sys.Fs } {
+    if has_complete_catalog_dir(exe_dir) {
+        return exe_dir.clone()
+    }
+    if has_complete_catalog_dir(sys_dir) {
+        return sys_dir.clone()
+    }
+    if allow_cwd && has_complete_catalog_dir(".") {
+        return "."
+    }
+    ""
+}
+
+pub fn resolve_asset_path_in(rel: str, exe_dir: str, sys_dir: str) -> str needs { std.sys.Fs } {
     if !exe_dir.is_empty() {
         let p1 = std.path.join(exe_dir, rel)
         if try { std.sys.Fs.exists(p1)? } catch { std.sys.IoError { .. } => false } {
@@ -400,35 +588,39 @@ pub fn resolve_asset_path_in(rel: str, exe_dir: str, sys_dir: str) -> str needs 
             return p2
         }
     }
+    if try { std.sys.Fs.exists(rel)? } catch { std.sys.IoError { .. } => false } {
+        return rel.clone()
+    }
     rel.clone()
 }
 
-/// Resolve a directory containing a specific sentinel file across CWD, exe_dir, and sys_dir.
-/// Prevents unrelated user directories (e.g. `~/data`) from shadowing Emocon's catalog or extension.
-pub fn resolve_dir_with_file_in(rel_dir: str, sentinel: str, exe_dir: str, sys_dir: str) -> str needs { std.sys.Fs } {
-    let cwd_check = std.path.join(rel_dir, sentinel)
-    if try { std.sys.Fs.exists(cwd_check)? } catch { std.sys.IoError { .. } => false } {
-        return rel_dir.clone()
-    }
+/// Strictly resolve GNOME Shell bridge source ONLY from verified install roots (never from untrusted CWD).
+pub fn resolve_verified_bridge_src_in(exe_dir: str, sys_dir: str) -> str needs { std.sys.Fs } {
+    let rel = std.path.join("gnome-extension", BRIDGE_UUID)
+    let candidates: Vec<str> = []
     if !exe_dir.is_empty() {
-        let d1 = std.path.join(exe_dir, rel_dir)
-        let c1 = std.path.join(d1, sentinel)
-        if try { std.sys.Fs.exists(c1)? } catch { std.sys.IoError { .. } => false } {
-            return d1
-        }
+        candidates.push(std.path.join(exe_dir, rel))
     }
     if !sys_dir.is_empty() {
-        let d2 = std.path.join(sys_dir, rel_dir)
-        let c2 = std.path.join(d2, sentinel)
-        if try { std.sys.Fs.exists(c2)? } catch { std.sys.IoError { .. } => false } {
-            return d2
+        candidates.push(std.path.join(sys_dir, rel))
+    }
+    for d in candidates {
+        let meta_p = std.path.join(d, "metadata.json")
+        let ext_p = std.path.join(d, "extension.js")
+        let impl_p = std.path.join(d, "bridge_impl.js")
+        let meta = try { std.sys.Fs.read_text(meta_p)? } catch {
+            std.sys.IoError { .. } => "",
+            std.Malformed { .. } => "",
+        }
+        let has_ext = try { std.sys.Fs.exists(ext_p)? } catch { std.sys.IoError { .. } => false }
+        let has_impl = try { std.sys.Fs.exists(impl_p)? } catch { std.sys.IoError { .. } => false }
+        if meta.contains(BRIDGE_UUID) && has_ext && has_impl {
+            return d.clone()
         }
     }
-    rel_dir.clone()
+    ""
 }
 
-/// Prefer the directory containing the running `emocon-blood` binary over CWD so
-/// running `--setup` or enabling shortcuts from $HOME never bakes $HOME into emocon-toggle.
 pub fn resolve_app_dir_in(cwd: str, exe_dir: str) -> str needs { std.sys.Fs } {
     if !exe_dir.is_empty() {
         let exe_bin = std.path.join(exe_dir, "emocon-blood")
@@ -439,110 +631,186 @@ pub fn resolve_app_dir_in(cwd: str, exe_dir: str) -> str needs { std.sys.Fs } {
     cwd.clone()
 }
 
-pub fn install_launcher_and_shortcut_for_exe(exe_dir: str, enable: bool, logo_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
+pub fn install_launcher_and_shortcut_for_exe_checked(exe_dir: str, enable: bool, logo_path: str) -> SysResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = resolve_home_dir()
+    let data_r = xdg_data_root()
+    let cfg_d = config_dir()
     let cwd = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
     let app_dir = resolve_app_dir_in(cwd, exe_dir)
+    let pkg_mode = is_package_install_in(exe_dir, SYSTEM_TOGGLE_BIN, SYSTEM_SHARE_DIR)
     let run_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
-    install_launcher_and_shortcut_in(home, app_dir, logo_path, enable, run_gs)
+    install_launcher_and_shortcut_checked(home, data_r, cfg_d, app_dir, logo_path, pkg_mode, enable, run_gs)
 }
 
-pub fn install_snips_shortcut_for_exe(exe_dir: str, enable: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
+pub fn install_snips_shortcut_for_exe_checked(exe_dir: str, enable: bool) -> SysResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = resolve_home_dir()
+    let cfg_d = config_dir()
     let cwd = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
     let app_dir = resolve_app_dir_in(cwd, exe_dir)
+    let pkg_mode = is_package_install_in(exe_dir, SYSTEM_TOGGLE_BIN, SYSTEM_SHARE_DIR)
     let run_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
-    install_snips_shortcut_in(home, app_dir, enable, run_gs)
+    install_snips_shortcut_checked(home, cfg_d, app_dir, pkg_mode, enable, run_gs)
 }
 
-pub fn install_launcher_and_shortcut(enable: bool, logo_path: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    install_launcher_and_shortcut_for_exe("", enable, logo_path)
-}
-
-pub fn install_snips_shortcut(enable: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    install_snips_shortcut_for_exe("", enable)
-}
-
-pub fn install_gnome_bridge_in(home: str, src_dir: str, enable_ext: bool) -> str needs { std.sys.Fs, std.sys.Process } {
-    let entries = try { std.sys.Fs.list(src_dir)? } catch { std.sys.IoError { .. } => [] }
-    if entries.is_empty() {
-        return "GNOME Shell bridge files not found"
+/// Copy strictly the 3 allowlisted GNOME Shell bridge files (rejecting symlinks/arbitrary CWD files)
+/// and ensure activation survives GNOME Shell's one-time discovery logout/login.
+pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, enable_ext: bool) -> SysResult needs { std.sys.Fs, std.sys.Process } {
+    if src_dir.is_empty() {
+        return SysResult { ok: false, msg: "GNOME Shell bridge files not found" }
     }
+    let meta_raw = try { std.sys.Fs.read_text(std.path.join(src_dir, "metadata.json"))? } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    if !meta_raw.contains(BRIDGE_UUID) {
+        return SysResult { ok: false, msg: "GNOME Shell bridge files not found or invalid metadata.json" }
+    }
+
+    let entries = try { std.sys.Fs.list(src_dir)? } catch { std.sys.IoError { .. } => [] }
+    let allow: Vec<str> = ["metadata.json", "extension.js", "bridge_impl.js"]
+    let found_regular: Set<str> = Set.new()
+    for ent in entries {
+        if ent.kind == std.sys.FileKind.File {
+            found_regular.insert(ent.name.clone())
+        }
+    }
+    for req in allow {
+        if !found_regular.contains(req) {
+            return SysResult { ok: false, msg: "GNOME Shell bridge files incomplete (expected regular metadata.json, extension.js, bridge_impl.js)" }
+        }
+    }
+
     let dst_dir = std.path.join(
-        std.path.join(std.path.join(std.path.join(home, ".local"), "share"), "gnome-shell"),
-        std.path.join("extensions", "emocon-bridge@emocon"),
+        std.path.join(data_root, "gnome-shell"),
+        std.path.join("extensions", BRIDGE_UUID),
     )
     let dir_ok = try { std.sys.Fs.make_dir_all(dst_dir)?; true } catch { std.sys.IoError { .. } => false }
     if !dir_ok {
-        return "Failed to create GNOME Shell extensions directory"
+        return SysResult { ok: false, msg: "Failed to create GNOME Shell extensions directory" }
     }
-    let copied: u64 = 0
-    let failed: u64 = 0
-    for ent in entries {
-        if ent.kind == std.sys.FileKind.File {
-            let src_p = std.path.join(src_dir, ent.name)
-            let dst_p = std.path.join(dst_dir, ent.name)
-            let data = try { std.sys.Fs.read(src_p)? } catch { std.sys.IoError { .. } => [] }
-            if !data.is_empty() {
-                let wrote = try { std.sys.Fs.write(dst_p, data)?; true } catch { std.sys.IoError { .. } => false }
-                if wrote {
-                    copied += 1
-                } else {
-                    failed += 1
-                }
+    for fname in allow {
+        let src_p = std.path.join(src_dir, fname)
+        let dst_p = std.path.join(dst_dir, fname)
+        let data = try { std.sys.Fs.read(src_p)? } catch { std.sys.IoError { .. } => [] }
+        if data.is_empty() {
+            return SysResult { ok: false, msg: "Failed to read GNOME Shell bridge files" }
+        }
+        let wrote = try { std.sys.Fs.write(dst_p, data)?; true } catch { std.sys.IoError { .. } => false }
+        if !wrote {
+            return SysResult { ok: false, msg: "Failed to copy GNOME Shell bridge files" }
+        }
+    }
+
+    let st_path = integration_state_path(cfg_dir)
+    let st = load_integration_state_from(st_path) ?? IntegrationState {}
+    st.installed_gnome_bridge = true
+    let _ = save_integration_state_to(st, st_path)
+
+    if !enable_ext {
+        return SysResult { ok: true, msg: "GNOME Shell bridge installed ✓" }
+    }
+    if run_prog_checked2("gnome-extensions", "enable", BRIDGE_UUID).ok {
+        return SysResult { ok: true, msg: "GNOME Shell bridge enabled ✓" }
+    }
+    // GNOME Shell has not yet discovered the newly copied extension UUID in this session.
+    // Merge it into org.gnome.shell enabled-extensions (unless user extensions are disabled)
+    // so logging out and back in once activates it automatically.
+    let dis = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "disable-user-extensions")
+    if dis.ok && ascii_lower(dis.out) == "true" {
+        return SysResult { ok: true, msg: "GNOME Shell bridge installed (enable user extensions in GNOME Extensions app)" }
+    }
+    let cur = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "enabled-extensions")
+    if cur.ok && !cur.out.is_empty() {
+        let next = gsettings_list_add(cur.out, BRIDGE_UUID, false)
+        if run_prog_checked4("gsettings", "set", GNOME_SHELL_SCHEMA, "enabled-extensions", next).ok {
+            return SysResult { ok: true, msg: "GNOME Shell bridge installed (log out & back in once to activate)" }
+        }
+    }
+    SysResult { ok: true, msg: "GNOME Shell bridge installed (enable after next login with: gnome-extensions enable emocon-bridge@emocon)" }
+}
+
+pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run_gsettings: bool) -> SysResult needs { std.sys.Fs, std.sys.Process } {
+    let st_path = integration_state_path(cfg_dir)
+    let maybe_st = load_integration_state_from(st_path)
+    let st = maybe_st ?? IntegrationState {
+        install_kind: "user",
+        created_toggle: true,
+        created_desktop: true,
+        created_icon: true,
+        bound_main_shortcuts: true,
+        bound_snips_shortcut: true,
+        removed_gnome_tray_super_v: false,
+        installed_gnome_bridge: true,
+    }
+
+    let ok_all = true
+    if run_gsettings {
+        if st.bound_main_shortcuts {
+            let r1 = install_launcher_and_shortcut_checked(home, data_root, cfg_dir, "", "", false, false, true)
+            if !r1.ok { ok_all = false }
+        }
+        if st.bound_snips_shortcut || st.removed_gnome_tray_super_v {
+            let r2 = install_snips_shortcut_checked(home, cfg_dir, "", false, false, true)
+            if !r2.ok { ok_all = false }
+        }
+        if st.installed_gnome_bridge {
+            let _ = run_prog_checked2("gnome-extensions", "disable", BRIDGE_UUID)
+            let cur = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "enabled-extensions")
+            if cur.ok && cur.out.contains(BRIDGE_UUID) {
+                let next = gsettings_list_remove(cur.out, BRIDGE_UUID, false)
+                let _ = run_prog_checked4("gsettings", "set", GNOME_SHELL_SCHEMA, "enabled-extensions", next)
             }
         }
     }
-    if failed > 0 {
-        return "Failed to copy GNOME Shell bridge files"
-    }
-    if copied == 0 {
-        return "GNOME Shell bridge files not found"
-    }
-    if enable_ext {
-        let _ = run_prog2("gnome-extensions", "enable", "emocon-bridge@emocon")
-    }
-    "GNOME Shell bridge installed ✓"
-}
 
-pub fn uninstall_user_setup_in(home: str, run_gsettings: bool) -> str needs { std.sys.Fs, std.sys.Process } {
-    let _ = install_launcher_and_shortcut_in(home, "", "", false, run_gsettings)
-    let _ = install_snips_shortcut_in(home, "", false, run_gsettings)
-    if run_gsettings {
-        let _ = run_prog2("gnome-extensions", "disable", "emocon-bridge@emocon")
-    }
     let local_dir = std.path.join(home, ".local")
-    let share_dir = std.path.join(local_dir, "share")
     let toggle_path = std.path.join(std.path.join(local_dir, "bin"), "emocon-toggle")
-    let desk_path = std.path.join(std.path.join(share_dir, "applications"), "emocon.desktop")
+    let desk_path = std.path.join(std.path.join(data_root, "applications"), "emocon.desktop")
     let icon_path = std.path.join(
-        std.path.join(std.path.join(share_dir, "icons"), "hicolor"),
+        std.path.join(std.path.join(data_root, "icons"), "hicolor"),
         std.path.join("scalable", std.path.join("apps", "emocon.svg")),
     )
     let ext_dir = std.path.join(
-        std.path.join(share_dir, "gnome-shell"),
-        std.path.join("extensions", "emocon-bridge@emocon"),
+        std.path.join(data_root, "gnome-shell"),
+        std.path.join("extensions", BRIDGE_UUID),
     )
-    let _ = try { std.sys.Fs.remove(toggle_path)? } catch { std.sys.IoError { .. } => () }
-    let _ = try { std.sys.Fs.remove(desk_path)? } catch { std.sys.IoError { .. } => () }
-    let _ = try { std.sys.Fs.remove(icon_path)? } catch { std.sys.IoError { .. } => () }
-    let _ = try { std.sys.Fs.remove_tree(ext_dir)? } catch { std.sys.IoError { .. } => () }
-    "Removed Emocon user launcher, shortcuts & GNOME bridge ✓"
+
+    if st.created_toggle {
+        let _ = try { std.sys.Fs.remove(toggle_path)? } catch { std.sys.IoError { .. } => () }
+    }
+    if st.created_desktop {
+        let _ = try { std.sys.Fs.remove(desk_path)? } catch { std.sys.IoError { .. } => () }
+    }
+    if st.created_icon {
+        let _ = try { std.sys.Fs.remove(icon_path)? } catch { std.sys.IoError { .. } => () }
+    }
+    if st.installed_gnome_bridge {
+        let _ = try { std.sys.Fs.remove_tree(ext_dir)? } catch { std.sys.IoError { .. } => () }
+    }
+    let _ = try { std.sys.Fs.remove(st_path)? } catch { std.sys.IoError { .. } => () }
+
+    SysResult {
+        ok: ok_all,
+        msg: if ok_all { "Removed Emocon user launcher, shortcuts & GNOME bridge ✓" } else { "Removed user files, but some GNOME settings could not be updated" },
+    }
 }
 
-pub fn uninstall_user_setup() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
+pub fn uninstall_user_setup_checked_env() -> SysResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = resolve_home_dir()
+    let data_r = xdg_data_root()
+    let cfg_d = config_dir()
     let run_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
-    uninstall_user_setup_in(home, run_gs)
+    uninstall_user_setup_checked(home, data_r, cfg_d, run_gs)
+}
+
+pub fn install_gnome_bridge_for_exe_checked(exe_dir: str) -> SysResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let data_r = xdg_data_root()
+    let cfg_d = config_dir()
+    let src_dir = resolve_verified_bridge_src_in(exe_dir, SYSTEM_SHARE_DIR)
+    let enable_ext = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
+    install_gnome_bridge_checked(data_r, cfg_d, src_dir, enable_ext)
 }
 
 pub fn install_gnome_bridge_for_exe(exe_dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let src_dir = resolve_dir_with_file_in("gnome-extension/emocon-bridge@emocon", "metadata.json", exe_dir, SYSTEM_SHARE_DIR)
-    let enable_ext = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
-    install_gnome_bridge_in(home, src_dir, enable_ext)
-}
-
-pub fn install_gnome_bridge() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    install_gnome_bridge_for_exe("")
+    install_gnome_bridge_for_exe_checked(exe_dir).msg
 }

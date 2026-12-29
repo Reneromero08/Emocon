@@ -362,14 +362,7 @@ pub fn resolve_base_hex(cat: Catalog, hexcode: str) -> str {
 }
 
 pub fn catalog_cache_path() -> str needs { std.sys.Env } {
-    let base = std.sys.Env.var("XDG_CACHE_HOME") ?? (std.sys.Env.var("LOCALAPPDATA") ?? "")
-    let root = if !base.is_empty() {
-        base
-    } else {
-        let home = std.sys.Env.var("HOME") ?? "/tmp"
-        std.path.join(home, ".cache")
-    }
-    std.path.join(std.path.join(root, "emocon"), "catalog-v2.bin")
+    std.path.join(std.path.join(xdg_cache_root(), "emocon"), "catalog-v2.bin")
 }
 
 fn bin_fnv1a(data: [u8]) -> u64 {

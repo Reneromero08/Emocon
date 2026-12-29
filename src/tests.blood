@@ -1234,19 +1234,30 @@ test "gif_recovery_duplicate_undo_and_browser_capture" {
         let png_html = "<img src=\"https://example.com/screenshot.png\" alt=\"Static PNG\">"
         assert extract_gif_url_from_html(png_html) is .None
 
-        // 4. Protocol roundtrip for CLIP_CHECK_HTML_GIF (with fallback seq token) & CLIP_INGEST direct .gif URL auto-capture
+        // 4. Protocol roundtrip for CLIP_CHECK_HTML_GIF & CLIP_INGEST direct .gif URL auto-capture
+        // Default privacy posture: clipboard_auto_gif_url is FALSE (no silent background HTTP fetches)
+        assert !cfg.clipboard_auto_gif_url
         let hcmd = "CLIP_CHECK_HTML_GIF\t7\t"; hcmd.push(escape_tsv(chrome_html))
+        let (hk_off, hp_off) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, hcmd))
+        assert hk_off == "CLIP_FALLBACK_IMG" && hp_off == "7"
+        let url_tmp = std.path.join(clip_dir, ".copied-gif-url.tmp")
+        let _ = try { std.sys.write_text(url_tmp, "https://media.giphy.com/media/abc/giphy.gif?cid=42")? } catch { std.sys.IoError { .. } => () }
+        let icmd = "CLIP_INGEST\t"; icmd.push(url_tmp)
+        let (ck_off, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, icmd))
+        assert ck_off == ""
+        // When user explicitly opts in via Settings -> GIFs & Clips, both HTML and direct URL auto-download trigger
+        cfg.clipboard_auto_gif_url = true
         let (hk, hp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, hcmd))
         assert hk == "GIF_AUTO_DL" && hp == "https://media.giphy.com/media/123/giphy.gif?cid=99&ep=v1\tMichael Scott No\t7"
         let pcmd = "CLIP_CHECK_HTML_GIF\t8\t"; pcmd.push(escape_tsv(png_html))
         let (pk, pp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, pcmd))
         assert pk == "CLIP_FALLBACK_IMG" && pp == "8"
 
-        let url_tmp = std.path.join(clip_dir, ".copied-gif-url.tmp")
-        let _ = try { std.sys.write_text(url_tmp, "https://media.giphy.com/media/abc/giphy.gif?cid=42")? } catch { std.sys.IoError { .. } => () }
-        let icmd = "CLIP_INGEST\t"; icmd.push(url_tmp)
-        let (ck, cp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, icmd))
-        assert ck == "GIF_AUTO_DL" && cp == "https://media.giphy.com/media/abc/giphy.gif?cid=42\t"
+        let url_tmp2 = std.path.join(clip_dir, ".copied-gif-url2.tmp")
+        let _ = try { std.sys.write_text(url_tmp2, "https://media.giphy.com/media/def/giphy.gif?cid=43")? } catch { std.sys.IoError { .. } => () }
+        let icmd2 = "CLIP_INGEST\t"; icmd2.push(url_tmp2)
+        let (ck, cp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, icmd2))
+        assert ck == "GIF_AUTO_DL" && cp == "https://media.giphy.com/media/def/giphy.gif?cid=43\t"
         assert !clip_idx.items.is_empty() // URL is ALSO kept in text Clipboard history!
 
         // 5. GIF_IMPORT with fallback token: failed vault import triggers CLIP_FALLBACK_IMG, success drops fallback via GIF_IMPORT_OK
@@ -1990,8 +2001,10 @@ test "blood_placement_formatting_system_and_repo_checks" {
         assert format_desktop_exec("/home/u/.local/bin/emocon-toggle") == "/home/u/.local/bin/emocon-toggle"
         assert format_desktop_exec("/home/u/my bin/emocon-toggle") == "\"/home/u/my bin/emocon-toggle\""
         let fake_home = std.path.join(tmp, "home")
-        let msg_on = install_launcher_and_shortcut_in(fake_home, "/path with spaces/Emocon", "assets/emocon.svg", true, false)
-        assert msg_on.contains("enabled")
+        let fake_data_r = std.path.join(std.path.join(fake_home, ".local"), "share")
+        let fake_cfg_d = std.path.join(std.path.join(fake_home, ".config"), "emocon")
+        let res_on = install_launcher_and_shortcut_checked(fake_home, fake_data_r, fake_cfg_d, "/path with spaces/Emocon", "assets/emocon.svg", false, true, false)
+        assert res_on.ok && res_on.msg.contains("enabled")
         let tog_p = std.path.join(std.path.join(std.path.join(fake_home, ".local"), "bin"), "emocon-toggle")
         let tog_txt = try { std.sys.Fs.read_text(tog_p)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
         assert tog_txt.contains("cd '/path with spaces/Emocon'")
@@ -1999,10 +2012,10 @@ test "blood_placement_formatting_system_and_repo_checks" {
         let desk_p = std.path.join(std.path.join(std.path.join(std.path.join(fake_home, ".local"), "share"), "applications"), "emocon.desktop")
         let desk_txt = try { std.sys.Fs.read_text(desk_p)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
         assert desk_txt.contains("StartupWMClass=Emocon")
-        let msg_off = install_launcher_and_shortcut_in(fake_home, "/tmp", "", false, false)
-        assert msg_off.contains("disabled")
-        let bmsg = install_gnome_bridge_in(fake_home, "gnome-extension/emocon-bridge@emocon", false)
-        assert bmsg.contains("installed")
+        let res_off = install_launcher_and_shortcut_checked(fake_home, fake_data_r, fake_cfg_d, "/tmp", "", false, false, false)
+        assert res_off.ok && res_off.msg.contains("disabled")
+        let bres = install_gnome_bridge_checked(fake_data_r, fake_cfg_d, "gnome-extension/emocon-bridge@emocon", false)
+        assert bres.ok && bres.msg.contains("installed")
         let ext_js = std.path.join(std.path.join(std.path.join(std.path.join(fake_home, ".local"), "share"), "gnome-shell"), std.path.join(std.path.join("extensions", "emocon-bridge@emocon"), "extension.js"))
         assert (try { std.sys.Fs.exists(ext_js)? } catch { std.sys.IoError { .. } => false })
 
@@ -2183,13 +2196,14 @@ test "snips_super_v_shortcut_default_and_gsettings_merge" {
         tmp.push(pid)
         let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
         let fake_home = std.path.join(tmp, "home")
-        let on_msg = install_snips_shortcut_in(fake_home, "/path with spaces/Emocon", true, false)
-        assert on_msg.contains("Super+V") && on_msg.contains("enabled")
+        let fake_cfg_d = std.path.join(std.path.join(fake_home, ".config"), "emocon")
+        let on_res = install_snips_shortcut_checked(fake_home, fake_cfg_d, "/path with spaces/Emocon", false, true, false)
+        assert on_res.ok && on_res.msg.contains("Super+V") && on_res.msg.contains("enabled")
         let tog_p = std.path.join(std.path.join(std.path.join(fake_home, ".local"), "bin"), "emocon-toggle")
         let tog_txt = try { std.sys.Fs.read_text(tog_p)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
         assert tog_txt.contains("pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood")
-        let off_msg = install_snips_shortcut_in(fake_home, "/tmp", false, false)
-        assert off_msg.contains("Super+V") && off_msg.contains("disabled")
+        let off_res = install_snips_shortcut_checked(fake_home, fake_cfg_d, "/tmp", false, false, false)
+        assert off_res.ok && off_res.msg.contains("Super+V") && off_res.msg.contains("disabled")
 
         let cfg_path = std.path.join(tmp, "config.json")
         let clip_dir = std.path.join(tmp, "clip")
@@ -2465,81 +2479,104 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert !exe_dir.is_empty()
         assert (try { std.sys.Fs.exists(exe_dir)? } catch { std.sys.IoError { .. } => false })
 
-        let tmp = "/tmp/emocon-test-onboard-paths"
+        // 0. Pure XDG/Windows storage roots, GVariant quoting, and exact GNOME desktop token detection
+        assert is_abs_dir_path("/home/u")
+        assert is_abs_dir_path("C:\\Users\\u")
+        assert !is_abs_dir_path("") && !is_abs_dir_path("relative/dir")
+        assert xdg_config_root_from("", "C:\\Users\\u\\AppData\\Roaming", "/tmp") == "C:\\Users\\u\\AppData\\Roaming"
+        assert xdg_config_root_from("relative", "", "/home/u") == "/home/u/.config"
+        assert xdg_cache_root_from("/custom/cache", "C:\\Local", "/home/u") == "/custom/cache"
+        assert xdg_data_root_from("", "C:\\Users\\u\\AppData\\Local", "/tmp") == "C:\\Users\\u\\AppData\\Local"
+
+        assert gsettings_quote_str("\"/home/my user/.local/bin/emocon-toggle\" --snips") == "'\"/home/my user/.local/bin/emocon-toggle\" --snips'"
+        assert gsettings_quote_str("it's\\ok") == "'it\\'s\\\\ok'"
+
+        assert is_gnome_desktop_env("ubuntu:GNOME", "ubuntu")
+        assert is_gnome_desktop_env("GNOME", "")
+        assert !is_gnome_desktop_env("XFCE", "xubuntu")
+        assert !is_gnome_desktop_env("KDE", "plasma")
+        assert !is_gnome_desktop_env("Hyprland", "hyprland")
+
+        let pid_s = std.json.encode(std.sys.Process.pid().to_u64())
+        let tmp = "/tmp/emocon-test-onboard-"
+        tmp.push(pid_s)
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
         let fake_exe = std.path.join(tmp, "exe_app")
         let fake_sys = std.path.join(tmp, "sys_share")
         let fake_cwd = std.path.join(tmp, "user_home")
         let fake_home = std.path.join(tmp, "home")
+        let fake_data_r = std.path.join(tmp, "xdg_data")
+        let fake_cfg_d = std.path.join(tmp, "xdg_cfg")
         let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_exe, "data"))? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_exe, "assets"))? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_sys, "data"))? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_sys, "assets"))? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_cwd, "data"))? } catch { std.sys.IoError { .. } => () }
 
-        // Put real assets in fake_sys and fake_exe, and binary in fake_exe
+        // Put complete catalog in fake_sys, incomplete catalog (only emoji.json) in fake_exe first
         let _ = try { std.sys.write_text(std.path.join(fake_exe, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_exe, "data"), "emoji.json"), "[]")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_sys, "data"), "emoji.json"), "[]")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_sys, "data"), "windows_panels.json"), "{}")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_sys, "assets"), "only_sys.css"), "body{}")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_exe, "assets"), "only_exe.css"), "body{}")? } catch { std.sys.IoError { .. } => () }
 
-        // 1. resolve_asset_path_in falls back CWD -> exe_dir -> sys_dir
-        let p_exe = resolve_asset_path_in("assets/only_exe.css", fake_exe, fake_sys)
-        assert p_exe == std.path.join(fake_exe, "assets/only_exe.css")
-        let p_sys = resolve_asset_path_in("assets/only_sys.css", fake_exe, fake_sys)
-        assert p_sys == std.path.join(fake_sys, "assets/only_sys.css")
+        // 1. resolve_verified_root_in requires BOTH emoji.json & windows_panels.json (skips incomplete exe_dir -> picks sys_dir)
+        assert resolve_verified_root_in(fake_exe, fake_sys, false) == fake_sys
+        let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_exe, "data"), "windows_panels.json"), "{}")? } catch { std.sys.IoError { .. } => () }
+        assert resolve_verified_root_in(fake_exe, fake_sys, false) == fake_exe
 
-        // 2. resolve_dir_with_file_in ignores a decoy directory missing the sentinel file
-        let decoy_rel = std.path.join(fake_cwd, "data")
-        let d_res = resolve_dir_with_file_in(decoy_rel, "emoji.json", fake_exe, fake_sys)
-        assert d_res == decoy_rel // when rel is absolute without sentinel, stays fallback
-        let d_exe = resolve_dir_with_file_in("nonexistent_data_dir", "emoji.json", fake_exe, fake_sys)
-        assert d_exe == "nonexistent_data_dir"
-        let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_exe, "sub_data"))? } catch { std.sys.IoError { .. } => () }
-        let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_exe, "sub_data"), "emoji.json"), "[]")? } catch { std.sys.IoError { .. } => () }
-        let d_hit = resolve_dir_with_file_in("sub_data", "emoji.json", fake_exe, fake_sys)
-        assert d_hit == std.path.join(fake_exe, "sub_data")
-        let _ = try { std.sys.Fs.make_dir_all(std.path.join(fake_sys, "sys_only_data"))? } catch { std.sys.IoError { .. } => () }
-        let _ = try { std.sys.write_text(std.path.join(std.path.join(fake_sys, "sys_only_data"), "emoji.json"), "[]")? } catch { std.sys.IoError { .. } => () }
-        let d_sys = resolve_dir_with_file_in("sys_only_data", "emoji.json", fake_exe, fake_sys)
-        assert d_sys == std.path.join(fake_sys, "sys_only_data")
+        // 2. resolve_asset_path_in prefers exe_dir -> sys_dir
+        assert resolve_asset_path_in("assets/only_exe.css", fake_exe, fake_sys) == std.path.join(fake_exe, "assets/only_exe.css")
+        assert resolve_asset_path_in("assets/only_sys.css", fake_exe, fake_sys) == std.path.join(fake_sys, "assets/only_sys.css")
 
         // 3. resolve_app_dir_in prefers exe_dir when emocon-blood exists there, else falls back to cwd
         assert resolve_app_dir_in(fake_cwd, fake_exe) == fake_exe
         assert resolve_app_dir_in(fake_cwd, fake_sys) == fake_cwd
 
-        // 4. install_gnome_bridge_in reports missing files instead of claiming success
-        let missing_msg = install_gnome_bridge_in(fake_home, std.path.join(tmp, "no_such_ext"), false)
-        assert missing_msg.contains("not found")
-        let ok_ext = std.path.join(fake_sys, "ext")
+        // 4. resolve_verified_bridge_src_in NEVER reads CWD and requires valid UUID + all 3 files
+        assert resolve_verified_bridge_src_in(fake_exe, fake_sys).is_empty()
+        let ok_ext = std.path.join(std.path.join(fake_sys, "gnome-extension"), BRIDGE_UUID)
         let _ = try { std.sys.Fs.make_dir_all(ok_ext)? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(ok_ext, "metadata.json"), "{\"uuid\":\"emocon-bridge@emocon\"}")? } catch { std.sys.IoError { .. } => () }
-        let ok_msg = install_gnome_bridge_in(fake_home, ok_ext, false)
-        assert ok_msg.contains("installed")
-        let installed_meta = std.path.join(
-            std.path.join(std.path.join(std.path.join(fake_home, ".local"), "share"), "gnome-shell"),
-            std.path.join("extensions", std.path.join("emocon-bridge@emocon", "metadata.json")),
-        )
-        assert (try { std.sys.Fs.exists(installed_meta)? } catch { std.sys.IoError { .. } => false })
+        let _ = try { std.sys.write_text(std.path.join(ok_ext, "extension.js"), "export default class {}")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(ok_ext, "bridge_impl.js"), "export class EmoconBridgeImpl {}")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(ok_ext, "unlisted_extra.js"), "evil()")? } catch { std.sys.IoError { .. } => () }
+        assert resolve_verified_bridge_src_in(fake_exe, fake_sys) == ok_ext
 
-        // 5. install_gnome_bridge_in reports copy failure when destination write fails (dir blocking target file)
-        let bad_home = std.path.join(tmp, "bad_home")
-        let blocking_dir = std.path.join(
-            std.path.join(std.path.join(std.path.join(bad_home, ".local"), "share"), "gnome-shell"),
-            std.path.join("extensions", std.path.join("emocon-bridge@emocon", "metadata.json")),
-        )
+        // 5. install_gnome_bridge_checked copies ONLY allowlisted 3 files (never unlisted_extra.js) and reports errors honestly
+        let missing_res = install_gnome_bridge_checked(fake_data_r, fake_cfg_d, std.path.join(tmp, "no_such_ext"), false)
+        assert !missing_res.ok && missing_res.msg.contains("not found")
+        let ok_res = install_gnome_bridge_checked(fake_data_r, fake_cfg_d, ok_ext, false)
+        assert ok_res.ok && ok_res.msg.contains("installed")
+        let ext_dst = std.path.join(std.path.join(fake_data_r, "gnome-shell"), std.path.join("extensions", BRIDGE_UUID))
+        assert (try { std.sys.Fs.exists(std.path.join(ext_dst, "metadata.json"))? } catch { std.sys.IoError { .. } => false })
+        assert (try { std.sys.Fs.exists(std.path.join(ext_dst, "bridge_impl.js"))? } catch { std.sys.IoError { .. } => false })
+        assert !(try { std.sys.Fs.exists(std.path.join(ext_dst, "unlisted_extra.js"))? } catch { std.sys.IoError { .. } => true })
+
+        let bad_data = std.path.join(tmp, "bad_data")
+        let blocking_dir = std.path.join(std.path.join(bad_data, "gnome-shell"), std.path.join("extensions", std.path.join(BRIDGE_UUID, "metadata.json")))
         let _ = try { std.sys.Fs.make_dir_all(blocking_dir)? } catch { std.sys.IoError { .. } => () }
-        let fail_msg = install_gnome_bridge_in(bad_home, ok_ext, false)
-        assert fail_msg.contains("Failed to copy")
+        let fail_res = install_gnome_bridge_checked(bad_data, fake_cfg_d, ok_ext, false)
+        assert !fail_res.ok && fail_res.msg.contains("Failed to copy")
 
-        // 6. uninstall_user_setup_in cleans up launcher, .desktop, icon, and GNOME bridge extension
-        let _ = install_launcher_and_shortcut_in(fake_home, fake_exe, std.path.join(fake_exe, "assets/only_exe.css"), true, false)
-        let umsg = uninstall_user_setup_in(fake_home, false)
-        assert umsg.contains("Removed")
-        assert !(try { std.sys.Fs.exists(std.path.join(std.path.join(std.path.join(fake_home, ".local"), "bin"), "emocon-toggle"))? } catch { std.sys.IoError { .. } => true })
-        assert !(try { std.sys.Fs.exists(std.path.join(std.path.join(std.path.join(fake_home, ".local"), "share"), std.path.join("applications", "emocon.desktop")))? } catch { std.sys.IoError { .. } => true })
-        assert !(try { std.sys.Fs.exists(installed_meta)? } catch { std.sys.IoError { .. } => true })
+        // 6. Package-mode setup does NOT write shadowing user launcher/.desktop; user-mode setup & uninstall clean up cleanly
+        let pkg_home = std.path.join(tmp, "pkg_home")
+        let pkg_data = std.path.join(tmp, "pkg_data")
+        let pkg_cfg = std.path.join(tmp, "pkg_cfg")
+        let pkg_res = install_launcher_and_shortcut_checked(pkg_home, pkg_data, pkg_cfg, "/usr/bin", "", true, true, false)
+        assert pkg_res.ok
+        assert !(try { std.sys.Fs.exists(std.path.join(std.path.join(pkg_home, ".local"), std.path.join("bin", "emocon-toggle")))? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(std.path.join(pkg_data, std.path.join("applications", "emocon.desktop")))? } catch { std.sys.IoError { .. } => true })
+
+        let u_res = install_launcher_and_shortcut_checked(fake_home, fake_data_r, fake_cfg_d, fake_exe, std.path.join(fake_exe, "assets/only_exe.css"), false, true, false)
+        assert u_res.ok
+        assert (try { std.sys.Fs.exists(std.path.join(fake_data_r, std.path.join("applications", "emocon.desktop")))? } catch { std.sys.IoError { .. } => false })
+        let un_res = uninstall_user_setup_checked(fake_home, fake_data_r, fake_cfg_d, false)
+        assert un_res.ok && un_res.msg.contains("Removed")
+        assert !(try { std.sys.Fs.exists(std.path.join(std.path.join(fake_home, ".local"), std.path.join("bin", "emocon-toggle")))? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(std.path.join(fake_data_r, std.path.join("applications", "emocon.desktop")))? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(ext_dst)? } catch { std.sys.IoError { .. } => true })
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }

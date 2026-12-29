@@ -42,6 +42,7 @@ pub struct Config {
     pub snips_hotkey_synced: bool = false
     pub clipboard_enabled: bool = true
     pub clipboard_clear_on_startup: bool = false
+    pub clipboard_auto_gif_url: bool = false
     pub clipboard_limit: u64 = 25
     pub gif_paste_mode: str = "file"
     pub gif_animate_mode: str = "visible"
@@ -203,10 +204,88 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     cfg
 }
 
+pub fn is_abs_dir_path(p: str) -> bool {
+    if p.is_empty() {
+        return false
+    }
+    if p.byte(0) == 47 { // '/'
+        return true
+    }
+    if p.len() >= 3 {
+        let c0 = p.byte(0)
+        let is_alpha = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)
+        if is_alpha && p.byte(1) == 58 && (p.byte(2) == 47 || p.byte(2) == 92) { // C:/ or C:\
+            return true
+        }
+    }
+    false
+}
+
+pub fn resolve_home_dir() -> str needs { std.sys.Env } {
+    let h = std.sys.Env.var("HOME") ?? ""
+    if is_abs_dir_path(h) {
+        return h
+    }
+    let up = std.sys.Env.var("USERPROFILE") ?? ""
+    if is_abs_dir_path(up) {
+        return up
+    }
+    let hd = std.sys.Env.var("HOMEDRIVE") ?? ""
+    let hp = std.sys.Env.var("HOMEPATH") ?? ""
+    if !hd.is_empty() && !hp.is_empty() {
+        let joined = hd.clone()
+        joined.push(hp)
+        if is_abs_dir_path(joined) {
+            return joined
+        }
+    }
+    "/tmp"
+}
+
+pub fn xdg_config_root_from(xdg: str, appdata: str, home: str) -> str {
+    if is_abs_dir_path(xdg) {
+        return xdg.clone()
+    }
+    if is_abs_dir_path(appdata) {
+        return appdata.clone()
+    }
+    std.path.join(home, ".config")
+}
+
+pub fn xdg_cache_root_from(xdg: str, localappdata: str, home: str) -> str {
+    if is_abs_dir_path(xdg) {
+        return xdg.clone()
+    }
+    if is_abs_dir_path(localappdata) {
+        return localappdata.clone()
+    }
+    std.path.join(home, ".cache")
+}
+
+pub fn xdg_data_root_from(xdg: str, localappdata: str, home: str) -> str {
+    if is_abs_dir_path(xdg) {
+        return xdg.clone()
+    }
+    if is_abs_dir_path(localappdata) {
+        return localappdata.clone()
+    }
+    std.path.join(std.path.join(home, ".local"), "share")
+}
+
+pub fn xdg_config_root() -> str needs { std.sys.Env } {
+    xdg_config_root_from(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("APPDATA") ?? "", resolve_home_dir())
+}
+
+pub fn xdg_cache_root() -> str needs { std.sys.Env } {
+    xdg_cache_root_from(std.sys.Env.var("XDG_CACHE_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", resolve_home_dir())
+}
+
+pub fn xdg_data_root() -> str needs { std.sys.Env } {
+    xdg_data_root_from(std.sys.Env.var("XDG_DATA_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", resolve_home_dir())
+}
+
 pub fn config_dir() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
-    std.path.join(xdg, "emocon")
+    std.path.join(xdg_config_root(), "emocon")
 }
 
 pub fn config_path() -> str needs { std.sys.Env } {

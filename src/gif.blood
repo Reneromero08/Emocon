@@ -125,15 +125,11 @@ struct GiphyResp {
 }
 
 pub fn gif_vault_dir() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? std.path.join(std.path.join(home, ".local"), "share")
-    std.path.join(std.path.join(xdg, "emocon"), "gifs")
+    std.path.join(std.path.join(xdg_data_root(), "emocon"), "gifs")
 }
 
 pub fn gif_cache_dir() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let xdg = std.sys.Env.var("XDG_CACHE_HOME") ?? std.path.join(home, ".cache")
-    std.path.join(std.path.join(xdg, "emocon"), "gif-cache")
+    std.path.join(std.path.join(xdg_cache_root(), "emocon"), "gif-cache")
 }
 
 pub fn sanitize_gif_category(raw: str) -> str {

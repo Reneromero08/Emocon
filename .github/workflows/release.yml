@@ -13,8 +13,8 @@ env:
 
 jobs:
   linux:
-    name: Linux x86_64
-    runs-on: ubuntu-latest
+    name: Linux x86_64 (Ubuntu 24.04 / glibc 2.39)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -25,6 +25,9 @@ jobs:
             build-essential \
             clang \
             pkg-config \
+            dpkg-dev \
+            desktop-file-utils \
+            fontconfig \
             libgtk-4-dev \
             libadwaita-1-dev \
             libibus-1.0-dev \
@@ -32,6 +35,14 @@ jobs:
             ibus-data \
             libx11-dev \
             fonts-noto-color-emoji
+
+      - name: Install pinned Unicode Emoji 17.0 font (NotoColorEmoji v2.051)
+        run: |
+          sudo mkdir -p /usr/local/share/fonts
+          curl -fsSL "https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.051/fonts/NotoColorEmoji.ttf" -o /tmp/NotoColorEmoji.ttf
+          echo "72a635cb3d2f3524c51620cdde406b217204e8a6a06c6a096ff8ed4b5fd6e27b  /tmp/NotoColorEmoji.ttf" | sha256sum -c -
+          sudo mv /tmp/NotoColorEmoji.ttf /usr/local/share/fonts/NotoColorEmoji.ttf
+          sudo fc-cache -f
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
@@ -43,79 +54,32 @@ jobs:
           rm -f /tmp/blood.tar.gz
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Build, verify repo, generate catalog, and test (Blood)
+      - name: Build, enforce glibc <= 2.39, generate canonical catalog & test (Blood)
         run: |
           blood check
           blood build -o emocon-blood
+          BAD_GLIBC="$(objdump -T emocon-blood | grep -oE 'GLIBC_2\.[0-9]+' | awk -F. '$2 > 39' | sort -u || true)"
+          if [ -n "$BAD_GLIBC" ]; then
+            echo "FAIL: emocon-blood requires glibc > 2.39: $BAD_GLIBC" >&2
+            exit 1
+          fi
           ./emocon-blood --check-repo
           ./emocon-blood --build-data
           blood test
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: canonical-emoji-catalog
+          path: data/emoji.json
+
       - name: Package Linux archive & .deb
         run: |
           mkdir -p dist/emocon
-          cp emocon-blood install.sh README.md DESIGN.md LICENSE Makefile dist/emocon/
+          cp emocon-blood install.sh README.md DESIGN.md PRIVACY.md LICENSE Makefile dist/emocon/
           chmod 0755 dist/emocon/emocon-blood dist/emocon/install.sh
           cp -r assets data gnome-extension dist/emocon/
           tar -czf emocon-linux-x86_64.tar.gz -C dist emocon
-
-          DEB_VER="${GITHUB_REF_NAME#v}"
-          case "$DEB_VER" in [0-9]*) ;; *) DEB_VER="2.1.1" ;; esac
-          DEB_ROOT="dist/deb"
-          mkdir -p \
-            "$DEB_ROOT/DEBIAN" \
-            "$DEB_ROOT/usr/bin" \
-            "$DEB_ROOT/usr/share/emocon" \
-            "$DEB_ROOT/usr/share/applications" \
-            "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps"
-          cp emocon-blood "$DEB_ROOT/usr/bin/emocon-blood"
-          chmod 0755 "$DEB_ROOT/usr/bin/emocon-blood"
-          ln -s emocon-blood "$DEB_ROOT/usr/bin/emocon"
-          cat > "$DEB_ROOT/usr/bin/emocon-toggle" <<'EOF'
-          #!/usr/bin/env bash
-          set -e
-          UID_NOW="$(id -u)"
-          if pgrep -u "$UID_NOW" -x emocon-blood >/dev/null 2>&1; then
-              if [ "$1" = "--snips" ]; then
-                  pkill -u "$UID_NOW" -USR2 -x emocon-blood
-              else
-                  pkill -u "$UID_NOW" -USR1 -x emocon-blood
-              fi
-              exit 0
-          fi
-          exec /usr/bin/emocon-blood "$@"
-          EOF
-          chmod 0755 "$DEB_ROOT/usr/bin/emocon-toggle"
-          cp -r assets data gnome-extension "$DEB_ROOT/usr/share/emocon/"
-          cp assets/emocon.svg "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/emocon.svg"
-          cat > "$DEB_ROOT/usr/share/applications/emocon.desktop" <<'EOF'
-          [Desktop Entry]
-          Type=Application
-          Name=Emocon
-          GenericName=Emoji, GIF & Snippet Picker
-          Comment=Fast zero-clipboard emoji, kaomoji, symbol, GIF, snippet & clipboard picker
-          Exec=/usr/bin/emocon-toggle
-          Icon=emocon
-          Terminal=false
-          Categories=Utility;
-          Keywords=emoji;kaomoji;symbol;gif;snippet;clipboard;emoticon;picker;
-          StartupNotify=false
-          EOF
-          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
-          Package: emocon
-          Version: ${DEB_VER}
-          Section: utils
-          Priority: optional
-          Architecture: amd64
-          Maintainer: Reneromero08 <Reneromero08@users.noreply.github.com>
-          Homepage: https://github.com/Reneromero08/Emocon
-          Depends: libgtk-4-1 (>= 4.10), libadwaita-1-0, libibus-1.0-5, libsoup-3.0-0, libx11-6, fonts-noto-color-emoji
-          Description: Fast emoji, kaomoji, symbol, GIF, snippet, and clipboard picker
-           Types directly into your active app without stealing focus or clobbering
-           your clipboard. Built with a majority-Blood core and GTK4/libadwaita host.
-          EOF
-          dpkg-deb --root-owner-group --build "$DEB_ROOT" emocon-linux-x86_64.deb
-          dpkg-deb --info emocon-linux-x86_64.deb
+          bash scripts/build-deb.sh "${GITHUB_REF_NAME}" emocon-linux-x86_64.deb
           ls -lh emocon-linux-x86_64.tar.gz emocon-linux-x86_64.deb
 
       - uses: actions/upload-artifact@v4
@@ -127,6 +91,7 @@ jobs:
 
   macos:
     name: macOS arm64
+    needs: [linux]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -148,16 +113,20 @@ jobs:
           echo "C_INCLUDE_PATH=$INCS" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$LIBS" >> "$GITHUB_ENV"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: canonical-emoji-catalog
+          path: data
+
       - name: Build macOS binary
         run: |
           blood check
           blood build -o emocon-blood
-          ./emocon-blood --build-data
 
       - name: Package macOS archive
         run: |
           mkdir -p dist/emocon
-          cp emocon-blood README.md DESIGN.md LICENSE dist/emocon/
+          cp emocon-blood README.md DESIGN.md PRIVACY.md LICENSE dist/emocon/
           cp -r assets data dist/emocon/
           tar -czf emocon-macos-arm64.tar.gz -C dist emocon
 
@@ -168,6 +137,7 @@ jobs:
 
   windows:
     name: Windows x86_64
+    needs: [linux]
     runs-on: windows-latest
     defaults:
       run:
@@ -209,16 +179,20 @@ jobs:
           echo "LIB=${LIB};${UCRT_LIB}" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=${UCRT_LIB}" >> "$GITHUB_ENV"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: canonical-emoji-catalog
+          path: data
+
       - name: Build Windows binary
         run: |
           "$BLOOD_BIN" check
           "$BLOOD_BIN" build -o emocon-blood.exe
-          ./emocon-blood.exe --build-data
 
       - name: Package pruned self-contained Windows zip
         run: |
           mkdir -p dist/emocon/share/glib-2.0/schemas
-          cp emocon-blood.exe README.md DESIGN.md LICENSE dist/emocon/
+          cp emocon-blood.exe README.md DESIGN.md PRIVACY.md LICENSE dist/emocon/
           cp -r assets data dist/emocon/
           cp /ucrt64/share/glib-2.0/schemas/gschemas.compiled dist/emocon/share/glib-2.0/schemas/ || true
           # Copy only the exact UCRT64 DLLs linked by emocon-blood.exe and strip them
@@ -242,6 +216,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: artifacts
           merge-multiple: true
 

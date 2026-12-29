@@ -197,6 +197,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->snips_hotkey_enabled = true;
     ctx->clipboard_enabled = true;
     ctx->clipboard_clear_on_startup = false;
+    ctx->clipboard_auto_gif_url = false;
     snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "file");
     snprintf(ctx->gif_animate_mode, sizeof(ctx->gif_animate_mode), "visible");
     ctx->gif_restore_clipboard = true;
@@ -240,6 +241,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         }
         else if (strcmp(k, "clipboard_enabled") == 0) ctx->clipboard_enabled = (strcmp(v, "1") == 0);
         else if (strcmp(k, "clipboard_clear_on_startup") == 0) ctx->clipboard_clear_on_startup = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "clipboard_auto_gif_url") == 0) ctx->clipboard_auto_gif_url = (strcmp(v, "1") == 0);
         else if (strcmp(k, "gif_paste_mode") == 0) snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "%s", v);
         else if (strcmp(k, "gif_animate_mode") == 0) snprintf(ctx->gif_animate_mode, sizeof(ctx->gif_animate_mode), "%s", v);
         else if (strcmp(k, "gif_restore_clipboard") == 0) ctx->gif_restore_clipboard = (strcmp(v, "1") == 0);
@@ -390,12 +392,30 @@ static gboolean quit_after_ibus_cb(gpointer data) {
 
 static bool hide_window_to_bg(AppCtx *ctx);
 
+static void deliver_text_with_fallback(AppCtx *ctx, const char *text) {
+    if (!text || !*text) return;
+    if (emocon_ibus_commit(text)) return;
+    /* Neither GNOME Wayland bridge nor IBus/native input succeeded — never silently drop the pick! */
+    GdkDisplay *disp = gdk_display_get_default();
+    GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+    if (cb) {
+        if (ctx) {
+            emocon_arm_clip_suppress(ctx);
+            emocon_gif_discard_pending_restore(ctx);
+        }
+        gdk_clipboard_set_text(cb, text);
+    }
+    if (ctx && ctx->footer_label) {
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Copied to clipboard — press Ctrl+V");
+    }
+}
+
 static gboolean commit_after_unmap_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
     AppCtx *ctx = job->ctx;
     bool should_close = job->should_close;
     if (ctx && ctx->running) {
-        emocon_ibus_commit(job->text);
+        deliver_text_with_fallback(ctx, job->text);
     }
     g_free(job->text);
     g_free(job);
@@ -423,7 +443,7 @@ static gboolean commit_after_bridge_focus_cb(gpointer data) {
     AppCtx *ctx = job->ctx;
     bool should_quit = job->should_close;
     if (ctx && ctx->running) {
-        emocon_ibus_commit(job->text);
+        deliver_text_with_fallback(ctx, job->text);
     }
     g_free(job->text);
     g_free(job);
@@ -494,7 +514,7 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
             return;
         }
     }
-    emocon_ibus_commit(chars);
+    deliver_text_with_fallback(ctx, chars);
 }
 
 /* ---- Grid cells & section builder ---- */
@@ -3454,33 +3474,187 @@ static void tighten_config_dir_perms(void) {
 
 /* ---- FFI entry points driven by Blood's main loop ---- */
 
+#ifdef __linux__
+static const char EMOCON_INST_BUS[] = "io.github.reneromero08.Emocon.Instance";
+static const char EMOCON_INST_PATH[] = "/io/github/reneromero08/Emocon/Instance";
+static const char EMOCON_INST_IFACE[] = "io.github.reneromero08.Emocon.Instance";
+static const char EMOCON_INST_XML[] =
+    "<node>"
+    "  <interface name='io.github.reneromero08.Emocon.Instance'>"
+    "    <method name='Activate'>"
+    "      <arg type='s' name='arg' direction='in'/>"
+    "      <arg type='b' name='ok' direction='out'/>"
+    "    </method>"
+    "  </interface>"
+    "</node>";
+
+static void on_instance_dbus_call(
+    GDBusConnection *conn, const gchar *sender, const gchar *obj_path,
+    const gchar *iface_name, const gchar *method_name, GVariant *params,
+    GDBusMethodInvocation *inv, gpointer user_data)
+{
+    (void)conn; (void)sender; (void)obj_path; (void)iface_name;
+    AppCtx *ctx = (AppCtx *)user_data;
+    if (strcmp(method_name, "Activate") == 0) {
+        const char *arg = "";
+        g_variant_get(params, "(&s)", &arg);
+        if (ctx && ctx->running) {
+            if (strcmp(arg, "__quit__") == 0) {
+                emocon_flush_pending_edit(ctx);
+                emocon_quit(ctx);
+            } else if (strcmp(arg, "snippets") == 0) {
+                on_sigusr2_snips(ctx);
+            } else {
+                on_sigusr1_toggle(ctx);
+            }
+            g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", TRUE));
+            return;
+        }
+        g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", FALSE));
+        return;
+    }
+    g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", FALSE));
+}
+
+static const GDBusInterfaceVTable EMOCON_INST_VTABLE = {
+    on_instance_dbus_call, NULL, NULL, { 0 }
+};
+
+static void register_single_instance_dbus(AppCtx *ctx) {
+    if (!ctx || getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_GSETTINGS") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return;
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus) return;
+    GDBusNodeInfo *node = g_dbus_node_info_new_for_xml(EMOCON_INST_XML, NULL);
+    if (!node) {
+        g_object_unref(bus);
+        return;
+    }
+    ctx->dbus_reg_id = g_dbus_connection_register_object(
+        bus, EMOCON_INST_PATH, node->interfaces[0], &EMOCON_INST_VTABLE, ctx, NULL, NULL);
+    g_dbus_node_info_unref(node);
+    if (!ctx->dbus_reg_id) {
+        g_object_unref(bus);
+        return;
+    }
+    ctx->dbus_bus = bus;
+    ctx->dbus_owner_id = g_bus_own_name_on_connection(
+        bus, EMOCON_INST_BUS, G_BUS_NAME_OWNER_FLAGS_NONE, NULL, NULL, NULL, NULL);
+}
+#endif
+
+uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
+#ifdef __linux__
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_GSETTINGS") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 0;
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus) return 0;
+    char *arg_s = (arg && arg_len > 0) ? g_strndup((const char *)arg, arg_len) : g_strdup("");
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        bus, EMOCON_INST_BUS, EMOCON_INST_PATH, EMOCON_INST_IFACE, "Activate",
+        g_variant_new("(s)", arg_s), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 300, NULL, &err);
+    g_free(arg_s);
+    g_object_unref(bus);
+    if (err) {
+        g_error_free(err);
+        return 0;
+    }
+    gboolean ok = FALSE;
+    if (res) {
+        g_variant_get(res, "(b)", &ok);
+        g_variant_unref(res);
+    }
+    return ok ? 1 : 0;
+#else
+    (void)arg; (void)arg_len;
+    return 0;
+#endif
+}
+
+uint64_t emocon_host_check_bridge_ready(void) {
+#ifdef __linux__
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus) return 0;
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        bus, "io.github.reneromero08.Emocon.Bridge",
+        "/io/github/reneromero08/Emocon/Bridge",
+        "io.github.reneromero08.Emocon.Bridge",
+        "Ping", NULL, G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 300, NULL, &err);
+    g_object_unref(bus);
+    if (err) {
+        g_error_free(err);
+        return 0;
+    }
+    gboolean ok = FALSE;
+    if (res) {
+        g_variant_get(res, "(b)", &ok);
+        g_variant_unref(res);
+    }
+    return ok ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+uint64_t emocon_host_check_ibus_ready(void) {
+    return emocon_ibus_init() ? 1 : 0;
+}
+
 uint64_t emocon_host_exe_dir(uint8_t *out, size_t out_cap) {
     if (!out || out_cap == 0) return 0;
     char *dir = NULL;
 #ifdef __linux__
-    char buf[4096];
-    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-    if (n > 0 && n < (ssize_t)(sizeof(buf) - 1)) {
-        buf[n] = '\0';
-        dir = g_path_get_dirname(buf);
+    size_t cap = 4096;
+    while (cap <= 65536) {
+        char *buf = (char *)g_malloc(cap);
+        ssize_t n = readlink("/proc/self/exe", buf, cap - 1);
+        if (n < 0) {
+            g_free(buf);
+            break;
+        }
+        if ((size_t)n < cap - 1) {
+            buf[n] = '\0';
+            dir = g_path_get_dirname(buf);
+            g_free(buf);
+            break;
+        }
+        g_free(buf);
+        cap *= 2;
     }
 #elif defined(_WIN32)
-    wchar_t wbuf[4096];
-    DWORD wn = GetModuleFileNameW(NULL, wbuf, 4096);
-    if (wn > 0 && wn < 4096) {
-        char *u8 = g_utf16_to_utf8((const gunichar2 *)wbuf, (glong)wn, NULL, NULL, NULL);
-        if (u8) {
-            dir = g_path_get_dirname(u8);
-            g_free(u8);
+    DWORD cap = 4096;
+    while (cap <= 32768) {
+        wchar_t *wbuf = (wchar_t *)g_malloc((size_t)cap * sizeof(wchar_t));
+        DWORD wn = GetModuleFileNameW(NULL, wbuf, cap);
+        if (wn == 0) {
+            g_free(wbuf);
+            break;
         }
+        if (wn < cap) {
+            char *u8 = g_utf16_to_utf8((const gunichar2 *)wbuf, (glong)wn, NULL, NULL, NULL);
+            g_free(wbuf);
+            if (u8) {
+                dir = g_path_get_dirname(u8);
+                g_free(u8);
+            }
+            break;
+        }
+        g_free(wbuf);
+        cap *= 2;
     }
 #elif defined(__APPLE__)
-    char raw[4096];
-    uint32_t sz = (uint32_t)sizeof(raw);
-    if (_NSGetExecutablePath(raw, &sz) == 0) {
-        char *resolved = realpath(raw, NULL);
-        dir = g_path_get_dirname(resolved ? resolved : raw);
-        free(resolved);
+    uint32_t sz = 0;
+    _NSGetExecutablePath(NULL, &sz);
+    if (sz > 0 && sz <= 65536) {
+        char *raw = (char *)g_malloc(sz);
+        if (_NSGetExecutablePath(raw, &sz) == 0) {
+            char *resolved = realpath(raw, NULL);
+            dir = g_path_get_dirname(resolved ? resolved : raw);
+            free(resolved);
+        }
+        g_free(raw);
     }
 #endif
     if (!dir) return 0;
@@ -3774,6 +3948,7 @@ uint64_t emocon_host_open(
 #ifdef __linux__
     ctx->sigusr1_id = g_unix_signal_add(SIGUSR1, on_sigusr1_toggle, ctx);
     ctx->sigusr2_id = g_unix_signal_add(SIGUSR2, on_sigusr2_snips, ctx);
+    register_single_instance_dbus(ctx);
 #endif
     {
         GdkDisplay *disp = gdk_display_get_default();
@@ -4040,6 +4215,12 @@ void emocon_host_close(uint64_t handle) {
     if (ctx->tick_id) g_source_remove(ctx->tick_id);
     if (ctx->sigusr1_id) g_source_remove(ctx->sigusr1_id);
     if (ctx->sigusr2_id) g_source_remove(ctx->sigusr2_id);
+    if (ctx->dbus_owner_id) { g_bus_unown_name(ctx->dbus_owner_id); ctx->dbus_owner_id = 0; }
+    if (ctx->dbus_bus && ctx->dbus_reg_id) {
+        g_dbus_connection_unregister_object(ctx->dbus_bus, ctx->dbus_reg_id);
+        ctx->dbus_reg_id = 0;
+    }
+    if (ctx->dbus_bus) { g_object_unref(ctx->dbus_bus); ctx->dbus_bus = NULL; }
     if (ctx->edit_debounce_id) g_source_remove(ctx->edit_debounce_id);
     if (ctx->clip_suppress_id) g_source_remove(ctx->clip_suppress_id);
     if (ctx->post_paste_close_id) g_source_remove(ctx->post_paste_close_id);
