@@ -493,8 +493,11 @@ static void on_ibus_commit_failed(const char *text, void *user_data) {
     AppCtx *ctx = (AppCtx *)user_data;
     if (!ctx || !text || !*text) return;
     if (!ctx->running) {
-        /* Shutdown escalation: copy undelivered text to clipboard; emocon_host_close() flushes it. */
-        if (copy_text_fallback(ctx, text)) {
+        /* Shutdown escalation: accumulate into combined shutdown buffer so earlier IBus text
+         * and later DeliverJob text are copied together without overwriting each other. */
+        if (ctx->shutdown_pending_text) {
+            g_string_append(ctx->shutdown_pending_text, text);
+        } else if (copy_text_fallback(ctx, text)) {
             ctx->shutdown_clip_escalated = true;
         }
         return;
@@ -595,7 +598,8 @@ static void finish_close_after_deliver(AppCtx *ctx, bool direct_ok) {
 
 static void untrack_deliver_job(DeliverJob *job) {
     if (job && job->ctx && job->ctx->pending_deliver_jobs) {
-        g_ptr_array_remove_fast(job->ctx->pending_deliver_jobs, job);
+        /* Preserve FIFO job order so shutdown fallback never scrambles queued picks. */
+        g_ptr_array_remove(job->ctx->pending_deliver_jobs, job);
     }
 }
 
@@ -611,9 +615,9 @@ static void schedule_deliver_job(AppCtx *ctx, const char *chars, bool should_clo
     job->source_id = g_timeout_add(delay_ms, cb, job);
 }
 
-static void drain_pending_deliver_jobs_on_shutdown(AppCtx *ctx) {
-    if (!ctx || !ctx->pending_deliver_jobs || ctx->pending_deliver_jobs->len == 0) return;
+static GString *take_pending_deliver_jobs_text(AppCtx *ctx) {
     GString *joined = g_string_new("");
+    if (!ctx || !ctx->pending_deliver_jobs || ctx->pending_deliver_jobs->len == 0) return joined;
     for (guint i = 0; i < ctx->pending_deliver_jobs->len; i++) {
         DeliverJob *job = (DeliverJob *)g_ptr_array_index(ctx->pending_deliver_jobs, i);
         if (!job) continue;
@@ -628,10 +632,7 @@ static void drain_pending_deliver_jobs_on_shutdown(AppCtx *ctx) {
         g_free(job);
     }
     g_ptr_array_set_size(ctx->pending_deliver_jobs, 0);
-    if (joined->len > 0 && copy_text_fallback(ctx, joined->str)) {
-        ctx->shutdown_clip_escalated = true;
-    }
-    g_string_free(joined, TRUE);
+    return joined;
 }
 
 typedef struct {
@@ -4053,6 +4054,8 @@ uint64_t emocon_host_check_profile_conflicts(
 #ifdef __linux__
     if (cfg_dir && cfg_dir_len > 0) {
         char *target_cfg = g_strndup((const char *)cfg_dir, cfg_dir_len);
+        struct stat self_exe_st;
+        bool has_self_exe = (stat("/proc/self/exe", &self_exe_st) == 0);
         DIR *dp = opendir("/proc");
         if (dp) {
             uid_t my_uid = getuid();
@@ -4067,6 +4070,19 @@ uint64_t emocon_host_check_profile_conflicts(
                 snprintf(dir_p, sizeof(dir_p), "/proc/%ld", lpid);
                 struct stat st;
                 if (stat(dir_p, &st) != 0 || st.st_uid != my_uid) continue;
+                /* Any other process running the EXACT SAME lock-aware binary inode cannot mutate
+                 * profile state without holding instance.lock (which we already hold), so skip
+                 * transient forwarding launches while still blocking incompatible older binaries. */
+                if (has_self_exe) {
+                    char exe_p[80];
+                    struct stat other_exe_st;
+                    snprintf(exe_p, sizeof(exe_p), "/proc/%ld/exe", lpid);
+                    if (stat(exe_p, &other_exe_st) == 0
+                        && other_exe_st.st_dev == self_exe_st.st_dev
+                        && other_exe_st.st_ino == self_exe_st.st_ino) {
+                        continue;
+                    }
+                }
                 if (proc_uses_same_profile_cfg((pid_t)lpid, target_cfg)) {
                     closedir(dp);
                     g_free(target_cfg);
@@ -4081,6 +4097,55 @@ uint64_t emocon_host_check_profile_conflicts(
     (void)cfg_dir; (void)cfg_dir_len;
 #endif
     return 0;
+}
+
+/* Returns: 1 = lock is free/absent within timeout_ms, 0 = still held after timeout_ms, 2 = error. */
+uint64_t emocon_host_wait_lock_released(
+    const uint8_t *lock_path, size_t lock_path_len, uint64_t timeout_ms)
+{
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 1;
+    uint64_t waited = 0;
+#ifdef _WIN32
+    (void)lock_path; (void)lock_path_len;
+    for (;;) {
+        HANDLE h = CreateMutexW(NULL, FALSE, L"Local\\EmoconSingleInstance");
+        if (!h) return 2;
+        bool busy = (GetLastError() == ERROR_ALREADY_EXISTS);
+        CloseHandle(h);
+        if (!busy) return 1;
+        if (waited >= timeout_ms) return 0;
+        Sleep(25);
+        waited += 25;
+    }
+#else
+    if (!lock_path || lock_path_len == 0) return 2;
+    char *p = g_strndup((const char *)lock_path, lock_path_len);
+    for (;;) {
+        int fd = open(p, O_RDWR | O_CLOEXEC);
+        if (fd < 0) {
+            int saved = errno;
+            g_free(p);
+            return (saved == ENOENT) ? 1 : 2;
+        }
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            close(fd);
+            g_free(p);
+            return 1;
+        }
+        int saved = errno;
+        close(fd);
+        if (saved != EWOULDBLOCK && saved != EAGAIN) {
+            g_free(p);
+            return 2;
+        }
+        if (waited >= timeout_ms) {
+            g_free(p);
+            return 0;
+        }
+        g_usleep(25000);
+        waited += 25;
+    }
+#endif
 }
 
 /* Returns: 1 = acquired, 0 = busy (held by another instance), 2 = error (fail closed). */
@@ -4346,10 +4411,12 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
         }
         bool retryable = false;
         if (err) {
-            /* Only retry while cold-starting owner has not registered on D-Bus yet;
+            /* Only retry while cold-starting owner has not registered its D-Bus name/object yet;
              * NEVER retry on timeout (owner may already have processed a toggle!). */
             retryable = g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN)
-                || g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER);
+                || g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER)
+                || g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT)
+                || g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD);
             g_error_free(err);
         }
         if (!retryable) break;
@@ -5005,12 +5072,25 @@ void emocon_host_apply_response(
 void emocon_host_close(uint64_t handle) {
     AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
     if (!ctx) return;
-    /* Escalate any delayed DeliverJob timers to clipboard BEFORE marking shutdown. */
-    drain_pending_deliver_jobs_on_shutdown(ctx);
+    /* Cancel and collect any delayed DeliverJob timers BEFORE stopping, then combine with any
+     * earlier queued IBus text so neither overwrites the other on clipboard escalation! */
+    GString *delayed_text = take_pending_deliver_jobs_text(ctx);
+    ctx->shutdown_pending_text = g_string_new("");
     ctx->running = false;
     /* Drain/escalate any pending IBus text BEFORE clearing the failure callback! */
     emocon_ibus_restore_sync();
     emocon_ibus_set_fail_cb(NULL, NULL);
+    if (delayed_text->len > 0) {
+        g_string_append_len(ctx->shutdown_pending_text, delayed_text->str, (gssize)delayed_text->len);
+    }
+    g_string_free(delayed_text, TRUE);
+    if (ctx->shutdown_pending_text->len > 0) {
+        if (copy_text_fallback(ctx, ctx->shutdown_pending_text->str)) {
+            ctx->shutdown_clip_escalated = true;
+        }
+    }
+    g_string_free(ctx->shutdown_pending_text, TRUE);
+    ctx->shutdown_pending_text = NULL;
     /* Give clipboard manager a bounded window to store any shutdown-escalated fallback text. */
     shutdown_flush_clipboard_if_escalated(ctx);
     if (ctx->pending_deliver_jobs) {

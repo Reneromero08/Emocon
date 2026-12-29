@@ -327,22 +327,55 @@ static bool read_ibus_address_file(const char *path, char *out, size_t out_cap) 
     return found;
 }
 
+typedef struct {
+    GMainLoop *loop;
+    GDBusConnection *conn;
+} AsyncIbusConnProbe;
+
+static void on_ibus_probe_conn_ready(GObject *src, GAsyncResult *res, gpointer ud) {
+    (void)src;
+    AsyncIbusConnProbe *p = (AsyncIbusConnProbe *)ud;
+    GError *err = NULL;
+    p->conn = g_dbus_connection_new_for_address_finish(res, &err);
+    if (err) g_error_free(err);
+    g_main_loop_quit(p->loop);
+}
+
+static gboolean on_ibus_probe_timeout(gpointer ud) {
+    g_cancellable_cancel(G_CANCELLABLE(ud));
+    return G_SOURCE_REMOVE;
+}
+
 static bool probe_dbus_addr_readonly(const char *addr) {
     if (!addr || !*addr) return false;
-    GError *err = NULL;
-    GDBusConnection *c = g_dbus_connection_new_for_address_sync(
+    /* Bound BOTH connection/auth setup AND the NameHasOwner check to 150ms so a hung IBus socket
+     * can never stall --doctor or installer health checks. */
+    GMainContext *pctx = g_main_context_new();
+    g_main_context_push_thread_default(pctx);
+    GCancellable *canc = g_cancellable_new();
+    AsyncIbusConnProbe probe = { g_main_loop_new(pctx, FALSE), NULL };
+    GSource *tsrc = g_timeout_source_new(150);
+    g_source_set_callback(tsrc, on_ibus_probe_timeout, canc, NULL);
+    g_source_attach(tsrc, pctx);
+    g_dbus_connection_new_for_address(
         addr,
         G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
-        NULL, NULL, &err);
-    if (err) {
-        g_error_free(err);
-        return false;
-    }
+        NULL, canc, on_ibus_probe_conn_ready, &probe);
+    g_main_loop_run(probe.loop);
+    g_source_destroy(tsrc);
+    g_source_unref(tsrc);
+    g_main_loop_unref(probe.loop);
+    g_object_unref(canc);
+    g_main_context_pop_thread_default(pctx);
+    g_main_context_unref(pctx);
+
+    GDBusConnection *c = probe.conn;
     if (!c || g_dbus_connection_is_closed(c)) {
         if (c) g_object_unref(c);
         return false;
     }
     /* Verify an actual IBus daemon owns org.freedesktop.IBus on this bus (bounded 150ms). */
+    GError *err = NULL;
     GVariant *res = g_dbus_connection_call_sync(
         c,
         "org.freedesktop.DBus",

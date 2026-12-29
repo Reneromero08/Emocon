@@ -68,7 +68,7 @@ if [ "$FAST_IPC" -eq 1 ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v
     fi
 fi
 UID_NOW="$(id -u)"
-if [ "$FAST_IPC" -eq 1 ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && pgrep -u "$UID_NOW" -x emocon-blood >/dev/null 2>&1; then
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && { [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "--snips" ]; }; } && pgrep -u "$UID_NOW" -x emocon-blood >/dev/null 2>&1; then
     if [ "$1" = "--snips" ]; then
         pkill -u "$UID_NOW" -USR2 -x emocon-blood
     else

@@ -2710,6 +2710,10 @@ test "onboarding_path_resolution_and_setup_guards" {
             let ln_out = std.sys.Process.run_status(ln_cmd)?
             ln_out.status is std.sys.Exit.Code { code: 0 }
         } catch { std.sys.IoError { .. } => false }
+        let is_win = std.sys.Env.var("WINDIR") is .Some(_)
+        if !is_win {
+            assert ln_ok
+        }
         if ln_ok {
             assert !is_strictly_emocon_bridge_dir(sym_ext)
             let sym_inst = install_gnome_bridge_checked(sym_data, sym_cfg, ok_ext, false)

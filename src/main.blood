@@ -183,14 +183,31 @@ pub fn main() -> u8 {
             } else {
                 "__quit__"
             }
+            let lock_p = std.path.join(config_dir(), "instance.lock")
             let stopped = provide { EmoconHost } {
                 EmoconHost.try_activate_existing(std.bytes.of_str(q_arg)) != 0
             }
             if stopped {
-                write_stdout_line("Emocon stopped ✓")
-            } else {
-                write_stdout_line("Emocon is not running")
+                let released = provide { EmoconHost } {
+                    EmoconHost.wait_lock_released(std.bytes.of_str(lock_p), 2500)
+                }
+                if released == 1 {
+                    write_stdout_line("Emocon stopped ✓")
+                    return 0
+                }
+                write_stderr_line("emocon: shutdown requested, but Emocon has not released its profile lock yet (press Ctrl+Q or retry)")
+                return 1
             }
+            if !quit_dir_requested {
+                let lock_free = provide { EmoconHost } {
+                    EmoconHost.wait_lock_released(std.bytes.of_str(lock_p), 0)
+                }
+                if lock_free == 0 {
+                    write_stderr_line("emocon: Emocon is running (profile lock held), but its shutdown IPC channel is unavailable; quit it with Ctrl+Q")
+                    return 1
+                }
+            }
+            write_stdout_line("Emocon is not running")
             return 0
         }
 

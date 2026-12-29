@@ -13,6 +13,7 @@ extern service EmoconHost {
     fn release_instance_lock() = "emocon_host_release_instance_lock";
     fn reserve_dbus_instance() -> u64 = "emocon_host_reserve_dbus_instance";
     fn check_profile_conflicts(cfg_dir: [u8], legacy_lock_path: [u8]) -> u64 = "emocon_host_check_profile_conflicts";
+    fn wait_lock_released(lock_path: [u8], timeout_ms: u64) -> u64 = "emocon_host_wait_lock_released";
     fn try_activate_existing(arg: [u8]) -> u64 = "emocon_host_try_activate_existing";
     fn check_bridge_ready() -> u64 = "emocon_host_check_bridge_ready";
     fn check_ibus_ready() -> u64 = "emocon_host_check_ibus_ready";

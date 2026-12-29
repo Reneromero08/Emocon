@@ -53,7 +53,7 @@ pub fn build_toggle_script(cwd: str) -> str {
     b.push_str("    fi\n")
     b.push_str("fi\n")
     b.push_str("UID_NOW=\"$(id -u)\"\n")
-    b.push_str("if [ \"$$FAST_IPC\" -eq 1 ] && [ -z \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && pgrep -u \"$$UID_NOW\" -x emocon-blood >/dev/null 2>&1; then\n")
+    b.push_str("if [ -z \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && { [ \"$#\" -eq 0 ] || { [ \"$#\" -eq 1 ] && [ \"$1\" = \"--snips\" ]; }; } && pgrep -u \"$$UID_NOW\" -x emocon-blood >/dev/null 2>&1; then\n")
     b.push_str("    if [ \"$1\" = \"--snips\" ]; then\n")
     b.push_str("        pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood\n")
     b.push_str("    else\n")
@@ -605,6 +605,13 @@ pub fn install_launcher_and_shortcut_checked(
                 && run_prog_checked4("gsettings", "set", s2, "binding", gsettings_quote_str("<Super>semicolon")).ok
                 && run_prog_checked4("gsettings", "set", s2, "command", cmd_gv).ok
             if !ok {
+                // Roll back partially written slots; if cleanup fails, retain ownership so retry can clean up!
+                let rb_ok = reset_gnome_custom_kb_if_owned(GNOME_KB_PERIOD, cmd_plain, false)
+                    && reset_gnome_custom_kb_if_owned(GNOME_KB_SEMICOLON, cmd_plain, false)
+                if !rb_ok {
+                    st.bound_main_shortcuts = true
+                    st.installed_main_cmd = cmd_plain
+                }
                 let _ = save_integration_state_to(st, st_path)
                 return SysResult { ok: false, msg: "Failed to configure GNOME Super+. / Super+; shortcuts" }
             }
@@ -678,11 +685,13 @@ pub fn install_snips_shortcut_checked(
             }
             // Free <Super>v from GNOME Shell's notification tray ONLY if actually present
             // (compare parsed list items so '@as []' vs '[]' never causes a false mutation!)
+            let removed_tray_now = false
             let tray_res = run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
             if tray_res.ok && gsettings_list_contains(tray_res.out, "<Super>v", true) {
                 let tray_next = gsettings_list_remove(tray_res.out, "<Super>v", true)
                 if run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tray_next).ok {
                     st.removed_gnome_tray_super_v = true
+                    removed_tray_now = true
                 }
             }
             let list_val = gsettings_list_add(cur.out, GNOME_KB_SNIPS, false)
@@ -693,6 +702,20 @@ pub fn install_snips_shortcut_checked(
                 && run_prog_checked4("gsettings", "set", s_snips, "binding", gsettings_quote_str("<Super>v")).ok
                 && run_prog_checked4("gsettings", "set", s_snips, "command", snips_gv).ok
             if !ok {
+                let rb_ok = reset_gnome_custom_kb_if_owned(GNOME_KB_SNIPS, snips_plain, true)
+                if !rb_ok {
+                    st.bound_snips_shortcut = true
+                    st.installed_snips_cmd = snips_plain
+                }
+                if removed_tray_now {
+                    let tr2 = run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
+                    if tr2.ok && !gsettings_list_contains(tr2.out, "<Super>v", true) {
+                        let tr_rest = gsettings_list_prepend(tr2.out, "<Super>v", true)
+                        if run_prog_checked4("gsettings", "set", GNOME_SHELL_KB, "toggle-message-tray", tr_rest).ok {
+                            st.removed_gnome_tray_super_v = false
+                        }
+                    }
+                }
                 let _ = save_integration_state_to(st, st_path)
                 return SysResult { ok: false, msg: "Failed to configure GNOME Super+V Snips shortcut" }
             }
@@ -995,6 +1018,14 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
     SysResult { ok: true, msg: "GNOME Shell bridge installed (enable after next login with: gnome-extensions enable emocon-bridge@emocon)" }
 }
 
+fn remove_file_if_present(path: str) -> bool needs { std.sys.Fs } {
+    let exists_now = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => return false }
+    if !exists_now {
+        return true
+    }
+    try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
 pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run_gsettings: bool) -> SysResult needs { std.sys.Fs, std.sys.Process } {
     let st_path = integration_state_path(cfg_dir)
     let maybe_st = load_integration_state_from(st_path)
@@ -1074,31 +1105,38 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
         }
     }
 
-    if rm_toggle {
-        let _ = try { std.sys.Fs.remove(toggle_path)? } catch { std.sys.IoError { .. } => () }
+    if rm_toggle && !remove_file_if_present(toggle_path) {
+        ok_all = false
     }
-    if rm_desk {
-        let _ = try { std.sys.Fs.remove(desk_path)? } catch { std.sys.IoError { .. } => () }
+    if rm_desk && !remove_file_if_present(desk_path) {
+        ok_all = false
     }
-    if rm_icon {
-        let _ = try { std.sys.Fs.remove(icon_path)? } catch { std.sys.IoError { .. } => () }
+    if rm_icon && !remove_file_if_present(icon_path) {
+        ok_all = false
     }
     if rm_bridge && bridge_dir_strict {
         // Delete ONLY the 3 allowlisted regular bridge files + rmdir (never recursive remove_tree!)
         let allow_rm: Vec<str> = ["metadata.json", "extension.js", "bridge_impl.js"]
         for fname in allow_rm {
-            let _ = try { std.sys.Fs.remove(std.path.join(ext_dir, fname))? } catch { std.sys.IoError { .. } => () }
+            if !remove_file_if_present(std.path.join(ext_dir, fname)) {
+                ok_all = false
+            }
         }
-        let _ = run_prog_checked1("rmdir", ext_dir)
+        let still_dir = try { std.sys.Fs.exists(ext_dir)? } catch { std.sys.IoError { .. } => false }
+        if still_dir && !run_prog_checked1("rmdir", ext_dir).ok {
+            ok_all = false
+        }
     }
-    // Retain integration.json if any GNOME restoration failed so a retry still knows what to undo
+    // Retain integration.json if any GNOME or file cleanup failed so a retry still knows what to undo
     if has_state && ok_all {
-        let _ = try { std.sys.Fs.remove(st_path)? } catch { std.sys.IoError { .. } => () }
+        if !remove_file_if_present(st_path) {
+            ok_all = false
+        }
     }
 
     SysResult {
         ok: ok_all,
-        msg: if ok_all { "Removed Emocon user launcher, shortcuts & GNOME bridge ✓" } else { "Removed user files, but some GNOME settings could not be updated" },
+        msg: if ok_all { "Removed Emocon user launcher, shortcuts & GNOME bridge ✓" } else { "Failed to remove some Emocon user files or GNOME settings" },
     }
 }
 

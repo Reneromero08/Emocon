@@ -48,6 +48,15 @@ _emocon_cleanup() {
                 # Revert partial desktop launcher/shortcuts written before fresh --setup failed
                 "${_EMOCON_CAND_DIR}/emocon-blood" --uninstall-user >/dev/null 2>&1 || true
             elif [ -n "${_EMOCON_PREV_DESKTOP_DIR:-}" ] && [ -d "${_EMOCON_PREV_DESKTOP_DIR}" ]; then
+                # If no prior GNOME integration was active before this upgrade, undo any GNOME
+                # settings the failed --setup just modified BEFORE restoring pre-existing files!
+                local prev_had_gnome=0
+                if [ -f "${_EMOCON_PREV_DESKTOP_DIR}/integration.json" ] && grep -qE '"(bound_main_shortcuts|bound_snips_shortcut|installed_gnome_bridge)":true' "${_EMOCON_PREV_DESKTOP_DIR}/integration.json" 2>/dev/null; then
+                    prev_had_gnome=1
+                fi
+                if [ "$prev_had_gnome" -eq 0 ] && [ -n "${_EMOCON_CAND_DIR:-}" ] && [ -x "${_EMOCON_CAND_DIR}/emocon-blood" ]; then
+                    "${_EMOCON_CAND_DIR}/emocon-blood" --uninstall-user >/dev/null 2>&1 || true
+                fi
                 # Restore pre-existing launcher/desktop/icon/integration state snapshots on upgrade failure
                 _emocon_restore_or_remove_file "${_EMOCON_PREV_DESKTOP_DIR}/emocon-toggle" "${_EMOCON_DESKTOP_TOGGLE:-}" 0755
                 _emocon_restore_or_remove_file "${_EMOCON_PREV_DESKTOP_DIR}/emocon.desktop" "${_EMOCON_DESKTOP_ENTRY:-}"
@@ -751,7 +760,9 @@ EOF
             local help_u
             help_u="$("$bin_p" --help 2>&1 || true)"
             if grep -q -- "--uninstall-user" <<< "$help_u"; then
-                "$bin_p" --uninstall-user || warn "Could not remove some desktop integration entries."
+                if ! "$bin_p" --uninstall-user; then
+                    die "Desktop integration cleanup failed; preserved '${APP_DIR}' and integration state so you can retry cleanly."
+                fi
             fi
         fi
 
@@ -799,26 +810,46 @@ EOF
         local cache_dir="${XDG_CACHE_ROOT%/}/emocon"
         local data_dir="${XDG_DATA_ROOT%/}/emocon"
         if [ "$DO_PURGE" -eq 1 ]; then
-            local cfg_canon
+            local cfg_canon held_cfg_lock=0 held_cache_lock=0 same_lock_inode=0
             cfg_canon="$(canon_dir_path "$cfg_dir")"
-            # Refuse to purge shared profile data if ANY Emocon process (e.g. /usr/bin/emocon-blood) still uses it!
-            if [ -z "${EMOCON_NO_KILL:-}" ] && [ -n "$(list_emocon_pids_for_profile "$cfg_canon")" ]; then
-                die "Another Emocon process (for example, a system package install) is still using '${cfg_dir}'; quit it (Ctrl+Q) before --purge."
-            fi
+            # Hold BOTH primary and legacy profile locks in this shell for the entire purge!
             if [ -f "$cfg_dir/instance.lock" ] && [ ! -L "$cfg_dir/instance.lock" ]; then
-                if ! ( exec 8<"$cfg_dir/instance.lock" && flock -n 8 ); then
+                exec 8<"$cfg_dir/instance.lock" || die "Could not open profile lock '${cfg_dir}/instance.lock'."
+                if ! flock -n 8; then
+                    exec 8<&-
                     die "Profile lock '${cfg_dir}/instance.lock' is held by a running Emocon instance; quit it (Ctrl+Q) before --purge."
                 fi
+                held_cfg_lock=1
             fi
             if [ -f "$cache_dir/instance.lock" ] && [ ! -L "$cache_dir/instance.lock" ]; then
-                if ! ( exec 8<"$cache_dir/instance.lock" && flock -n 8 ); then
-                    die "Legacy profile lock '${cache_dir}/instance.lock' is held by a running Emocon instance; quit it (Ctrl+Q) before --purge."
+                if [ "$held_cfg_lock" -eq 1 ] && [ "$cfg_dir/instance.lock" -ef "$cache_dir/instance.lock" ]; then
+                    same_lock_inode=1
                 fi
+                if [ "$same_lock_inode" -eq 0 ]; then
+                    exec 7<"$cache_dir/instance.lock" || {
+                        [ "$held_cfg_lock" -eq 1 ] && exec 8<&-
+                        die "Could not open legacy profile lock '${cache_dir}/instance.lock'."
+                    }
+                    if ! flock -n 7; then
+                        exec 7<&-
+                        [ "$held_cfg_lock" -eq 1 ] && exec 8<&-
+                        die "Legacy profile lock '${cache_dir}/instance.lock' is held by a running Emocon instance; quit it (Ctrl+Q) before --purge."
+                    fi
+                    held_cache_lock=1
+                fi
+            fi
+            # Refuse to purge shared profile data if ANY Emocon process (e.g. /usr/bin/emocon-blood) still uses it!
+            if [ -z "${EMOCON_NO_KILL:-}" ] && [ -n "$(list_emocon_pids_for_profile "$cfg_canon")" ]; then
+                [ "$held_cache_lock" -eq 1 ] && exec 7<&-
+                [ "$held_cfg_lock" -eq 1 ] && exec 8<&-
+                die "Another Emocon process (for example, a system package install) is still using '${cfg_dir}'; quit it (Ctrl+Q) before --purge."
             fi
             local partial_purge=0
             purge_emocon_cfg_dir "$cfg_dir" || partial_purge=1
             purge_emocon_cache_dir "$cache_dir" || partial_purge=1
             purge_emocon_data_dir "$data_dir" || partial_purge=1
+            [ "$held_cache_lock" -eq 1 ] && exec 7<&-
+            [ "$held_cfg_lock" -eq 1 ] && exec 8<&-
             if [ "$partial_purge" -eq 1 ]; then
                 ok "Emocon uninstalled; verified Emocon payloads purged (unrecognized files preserved)."
             else

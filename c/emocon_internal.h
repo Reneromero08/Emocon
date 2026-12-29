@@ -46,6 +46,8 @@ uint64_t emocon_host_reserve_dbus_instance(void);
 uint64_t emocon_host_check_profile_conflicts(
     const uint8_t *cfg_dir, size_t cfg_dir_len,
     const uint8_t *legacy_lock_path, size_t legacy_lock_len);
+uint64_t emocon_host_wait_lock_released(
+    const uint8_t *lock_path, size_t lock_path_len, uint64_t timeout_ms);
 void emocon_host_close(uint64_t handle);
 uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len);
 uint64_t emocon_host_check_bridge_ready(void);
@@ -79,6 +81,7 @@ typedef struct {
     bool ibus_fallback_triggered;
     bool waiting_ibus_quit;
     bool shutdown_clip_escalated;
+    GString *shutdown_pending_text;
     GPtrArray *pending_deliver_jobs;
     guint edit_debounce_id;
     guint clip_suppress_id;

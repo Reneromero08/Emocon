@@ -315,13 +315,9 @@ export class EmoconBridgeImpl {
     }
 
     PasteClipboard() {
-        let syncResult = false;
-        let completed = false;
-        this._scheduleVerifiedPaste(ok => {
-            completed = true;
-            syncResult = Boolean(ok);
-        });
-        return completed ? syncResult : false;
+        // Legacy synchronous entry point kept side-effect free: callers must use PasteClipboardAsync
+        // so verified 90ms focus checks report actual completion without firing stray key events.
+        return false;
     }
 
     InsertTextV2(text) {

@@ -30,5 +30,5 @@ Emocon only opens an outbound network connection when you explicitly opt in:
 
 ## Uninstalling & Purging Data
 
-- **Keep your Snips & GIFs:** `~/.local/share/emocon-app/install.sh --uninstall` (or `emocon --uninstall-user && sudo apt remove emocon` for `.deb`).
+- **Keep your Snips & GIFs:** `~/.local/share/emocon-app/install.sh --uninstall` (or `emocon --quit && emocon --uninstall-user && sudo apt remove emocon` for `.deb`).
 - **Delete everything (including config, clipboard history, Snips & GIF Vault):** `~/.local/share/emocon-app/install.sh --uninstall --purge`.
