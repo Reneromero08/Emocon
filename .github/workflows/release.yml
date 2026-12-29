@@ -68,9 +68,10 @@ jobs:
           fi
           TAG_BASE="${GITHUB_REF_NAME#v}"
           TAG_BASE="${TAG_BASE%%-*}"
+          EXPECTED_VER="Emocon ${TAG_BASE}-blood"
           BIN_VER="$(./emocon-blood --version)"
-          if ! grep -q "${TAG_BASE}" <<< "$BIN_VER"; then
-            echo "FAIL: binary version '${BIN_VER}' does not match release tag '${GITHUB_REF_NAME}'" >&2
+          if [ "$BIN_VER" != "$EXPECTED_VER" ]; then
+            echo "FAIL: binary version '${BIN_VER}' != expected '${EXPECTED_VER}' for tag '${GITHUB_REF_NAME}'" >&2
             exit 1
           fi
           ./emocon-blood --check-repo

@@ -69,6 +69,7 @@ void emocon_ibus_set_fail_cb(EmoconIbusFailFn cb, void *user_data) {
 
 bool emocon_ibus_commit(const char *utf8_text) {
     if (!utf8_text || !*utf8_text) return false;
+    if (!AXIsProcessTrusted()) return false;
     glong u16_len = 0;
     gunichar2 *u16 = g_utf8_to_utf16(utf8_text, -1, NULL, &u16_len, NULL);
     if (!u16 || u16_len <= 0) {
@@ -76,6 +77,7 @@ bool emocon_ibus_commit(const char *utf8_text) {
         return false;
     }
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    bool posted_all = true;
     /* CoreGraphics caps CGEventKeyboardSetUnicodeString at 20 UTF-16 code units per event */
     for (glong off = 0; off < u16_len; ) {
         glong chunk = u16_len - off;
@@ -92,6 +94,8 @@ bool emocon_ibus_commit(const char *utf8_text) {
             CGEventKeyboardSetUnicodeString(up, (UniCharCount)chunk, (const UniChar *)(u16 + off));
             CGEventPost(kCGHIDEventTap, down);
             CGEventPost(kCGHIDEventTap, up);
+        } else {
+            posted_all = false;
         }
         if (down) CFRelease(down);
         if (up) CFRelease(up);
@@ -99,7 +103,7 @@ bool emocon_ibus_commit(const char *utf8_text) {
     }
     if (src) CFRelease(src);
     g_free(u16);
-    return true;
+    return posted_all;
 }
 
 bool emocon_ibus_has_pending(void) { return false; }
@@ -111,6 +115,7 @@ bool emocon_bridge_focus_last(void) {
 }
 
 bool emocon_bridge_paste_clipboard(void) {
+    if (!AXIsProcessTrusted()) return false;
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
     /* kVK_ANSI_V = 9 */
     CGEventRef down = CGEventCreateKeyboardEvent(src, (CGKeyCode)9, true);

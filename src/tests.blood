@@ -2559,10 +2559,22 @@ test "onboarding_path_resolution_and_setup_guards" {
         let _ = try { std.sys.Fs.make_dir_all(cur_dir)? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(ver_slug, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(cur_dir, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
-        // Without install.json, a random directory named 'versions' is NOT normalized
+        // Without a valid schema/portable install.json, a random directory named 'versions' is NOT normalized
         assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
         let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), "{\"app\":\"emocon\"}")? } catch { std.sys.IoError { .. } => () }
+        assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
+        let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), "{\"schema\":2,\"app\":\"emocon\",\"install_mode\":\"portable\",\"active\":\"v2.1.2-1\"}")? } catch { std.sys.IoError { .. } => () }
         assert resolve_app_dir_in(fake_cwd, ver_slug) == cur_dir
+
+        // 3c. Snippet image deletion guard allows ONLY direct .png children of snippets/ or clip/snippets/
+        let g_clip = "/tmp/c/emocon/clip"
+        let g_gif = "/tmp/d/emocon/gifs"
+        assert is_managed_snippet_img_path("/tmp/d/emocon/snippets/img1.png", g_clip, g_gif)
+        assert is_managed_snippet_img_path("/tmp/c/emocon/clip/snippets/legacy.png", g_clip, g_gif)
+        assert !is_managed_snippet_img_path("/tmp/c/emocon/clip/index.json", g_clip, g_gif)
+        assert !is_managed_snippet_img_path("/tmp/c/emocon/clip/raw.png", g_clip, g_gif)
+        assert !is_managed_snippet_img_path("/tmp/d/emocon/snippets/sub/nested.png", g_clip, g_gif)
+        assert !is_managed_snippet_img_path("/tmp/d/emocon/snippets/../gifs/a.png", g_clip, g_gif)
 
         // 3b. Windows upgrade preserves legacy HOME/.local/share/emocon/gifs even when
         //     LOCALAPPDATA/emocon/catalog-v2.bin ALREADY exists (per-payload sentinel check!)
@@ -2599,10 +2611,11 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert !(try { std.sys.Fs.exists(std.path.join(ext_dst, "unlisted_extra.js"))? } catch { std.sys.IoError { .. } => true })
 
         let bad_data = std.path.join(tmp, "bad_data")
-        let blocking_dir = std.path.join(std.path.join(bad_data, "gnome-shell"), std.path.join("extensions", std.path.join(BRIDGE_UUID, "metadata.json")))
-        let _ = try { std.sys.Fs.make_dir_all(blocking_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(bad_data)? } catch { std.sys.IoError { .. } => () }
+        // Place a regular file where gnome-shell directory should be created so staging fails cleanly
+        let _ = try { std.sys.write_text(std.path.join(bad_data, "gnome-shell"), "not-a-dir")? } catch { std.sys.IoError { .. } => () }
         let fail_res = install_gnome_bridge_checked(bad_data, fake_cfg_d, ok_ext, false)
-        assert !fail_res.ok && fail_res.msg.contains("Failed to copy")
+        assert !fail_res.ok && fail_res.msg.contains("Failed to")
 
         // 6. Package-mode setup does NOT write shadowing user launcher/.desktop; user-mode setup & uninstall clean up cleanly
         let pkg_home = std.path.join(tmp, "pkg_home")
@@ -2622,7 +2635,7 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert !(try { std.sys.Fs.exists(std.path.join(fake_data_r, std.path.join("applications", "emocon.desktop")))? } catch { std.sys.IoError { .. } => true })
         assert !(try { std.sys.Fs.exists(ext_dst)? } catch { std.sys.IoError { .. } => true })
 
-        // 7. Missing integration.json must NOT delete unrelated user files on --uninstall-user
+        // 7. Missing integration.json must NOT delete unrelated user scripts (even ones referencing emocon-blood!)
         let un_home = std.path.join(tmp, "unowned_home")
         let un_data = std.path.join(tmp, "unowned_data")
         let un_cfg = std.path.join(tmp, "unowned_cfg")
@@ -2630,7 +2643,7 @@ test "onboarding_path_resolution_and_setup_guards" {
         let un_desk = std.path.join(un_data, std.path.join("applications", "emocon.desktop"))
         let _ = try { std.sys.Fs.make_dir_all(std.path.join(std.path.join(un_home, ".local"), "bin"))? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.make_dir_all(std.path.join(un_data, "applications"))? } catch { std.sys.IoError { .. } => () }
-        let _ = try { std.sys.write_text(un_tog, "#!/bin/sh\necho custom-user-script\n")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(un_tog, "#!/bin/sh\n# custom wrapper calling emocon-blood\nexec /opt/emocon-blood\n")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(un_desk, "[Desktop Entry]\nName=Custom\nExec=/usr/local/bin/other\n")? } catch { std.sys.IoError { .. } => () }
         let keep_res = uninstall_user_setup_checked(un_home, un_data, un_cfg, false)
         assert keep_res.ok

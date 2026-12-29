@@ -35,6 +35,8 @@ extern uint64_t emocon_blood_valid_gif_header(uint64_t lo, uint64_t hi);
 extern uint64_t emocon_blood_should_close_pick(uint64_t close_on_pick, uint64_t close_on_enter, uint64_t via_enter, uint64_t shift_held);
 uint64_t emocon_host_exe_dir(uint8_t *out, size_t out_cap);
 uint64_t emocon_host_acquire_instance_lock(const uint8_t *lock_path, size_t lock_path_len);
+void emocon_host_release_instance_lock(void);
+void emocon_host_close(uint64_t handle);
 uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len);
 uint64_t emocon_host_check_bridge_ready(void);
 uint64_t emocon_host_check_ibus_ready(void);

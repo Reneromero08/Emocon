@@ -16,6 +16,7 @@ static DWORD WINAPI emocon_win32_hotkey_thread(LPVOID param) {
     (void)param;
     /* Register Win+Shift+. (0xBE = VK_OEM_PERIOD) as global toggle hotkey */
     if (!RegisterHotKey(NULL, 1, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 0xBE)) {
+        g_hotkey_started = false;
         return 0;
     }
     MSG msg;
@@ -29,12 +30,19 @@ static DWORD WINAPI emocon_win32_hotkey_thread(LPVOID param) {
             } else {
                 HWND fg = GetForegroundWindow();
                 if (fg && fg != g_emocon_hwnd) g_last_target_hwnd = fg;
-                ShowWindow(g_emocon_hwnd, SW_SHOW);
-                SetForegroundWindow(g_emocon_hwnd);
+                HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\EmoconWakeEvent");
+                if (ev) {
+                    SetEvent(ev);
+                    CloseHandle(ev);
+                } else {
+                    ShowWindow(g_emocon_hwnd, SW_SHOW);
+                    SetForegroundWindow(g_emocon_hwnd);
+                }
             }
         }
     }
     UnregisterHotKey(NULL, 1);
+    g_hotkey_started = false;
     return 0;
 }
 
@@ -157,13 +165,18 @@ void emocon_ibus_set_fail_cb(EmoconIbusFailFn cb, void *user_data) {
     (void)cb; (void)user_data;
 }
 
+static bool win32_target_is_verified_foreground(void) {
+    if (!g_last_target_hwnd || !IsWindow(g_last_target_hwnd) || g_last_target_hwnd == g_emocon_hwnd) {
+        return false;
+    }
+    return GetForegroundWindow() == g_last_target_hwnd;
+}
+
 bool emocon_ibus_commit(const char *utf8_text) {
     if (!utf8_text || !*utf8_text) return false;
-    /* Refuse to type private text/snippets into an unintended foreground window. */
-    if (g_last_target_hwnd && IsWindow(g_last_target_hwnd) && g_last_target_hwnd != g_emocon_hwnd) {
-        if (GetForegroundWindow() != g_last_target_hwnd) {
-            return false;
-        }
+    /* Always require a live, verified, intended foreground target before injecting any keystrokes. */
+    if (!win32_target_is_verified_foreground()) {
+        return false;
     }
     int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, NULL, 0);
     if (wlen <= 1) return false;
@@ -211,7 +224,7 @@ bool emocon_bridge_focus_last(void) {
 bool emocon_bridge_paste_clipboard(void) {
     if (!emocon_bridge_focus_last()) return false;
     Sleep(35);
-    if (g_last_target_hwnd && IsWindow(g_last_target_hwnd) && GetForegroundWindow() != g_last_target_hwnd) {
+    if (!win32_target_is_verified_foreground()) {
         return false;
     }
     INPUT in[4];

@@ -107,17 +107,26 @@ export class EmoconBridgeImpl {
     }
 
     Ping() {
-        const backend = this._getBackend();
-        if (!backend)
-            return false;
-        return typeof backend.get_input_method === 'function'
-            || typeof backend.get_default_seat === 'function';
+        const [hasIm, hasSeat] = this.Capabilities();
+        return hasIm || hasSeat;
     }
 
     Capabilities() {
         const backend = this._getBackend();
-        const hasIm = Boolean(backend && typeof backend.get_input_method === 'function');
-        const hasSeat = Boolean(backend && typeof backend.get_default_seat === 'function');
+        if (!backend)
+            return [false, false];
+        let hasIm = false;
+        let hasSeat = false;
+        try {
+            hasIm = Boolean(typeof backend.get_input_method === 'function' && backend.get_input_method());
+        } catch (_e) {
+            hasIm = false;
+        }
+        try {
+            hasSeat = Boolean(typeof backend.get_default_seat === 'function' && backend.get_default_seat());
+        } catch (_e) {
+            hasSeat = false;
+        }
         return [hasIm, hasSeat];
     }
 

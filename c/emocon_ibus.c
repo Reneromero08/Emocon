@@ -24,6 +24,7 @@ static bool g_prev_engine_valid = false;
 static bool g_engine_active_or_pending = false;
 static guint g_restore_id = 0;
 static guint g_queue_expire_id = 0;
+static guint g_commit_gen = 0;
 static EmoconIbusFailFn g_fail_cb = NULL;
 static void *g_fail_user_data = NULL;
 
@@ -71,13 +72,14 @@ static void fail_pending_queue(void) {
 }
 
 static void on_set_global_engine_done(GObject *source, GAsyncResult *res, gpointer user_data) {
-    (void)user_data;
+    guint tx_gen = GPOINTER_TO_UINT(user_data);
     GError *err = NULL;
     gboolean ok = ibus_bus_set_global_engine_async_finish(IBUS_BUS(source), res, &err);
     if (err) {
         g_error_free(err);
     }
-    if (!ok && !g_queue_is_empty(&g_queue)) {
+    /* Ignore stale async completion callbacks belonging to an older commit transaction */
+    if (!ok && tx_gen == g_commit_gen && !g_queue_is_empty(&g_queue)) {
         fail_pending_queue();
     }
 }
@@ -274,20 +276,74 @@ static bool read_prev_engine_silent(void) {
     return captured;
 }
 
+static bool read_ibus_address_file(const char *path, char *out, size_t out_cap) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) return false;
+    char line[1024];
+    bool found = false;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strncmp(line, "IBUS_ADDRESS=", 13) == 0) {
+            char *val = line + 13;
+            size_t len = strlen(val);
+            while (len > 0 && (val[len - 1] == '\n' || val[len - 1] == '\r' || val[len - 1] == '\'' || val[len - 1] == '"')) {
+                val[--len] = '\0';
+            }
+            if (*val == '\'' || *val == '"') val++;
+            if (*val) {
+                snprintf(out, out_cap, "%s", val);
+                found = true;
+                break;
+            }
+        }
+    }
+    fclose(fp);
+    return found;
+}
+
+static bool probe_dbus_addr_readonly(const char *addr) {
+    if (!addr || !*addr) return false;
+    GError *err = NULL;
+    GDBusConnection *c = g_dbus_connection_new_for_address_sync(
+        addr,
+        G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
+        NULL, NULL, &err);
+    if (err) {
+        g_error_free(err);
+        return false;
+    }
+    bool ok = (c && !g_dbus_connection_is_closed(c));
+    if (c) g_object_unref(c);
+    return ok;
+}
+
+/* 100% side-effect-free IBus connectivity probe: never calls ibus_bus_new() (which creates/chmods socket dirs). */
 bool emocon_ibus_probe_readonly(void) {
     if (g_bus && ibus_bus_is_connected(g_bus)) return true;
-    ensure_wayland_ibus_address(false);
-    ibus_init();
-    IBusBus *probe = ibus_bus_new();
-    bool ok = (probe && ibus_bus_is_connected(probe));
-    if (probe) g_object_unref(probe);
-    if (!ok) {
-        ensure_wayland_ibus_address(true);
-        probe = ibus_bus_new();
-        ok = (probe && ibus_bus_is_connected(probe));
-        if (probe) g_object_unref(probe);
+    const char *env_addr = getenv("IBUS_ADDRESS");
+    if (env_addr && *env_addr && probe_dbus_addr_readonly(env_addr)) return true;
+
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char base[512];
+    if (xdg && xdg[0] == '/') {
+        snprintf(base, sizeof(base), "%s/ibus/bus/*", xdg);
+    } else if (home && home[0] == '/') {
+        snprintf(base, sizeof(base), "%s/.config/ibus/bus/*", home);
+    } else {
+        return false;
     }
-    return ok;
+    glob_t gl;
+    if (glob(base, 0, NULL, &gl) == 0) {
+        for (size_t i = 0; i < gl.gl_pathc; i++) {
+            char addr[1024];
+            if (read_ibus_address_file(gl.gl_pathv[i], addr, sizeof(addr)) && probe_dbus_addr_readonly(addr)) {
+                globfree(&gl);
+                return true;
+            }
+        }
+        globfree(&gl);
+    }
+    return false;
 }
 
 bool emocon_ibus_init(void) {
@@ -334,9 +390,11 @@ bool emocon_ibus_commit(const char *utf8_text) {
         g_restore_id = 0;
     }
     if (!g_engine_active_or_pending && !g_active_engine) {
-        /* Refresh current IBus engine per transaction so multilingual users who switched
-         * input methods while Emocon slept in background are never reverted to an old layout. */
-        read_prev_engine_silent();
+        /* Require a valid previous-engine capture before switching so users are never stranded
+         * on emocon-commit without a restorable keyboard layout (escalates cleanly to clipboard). */
+        if (!read_prev_engine_silent()) {
+            return false;
+        }
         g_prev_engine_loaded = true;
     }
     g_engine_active_or_pending = true;
@@ -345,13 +403,15 @@ bool emocon_ibus_commit(const char *utf8_text) {
         flush_queue();
         return true;
     }
+    g_commit_gen++;
+    guint this_gen = g_commit_gen;
     g_queue_push_tail(&g_queue, g_strdup(utf8_text));
     if (g_queue_expire_id) {
         g_source_remove(g_queue_expire_id);
         g_queue_expire_id = 0;
     }
     g_queue_expire_id = g_timeout_add(1500, expire_queue_cb, NULL);
-    ibus_bus_set_global_engine_async(g_bus, EMOCON_ENGINE_NAME, -1, NULL, on_set_global_engine_done, NULL);
+    ibus_bus_set_global_engine_async(g_bus, EMOCON_ENGINE_NAME, -1, NULL, on_set_global_engine_done, GUINT_TO_POINTER(this_gen));
     return true;
 }
 

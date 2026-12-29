@@ -140,7 +140,6 @@ emocon --doctor                   # Check catalog, shortcuts, IBus & GNOME bridg
 emocon --quit                     # Gracefully stop a running background Emocon instance
 emocon --setup                    # Install launcher, .desktop entry, shortcuts & GNOME bridge
 emocon --uninstall-user           # Remove per-user launcher, shortcuts & GNOME bridge cleanly
-emocon --quit                     # Gracefully stop a running background Emocon instance
 emocon --version                  # Print version
 emocon --help                     # Show all CLI options
 ```
@@ -197,7 +196,9 @@ assets/
 gnome-extension/
   emocon-bridge@emocon/        Hot-reloadable GNOME Shell Wayland bridge (`extension.js` + `bridge_impl.js`)
 data/
-  emoji-test.txt               Unicode Emoji 17.0 source table
+  emoji-test.txt               Unicode Emoji 18.0 source table (3,944 Emoji 17.0 rendered entries)
+  cldr-emoji-en.tsv            Canonical Unicode CLDR English search annotations (5,594 keys)
+  UNICODE-LICENSE.txt          Unicode License v3 copyright & permission notice
   windows_panels.json          Category ordering, Kaomoji (470) & Symbols (1,273) + search tags
 .githooks/
   pre-commit                   5-gate governance hook (clang, pure-Blood --check-repo, 23 Blood tests, blood lint, 46-check Xvfb UI)

@@ -365,6 +365,20 @@ struct BridgeMeta {
     uuid: str = ""
 }
 
+@derive(std.Json)
+struct PortableManifest {
+    app: str = ""
+    install_mode: str = ""
+    active: str = ""
+}
+
+fn is_valid_portable_manifest_json(raw: str) -> bool {
+    let parsed = try { std.json.decode<PortableManifest>(raw)? } catch {
+        std.json.Bad { .. } => return false,
+    }
+    parsed.app == "emocon" && parsed.install_mode == "portable" && !parsed.active.is_empty()
+}
+
 fn is_valid_bridge_meta_json(raw: str) -> bool {
     let parsed = try { std.json.decode<BridgeMeta>(raw)? } catch {
         std.json.Bad { .. } => return false,
@@ -666,8 +680,11 @@ pub fn resolve_app_dir_in(cwd: str, exe_dir: str) -> str needs { std.sys.Fs } {
                     let cur_bin = std.path.join(cur_dir, "emocon-blood")
                     let manifest_p = std.path.join(app_root, "install.json")
                     let has_bin = try { std.sys.Fs.exists(cur_bin)? } catch { std.sys.IoError { .. } => false }
-                    let has_mf = try { std.sys.Fs.exists(manifest_p)? } catch { std.sys.IoError { .. } => false }
-                    if has_bin && has_mf {
+                    let mf_raw = try { std.sys.Fs.read_text(manifest_p)? } catch {
+                        std.sys.IoError { .. } => "",
+                        std.Malformed { .. } => "",
+                    }
+                    if has_bin && is_valid_portable_manifest_json(mf_raw) {
                         return cur_dir
                     }
                 }
@@ -732,13 +749,25 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
 
     let ext_root = std.path.join(std.path.join(data_root, "gnome-shell"), "extensions")
     let dst_dir = std.path.join(ext_root, BRIDGE_UUID)
-    let stage_dir = std.path.join(ext_root, ".emocon-bridge-staging")
-    let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
+    let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-bridge")
+    let pid_s = std.json.encode(tpid)
+    let seq_s = std.json.encode(tseq)
+    let stg_name = ".emocon-bridge-staging-"
+    stg_name.push(pid_s)
+    stg_name.push("-")
+    stg_name.push(seq_s)
+    let stage_dir = std.path.join(ext_root, stg_name)
+    let old_name = ".emocon-bridge-old-"
+    old_name.push(pid_s)
+    old_name.push("-")
+    old_name.push(seq_s)
+    let old_dir = std.path.join(ext_root, old_name)
+
     let stage_ok = try { std.sys.Fs.make_dir_all(stage_dir)?; true } catch { std.sys.IoError { .. } => false }
     if !stage_ok {
         return SysResult { ok: false, msg: "Failed to create GNOME Shell extensions staging directory" }
     }
-    // Stage all 3 files completely before touching the live extension directory
+    // Stage all 3 files completely into a unique sibling directory before touching dst_dir
     for fname in allow {
         let src_p = std.path.join(src_dir, fname)
         let stg_p = std.path.join(stage_dir, fname)
@@ -753,22 +782,27 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
             return SysResult { ok: false, msg: "Failed to copy GNOME Shell bridge files" }
         }
     }
-    let dst_ok = try { std.sys.Fs.make_dir_all(dst_dir)?; true } catch { std.sys.IoError { .. } => false }
-    if !dst_ok {
-        let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
-        return SysResult { ok: false, msg: "Failed to create GNOME Shell extensions directory" }
-    }
-    for fname in allow {
-        let stg_p = std.path.join(stage_dir, fname)
-        let dst_p = std.path.join(dst_dir, fname)
-        let data = try { std.sys.Fs.read(stg_p)? } catch { std.sys.IoError { .. } => [] }
-        let wrote = !data.is_empty() && (try { std.sys.Fs.write(dst_p, data)?; true } catch { std.sys.IoError { .. } => false })
-        if !wrote {
+
+    // Transactional directory exchange: move existing dst_dir aside, rename stage_dir -> dst_dir, rollback on error
+    let had_old = try { std.sys.Fs.exists(dst_dir)? } catch { std.sys.IoError { .. } => false }
+    if had_old {
+        let moved_old = try { std.sys.Fs.rename(dst_dir, old_dir)?; true } catch { std.sys.IoError { .. } => false }
+        if !moved_old {
             let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
-            return SysResult { ok: false, msg: "Failed to copy GNOME Shell bridge files" }
+            return SysResult { ok: false, msg: "Failed to replace existing GNOME Shell bridge directory" }
         }
     }
-    let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
+    let swapped = try { std.sys.Fs.rename(stage_dir, dst_dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !swapped {
+        if had_old {
+            let _ = try { std.sys.Fs.rename(old_dir, dst_dir)? } catch { std.sys.IoError { .. } => () }
+        }
+        let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
+        return SysResult { ok: false, msg: "Failed to activate GNOME Shell bridge directory" }
+    }
+    if had_old {
+        let _ = try { std.sys.Fs.remove_tree(old_dir)? } catch { std.sys.IoError { .. } => () }
+    }
 
     let st_path = integration_state_path(cfg_dir)
     let st = load_integration_state_from(st_path) ?? IntegrationState {}
@@ -821,12 +855,12 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
         std.path.join("extensions", BRIDGE_UUID),
     )
 
-    // When integration.json is missing, never assume maximum ownership: positively verify file contents!
+    // When integration.json is missing, never assume maximum ownership: require strong Emocon signatures!
     let rm_toggle = if has_state {
         st.created_toggle
     } else {
         let raw_t = try { std.sys.Fs.read_text(toggle_path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-        raw_t.contains("emocon-blood")
+        raw_t.contains("emocon-blood") && raw_t.contains("io.github.reneromero08.Emocon.Instance")
     }
     let rm_desk = if has_state {
         st.created_desktop
@@ -862,6 +896,15 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
                     ok_all = false
                 }
             }
+            // Clear ghost UUID from disabled-extensions left behind by gnome-extensions disable
+            // so a future reinstall can activate the bridge normally!
+            let dis = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "disabled-extensions")
+            if dis.ok && gsettings_list_contains(dis.out, BRIDGE_UUID, false) {
+                let next_d = gsettings_list_remove(dis.out, BRIDGE_UUID, false)
+                if !run_prog_checked4("gsettings", "set", GNOME_SHELL_SCHEMA, "disabled-extensions", next_d).ok {
+                    ok_all = false
+                }
+            }
         }
     }
 
@@ -877,7 +920,8 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
     if rm_bridge {
         let _ = try { std.sys.Fs.remove_tree(ext_dir)? } catch { std.sys.IoError { .. } => () }
     }
-    if has_state {
+    // Retain integration.json if any GNOME restoration failed so a retry still knows what to undo
+    if has_state && ok_all {
         let _ = try { std.sys.Fs.remove(st_path)? } catch { std.sys.IoError { .. } => () }
     }
 

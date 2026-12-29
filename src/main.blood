@@ -68,6 +68,7 @@ pub fn main() -> u8 {
         let run_doctor = false
         let json_out = false
         let send_quit = false
+        let quit_dir_requested = false
         let quit_dir = ""
         let explicit_page = false
         let snap_dir = ""
@@ -101,10 +102,13 @@ pub fn main() -> u8 {
                 json_out = true
             } else if a == "--quit" {
                 send_quit = true
-            } else if a == "--quit-dir" && i + 1 < args.len() {
-                i += 1
+            } else if a == "--quit-dir" {
                 send_quit = true
-                quit_dir = args[i].clone()
+                quit_dir_requested = true
+                if i + 1 < args.len() {
+                    i += 1
+                    quit_dir = args[i].clone()
+                }
             } else if a == "--verify-ui" {
                 verify_ui = true
                 if i + 1 < args.len() && !args[i + 1].starts_with("-") {
@@ -168,7 +172,11 @@ pub fn main() -> u8 {
         }
 
         if send_quit {
-            let q_arg = if !quit_dir.is_empty() {
+            if quit_dir_requested && quit_dir.trim().is_empty() {
+                write_stderr_line("emocon: --quit-dir requires a non-empty installation directory")
+                return 1
+            }
+            let q_arg = if quit_dir_requested {
                 let s = "quit_dir:"
                 s.push(quit_dir)
                 s
@@ -236,6 +244,8 @@ pub fn main() -> u8 {
             }
             let gif_mode = if plat_id == 1 || (plat_id == 2 && input_ok) || bridge_ok {
                 "Automated paste + drag-and-drop"
+            } else if plat_id == 2 {
+                "Copy + Cmd+V / drag-and-drop"
             } else {
                 "Copy + Ctrl+V / drag-and-drop"
             }
@@ -362,27 +372,32 @@ pub fn main() -> u8 {
         }
 
         // Acquire exclusive single-instance lock BEFORE loading catalog, config, or pruning caches.
-        // If another instance already holds the lock, route ALL args (toggle, --snips, --page, --query)
-        // to the running owner and never spawn a second competing writer.
+        // Fail closed on lock error, route to any existing owner (including pre-lock older Linux
+        // instances that already own the session D-Bus name), and never spawn a second writer.
+        let holds_lock = false
         if !selftest {
-            let lock_p = std.path.join(std.path.join(xdg_cache_root(), "emocon"), "instance.lock")
-            let got_lock = provide { EmoconHost } {
-                EmoconHost.acquire_instance_lock(std.bytes.of_str(lock_p)) != 0
+            let act_arg = if !query.is_empty() {
+                let s = "query:"
+                s.push(start_page)
+                s.push("\t")
+                s.push(query)
+                s
+            } else if explicit_page && !start_page.is_empty() {
+                let s = "page:"
+                s.push(start_page)
+                s
+            } else {
+                start_page.clone()
             }
-            if !got_lock {
-                let act_arg = if !query.is_empty() {
-                    let s = "query:"
-                    s.push(start_page)
-                    s.push("\t")
-                    s.push(query)
-                    s
-                } else if explicit_page && !start_page.is_empty() {
-                    let s = "page:"
-                    s.push(start_page)
-                    s
-                } else {
-                    start_page.clone()
-                }
+            let lock_p = std.path.join(config_dir(), "instance.lock")
+            let lock_res = provide { EmoconHost } {
+                EmoconHost.acquire_instance_lock(std.bytes.of_str(lock_p))
+            }
+            if lock_res == 2 {
+                write_stderr_line("emocon: failed to acquire exclusive instance lock")
+                return 1
+            }
+            if lock_res == 0 {
                 let retry_arg = "__retry__:"
                 retry_arg.push(act_arg)
                 let activated = provide { EmoconHost } {
@@ -393,6 +408,17 @@ pub fn main() -> u8 {
                 }
                 write_stderr_line("emocon: another Emocon instance is already running")
                 return 1
+            }
+            holds_lock = true
+            // Upgrade safety: an older pre-instance.lock Emocon may already own the Linux D-Bus name.
+            if plat_id == 0 {
+                let legacy_activated = provide { EmoconHost } {
+                    EmoconHost.try_activate_existing(std.bytes.of_str(act_arg)) != 0
+                }
+                if legacy_activated {
+                    provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                    return 0
+                }
             }
         }
 
@@ -494,6 +520,9 @@ pub fn main() -> u8 {
                 kv.view_of(),
             )
             if handle == 0 {
+                if holds_lock {
+                    EmoconHost.release_instance_lock()
+                }
                 return 1
             }
             let cmd_buf: Vec<u8> = Vec.with_capacity(65536)
@@ -516,6 +545,9 @@ pub fn main() -> u8 {
         }
         let _ = prune_clip_edit_files(clip_dir, "", false)
         let _ = prune_gif_cache(gif_cache_dir(), MAX_GIF_CACHE_THUMBS, MAX_GIF_CACHE_BYTES, 60)
+        if holds_lock {
+            provide { EmoconHost } { EmoconHost.release_instance_lock() }
+        }
         0
     }
 }

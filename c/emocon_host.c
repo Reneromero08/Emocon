@@ -4,6 +4,7 @@
 #include "emocon_internal.h"
 
 #ifdef __linux__
+#include <errno.h>
 #include <fcntl.h>
 #include <gio/gunixfdlist.h>
 #include <glib-unix.h>
@@ -14,6 +15,7 @@
 #include <sys/file.h>
 #include <unistd.h>
 #elif defined(__APPLE__)
+#include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <sys/file.h>
@@ -466,19 +468,31 @@ static bool copy_text_fallback(AppCtx *ctx, const char *text) {
         gdk_clipboard_set_text(cb, text);
         copied = true;
     }
+#ifdef __APPLE__
+    const char *copied_msg = "Copied to clipboard — press Cmd+V";
+    const char *notify_body = "Press Cmd+V to paste";
+#else
+    const char *copied_msg = "Copied to clipboard — press Ctrl+V";
+    const char *notify_body = "Press Ctrl+V to paste";
+#endif
     if (ctx && ctx->footer_label) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label),
-            copied ? "Copied to clipboard — press Ctrl+V" : "Direct typing unavailable (no clipboard)");
+            copied ? copied_msg : "Direct typing unavailable (no clipboard)");
     }
     if (copied && (!ctx || !ctx->win || !gtk_widget_get_visible(ctx->win))) {
-        send_desktop_notification("Emocon — Copied to clipboard", "Press Ctrl+V to paste");
+        send_desktop_notification("Emocon — Copied to clipboard", notify_body);
     }
     return copied;
 }
 
 static void on_ibus_commit_failed(const char *text, void *user_data) {
     AppCtx *ctx = (AppCtx *)user_data;
-    if (!ctx || !ctx->running || !text || !*text) return;
+    if (!ctx || !text || !*text) return;
+    if (!ctx->running) {
+        /* Shutdown escalation: copy undelivered text to clipboard without scheduling new timers. */
+        copy_text_fallback(ctx, text);
+        return;
+    }
     ctx->ibus_fallback_triggered = true;
     copy_text_fallback(ctx, text);
     if (ctx->waiting_ibus_quit) {
@@ -3789,38 +3803,44 @@ static void release_instance_lock(void) {
 #endif
 }
 
+void emocon_host_release_instance_lock(void) {
+    release_instance_lock();
+}
+
+/* Returns: 1 = acquired, 0 = busy (held by another instance), 2 = error (fail closed). */
 uint64_t emocon_host_acquire_instance_lock(const uint8_t *lock_path, size_t lock_path_len) {
     if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 1;
 #ifdef _WIN32
     (void)lock_path; (void)lock_path_len;
     if (g_inst_mutex) return 1;
     HANDLE h = CreateMutexW(NULL, FALSE, L"Local\\EmoconSingleInstance");
-    if (!h) return 1;
+    if (!h) return 2;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         CloseHandle(h);
         return 0;
     }
     g_inst_mutex = h;
     return 1;
-#elif defined(__linux__)
+#else
     if (g_inst_lock_fd >= 0) return 1;
-    if (!lock_path || lock_path_len == 0) return 1;
+    if (!lock_path || lock_path_len == 0) return 2;
     char *p = g_strndup((const char *)lock_path, lock_path_len);
     char *parent = g_path_get_dirname(p);
-    if (parent && *parent) g_mkdir_with_parents(parent, 0700);
+    if (parent && *parent && g_mkdir_with_parents(parent, 0700) != 0) {
+        g_free(parent);
+        g_free(p);
+        return 2;
+    }
     g_free(parent);
     int fd = open(p, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     g_free(p);
-    if (fd < 0) return 1;
+    if (fd < 0) return 2;
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int saved_err = errno;
         close(fd);
-        return 0;
+        return (saved_err == EWOULDBLOCK || saved_err == EAGAIN) ? 0 : 2;
     }
     g_inst_lock_fd = fd;
-    return 1;
-#else
-    /* macOS experimental build does not yet have native IPC forwarding; do not lock out repeat launches. */
-    (void)lock_path; (void)lock_path_len;
     return 1;
 #endif
 }
@@ -3950,21 +3970,22 @@ static const GDBusInterfaceVTable EMOCON_INST_VTABLE = {
     on_instance_dbus_call, NULL, NULL, { 0 }
 };
 
-static void register_single_instance_dbus(AppCtx *ctx) {
-    if (!ctx || getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return;
+/* Returns false ONLY when a live session bus explicitly reports another owner already holds EMOCON_INST_BUS. */
+static bool register_single_instance_dbus(AppCtx *ctx) {
+    if (!ctx || getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return true;
     GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-    if (!bus) return;
+    if (!bus) return true;
     GDBusNodeInfo *node = g_dbus_node_info_new_for_xml(EMOCON_INST_XML, NULL);
     if (!node) {
         g_object_unref(bus);
-        return;
+        return true;
     }
     ctx->dbus_reg_id = g_dbus_connection_register_object(
         bus, EMOCON_INST_PATH, node->interfaces[0], &EMOCON_INST_VTABLE, ctx, NULL, NULL);
     g_dbus_node_info_unref(node);
     if (!ctx->dbus_reg_id) {
         g_object_unref(bus);
-        return;
+        return true;
     }
     /* Synchronously claim the session bus name with DBUS_NAME_FLAG_DO_NOT_QUEUE (0x4). */
     GError *err = NULL;
@@ -3977,7 +3998,7 @@ static void register_single_instance_dbus(AppCtx *ctx) {
         g_dbus_connection_unregister_object(bus, ctx->dbus_reg_id);
         ctx->dbus_reg_id = 0;
         g_object_unref(bus);
-        return;
+        return true;
     }
     guint32 reply = 0;
     if (rn) {
@@ -3985,12 +4006,14 @@ static void register_single_instance_dbus(AppCtx *ctx) {
         g_variant_unref(rn);
     }
     if (reply != 1 && reply != 4) {
+        /* DBUS_REQUEST_NAME_REPLY_EXISTS (3) or IN_QUEUE (2): another Emocon owns the bus! */
         g_dbus_connection_unregister_object(bus, ctx->dbus_reg_id);
         ctx->dbus_reg_id = 0;
         g_object_unref(bus);
-        return;
+        return false;
     }
     ctx->dbus_bus = bus;
+    return true;
 }
 #endif
 
@@ -4019,7 +4042,15 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
             g_variant_unref(res);
             break;
         }
-        if (err) g_error_free(err);
+        bool retryable = false;
+        if (err) {
+            /* Only retry while cold-starting owner has not registered on D-Bus yet;
+             * NEVER retry on timeout (owner may already have processed a toggle!). */
+            retryable = g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN)
+                || g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER);
+            g_error_free(err);
+        }
+        if (!retryable) break;
         if (i + 1 < attempts) g_usleep(50000);
     }
     g_free(raw_s);
@@ -4063,6 +4094,7 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
 
 uint64_t emocon_host_check_bridge_ready(void) {
 #ifdef __linux__
+    if (!getenv("WAYLAND_DISPLAY")) return 0;
     GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
     if (!bus) return 0;
     GError *err = NULL;
@@ -4394,7 +4426,10 @@ uint64_t emocon_host_open(
 #ifdef __linux__
     ctx->sigusr1_id = g_unix_signal_add(SIGUSR1, on_sigusr1_toggle, ctx);
     ctx->sigusr2_id = g_unix_signal_add(SIGUSR2, on_sigusr2_snips, ctx);
-    register_single_instance_dbus(ctx);
+    if (!register_single_instance_dbus(ctx)) {
+        emocon_host_close((uint64_t)(uintptr_t)ctx);
+        return 0;
+    }
 #elif defined(_WIN32)
     start_win32_ipc_listener(ctx);
 #endif
@@ -4653,8 +4688,9 @@ void emocon_host_close(uint64_t handle) {
     AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
     if (!ctx) return;
     ctx->running = false;
-    emocon_ibus_set_fail_cb(NULL, NULL);
+    /* Drain/escalate any pending IBus text BEFORE clearing the failure callback! */
     emocon_ibus_restore_sync();
+    emocon_ibus_set_fail_cb(NULL, NULL);
     if (ctx->clip_fallback_timeout_id) {
         g_source_remove(ctx->clip_fallback_timeout_id);
         ctx->clip_fallback_timeout_id = 0;
@@ -4687,7 +4723,7 @@ void emocon_host_close(uint64_t handle) {
 #ifdef _WIN32
     stop_win32_ipc_listener();
 #endif
-    release_instance_lock();
+    /* Note: instance.lock stays held until main.blood finishes final shutdown pruning! */
     if (ctx->edit_debounce_id) g_source_remove(ctx->edit_debounce_id);
     if (ctx->clip_suppress_id) g_source_remove(ctx->clip_suppress_id);
     if (ctx->post_paste_close_id) g_source_remove(ctx->post_paste_close_id);

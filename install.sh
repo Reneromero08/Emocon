@@ -14,12 +14,19 @@ _EMOCON_APP_DIR=""
 _EMOCON_CREATED_APP_DIR=0
 _EMOCON_PREV_TARGET=""
 _EMOCON_PREV_MANIFEST=""
+_EMOCON_PREV_INSTALLER=""
 _EMOCON_BIN_LINK=""
+_EMOCON_PREV_BIN_TARGET=""
 _EMOCON_CREATED_BIN_LINK=0
+_EMOCON_ROLLBACK_SETUP=0
 _EMOCON_ROLLBACK_NEEDED=0
 
 _emocon_cleanup() {
     if [ "${_EMOCON_ROLLBACK_NEEDED:-0}" -eq 1 ] && [ -n "${_EMOCON_APP_DIR:-}" ]; then
+        if [ "${_EMOCON_ROLLBACK_SETUP:-0}" -eq 1 ] && [ -z "${_EMOCON_PREV_TARGET:-}" ] && [ -n "${_EMOCON_CAND_DIR:-}" ] && [ -x "${_EMOCON_CAND_DIR}/emocon-blood" ]; then
+            # Revert any partial desktop launcher/shortcuts written before fresh --setup failed
+            "${_EMOCON_CAND_DIR}/emocon-blood" --uninstall-user >/dev/null 2>&1 || true
+        fi
         if [ -n "${_EMOCON_PREV_TARGET:-}" ]; then
             local rb_link="${_EMOCON_APP_DIR}/.current.rb.$$"
             ln -sfn "${_EMOCON_PREV_TARGET}" "$rb_link" 2>/dev/null || true
@@ -27,12 +34,17 @@ _emocon_cleanup() {
             if [ -n "${_EMOCON_PREV_MANIFEST:-}" ] && [ -f "${_EMOCON_PREV_MANIFEST}" ]; then
                 cp "${_EMOCON_PREV_MANIFEST}" "${_EMOCON_APP_DIR}/install.json" 2>/dev/null || true
             fi
-        else
-            # First-time install failed during --setup: remove newly written pointer, manifest & symlink
-            rm -f "${_EMOCON_APP_DIR}/current" "${_EMOCON_APP_DIR}/install.json" "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null || true
-            if [ "${_EMOCON_CREATED_BIN_LINK:-0}" -eq 1 ] && [ -n "${_EMOCON_BIN_LINK:-}" ]; then
-                rm -f "${_EMOCON_BIN_LINK}" 2>/dev/null || true
+            if [ -n "${_EMOCON_PREV_INSTALLER:-}" ] && [ -f "${_EMOCON_PREV_INSTALLER}" ]; then
+                cp "${_EMOCON_PREV_INSTALLER}" "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null || true
+                chmod 0755 "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null || true
             fi
+        else
+            rm -f "${_EMOCON_APP_DIR}/current" "${_EMOCON_APP_DIR}/install.json" "${_EMOCON_APP_DIR}/install.sh" 2>/dev/null || true
+        fi
+        if [ "${_EMOCON_CREATED_BIN_LINK:-0}" -eq 1 ] && [ -n "${_EMOCON_BIN_LINK:-}" ]; then
+            rm -f "${_EMOCON_BIN_LINK}" 2>/dev/null || true
+        elif [ -n "${_EMOCON_PREV_BIN_TARGET:-}" ] && [ -n "${_EMOCON_BIN_LINK:-}" ]; then
+            ln -sfn "${_EMOCON_PREV_BIN_TARGET}" "${_EMOCON_BIN_LINK}" 2>/dev/null || true
         fi
     fi
     if [ -n "${_EMOCON_CAND_DIR:-}" ] && [ -d "${_EMOCON_CAND_DIR}" ]; then
@@ -184,10 +196,30 @@ EOF
         fi
     }
 
+    trap _emocon_cleanup EXIT
+
+    json_escape() {
+        local s="$1"
+        s="${s//\\/\\\\}"
+        s="${s//\"/\\\"}"
+        s="${s//$'\r'/}"
+        s="${s//$'\n'/}"
+        printf '%s' "$s"
+    }
+
+    json_unescape() {
+        local s="$1"
+        s="${s//\\\"/\"}"
+        s="${s//\\\\/\\}"
+        printf '%s' "$s"
+    }
+
     manifest_get_field() {
-        local mf="$1" key="$2"
+        local mf="$1" key="$2" raw
         [ -f "$mf" ] && [ ! -L "$mf" ] || return 1
-        sed -n "s/.*\"${key}\":\"\([^\"]*\)\".*/\1/p" "$mf" | head -n1
+        raw="$(sed -n "s/.*\"${key}\":\"\\(\\([^\"\\\\]\\|\\\\.\\)*\\)\".*/\\1/p" "$mf" | head -n1)"
+        [ -n "$raw" ] || return 1
+        json_unescape "$raw"
     }
 
     manifest_get_owned_versions() {
@@ -208,6 +240,7 @@ EOF
         local d="$1"
         local mf="$d/install.json"
         [ -f "$mf" ] && [ ! -L "$mf" ] || return 1
+        grep -qE '"schema":[12]' "$mf" || return 1
         local app mode mdir
         app="$(manifest_get_field "$mf" "app" || true)"
         mode="$(manifest_get_field "$mf" "install_mode" || true)"
@@ -281,15 +314,20 @@ EOF
     }
 
     acquire_app_lock() {
-        local d_canon key lock_file
+        local d_canon key lock_root lock_file uid_now
         d_canon="$(canon_dir_path "$1")"
-        mkdir -p "${XDG_CACHE_ROOT}"
+        uid_now="$(id -u)"
+        # Stable destination-derived lock independent of caller's XDG_CACHE_HOME
+        lock_root="${TMPDIR:-/tmp}"
         if command -v sha256sum >/dev/null 2>&1; then
             key="$(printf '%s' "$d_canon" | sha256sum | awk '{print substr($1,1,16)}')"
         else
             key="$(printf '%s' "$d_canon" | cksum | awk '{print $1}')"
         fi
-        lock_file="${XDG_CACHE_ROOT%/}/emocon-install-${key}.lock"
+        lock_file="${lock_root%/}/emocon-install-uid${uid_now}-${key}.lock"
+        if [ -L "$lock_file" ]; then
+            die "Refusing symlink lock file: '$lock_file'"
+        fi
         if command -v flock >/dev/null 2>&1; then
             exec 9>"$lock_file"
             if ! flock -n 9; then
@@ -302,6 +340,46 @@ EOF
             fi
             _EMOCON_LOCK_DIR="$ldir"
         fi
+    }
+
+    remove_legacy_emocon_files() {
+        local d="$1" f
+        if [ -d "$d/assets" ] && [ ! -L "$d/assets" ]; then
+            for f in style.css emocon.svg; do
+                rm -f "$d/assets/$f" 2>/dev/null || true
+            done
+            rmdir "$d/assets" 2>/dev/null || true
+        fi
+        if [ -d "$d/data" ] && [ ! -L "$d/data" ]; then
+            for f in emoji.json emoji-test.txt windows_panels.json cldr-emoji-en.tsv README.md UNICODE-LICENSE.txt; do
+                rm -f "$d/data/$f" 2>/dev/null || true
+            done
+            rmdir "$d/data" 2>/dev/null || true
+        fi
+        if [ -d "$d/gnome-extension/emocon-bridge@emocon" ] && [ ! -L "$d/gnome-extension" ] && [ ! -L "$d/gnome-extension/emocon-bridge@emocon" ]; then
+            for f in metadata.json extension.js bridge_impl.js; do
+                rm -f "$d/gnome-extension/emocon-bridge@emocon/$f" 2>/dev/null || true
+            done
+            rmdir "$d/gnome-extension/emocon-bridge@emocon" 2>/dev/null || true
+            rmdir "$d/gnome-extension" 2>/dev/null || true
+        fi
+    }
+
+    is_safe_purge_dir() {
+        local d="$1"
+        [ -d "$d" ] && [ ! -L "$d" ] || return 1
+        [ ! -e "$d/.git" ] || return 1
+        # Empty dir or contains recognized Emocon state markers
+        if [ -z "$(ls -A "$d" 2>/dev/null || true)" ]; then
+            return 0
+        fi
+        local m
+        for m in config.json integration.json catalog-v2.bin instance.lock next_pos.json clip gifs gif-cache snippets; do
+            if [ -e "$d/$m" ]; then
+                return 0
+            fi
+        done
+        return 1
     }
 
     detect_pkg_hint() {
@@ -331,6 +409,20 @@ EOF
         fi
     }
 
+    proc_start_time() {
+        local pid="$1"
+        [ -r "/proc/$pid/stat" ] || return 1
+        awk '{ idx=index($0, ") "); if (idx > 0) { rest=substr($0, idx+2); split(rest, a, " "); print a[20] } }' "/proc/$pid/stat" 2>/dev/null
+    }
+
+    proc_exe_clean() {
+        local pid="$1" raw
+        # Use raw readlink (not readlink -f) so deleted version dirs still resolve cleanly!
+        raw="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+        raw="${raw% (deleted)}"
+        printf '%s' "$raw"
+    }
+
     list_emocon_pids_in_dir() {
         local d_canon="$1"
         local uid_now
@@ -344,7 +436,7 @@ EOF
             [ "$comm" = "emocon-blood" ] || continue
             p_uid="$(awk '/^Uid:/{print $2; exit}' "$p_dir/status" 2>/dev/null || true)"
             [ "$p_uid" = "$uid_now" ] || continue
-            exe_t="$(readlink -f "$p_dir/exe" 2>/dev/null || true)"
+            exe_t="$(proc_exe_clean "$pid")"
             if [ -n "$exe_t" ] && [[ "$exe_t" == "$d_canon/"* ]]; then
                 printf '%s\n' "$pid"
             fi
@@ -371,6 +463,21 @@ EOF
         return 1
     }
 
+    signal_verified_pids() {
+        local sig="$1" d_canon="$2"
+        shift 2
+        local entry pid st_orig st_now exe_t
+        for entry in "$@"; do
+            pid="${entry%%:*}"
+            st_orig="${entry#*:}"
+            st_now="$(proc_start_time "$pid" || true)"
+            exe_t="$(proc_exe_clean "$pid")"
+            if [ -n "$st_now" ] && [ "$st_now" = "$st_orig" ] && [[ "$exe_t" == "$d_canon/"* ]]; then
+                kill "-${sig}" "$pid" 2>/dev/null || true
+            fi
+        done
+    }
+
     stop_installed_emocon() {
         local d="$1"
         if [ -n "${EMOCON_NO_KILL:-}" ]; then
@@ -379,9 +486,16 @@ EOF
         local d_canon
         d_canon="$(canon_dir_path "$d")"
         local -a pids=()
-        local pid
+        local -a pid_tokens=()
+        local pid st
         while IFS= read -r pid; do
-            [ -n "$pid" ] && pids+=("$pid")
+            if [ -n "$pid" ]; then
+                st="$(proc_start_time "$pid" || true)"
+                if [ -n "$st" ]; then
+                    pids+=("$pid")
+                    pid_tokens+=("${pid}:${st}")
+                fi
+            fi
         done < <(list_emocon_pids_in_dir "$d_canon")
 
         if [ "${#pids[@]}" -eq 0 ]; then
@@ -403,11 +517,11 @@ EOF
         fi
 
         info "Stopping running Emocon process..."
-        kill -TERM "${pids[@]}" 2>/dev/null || true
+        signal_verified_pids TERM "$d_canon" "${pid_tokens[@]}"
         if wait_pids_exit 25 "${pids[@]}"; then
             return 0
         fi
-        kill -KILL "${pids[@]}" 2>/dev/null || true
+        signal_verified_pids KILL "$d_canon" "${pid_tokens[@]}"
         wait_pids_exit 5 "${pids[@]}"
     }
 
@@ -451,7 +565,7 @@ EOF
             fi
         fi
 
-        # Delete ONLY recorded Emocon-owned entries inside APP_DIR — never blanket rm -rf "$APP_DIR"!
+        # Delete ONLY recorded Emocon-owned entries inside APP_DIR — never unrecorded dirs or blanket rm -rf!
         if [ -d "$APP_DIR" ]; then
             local mf="$APP_DIR/install.json"
             if [ -f "$mf" ] && [ ! -L "$mf" ]; then
@@ -466,34 +580,13 @@ EOF
                     fi
                 done < <(manifest_get_owned_versions "$mf" | sort -u)
             fi
+            # Remove only the symlink pointer itself — never delete an unrecorded target behind current!
             if [ -L "$APP_DIR/current" ]; then
-                local cur_t
-                cur_t="$(readlink "$APP_DIR/current" 2>/dev/null || true)"
-                if [[ "$cur_t" == versions/* ]] && [[ "$cur_t" != *".."* ]]; then
-                    local cur_slug="${cur_t#versions/}"
-                    case "$cur_slug" in
-                        */*|.|..|"") ;;
-                        *)
-                            if [ -d "$APP_DIR/versions/$cur_slug" ] && [ ! -L "$APP_DIR/versions/$cur_slug" ]; then
-                                rm -rf "$APP_DIR/versions/$cur_slug"
-                            fi
-                            ;;
-                    esac
-                fi
                 rm -f "$APP_DIR/current"
             fi
-            rm -f "$APP_DIR/install.json" "$APP_DIR/install.sh" "$APP_DIR/emocon-blood" \
-                "$APP_DIR/README.md" "$APP_DIR/DESIGN.md" "$APP_DIR/PRIVACY.md" "$APP_DIR/LICENSE" "$APP_DIR/Makefile"
-            # Legacy pre-versioned top-level Emocon subdirs
-            if [ -d "$APP_DIR/assets" ] && [ -f "$APP_DIR/assets/emocon.svg" ] && [ ! -L "$APP_DIR/assets" ]; then
-                rm -rf "$APP_DIR/assets"
-            fi
-            if [ -d "$APP_DIR/data" ] && [ -f "$APP_DIR/data/emoji.json" ] && [ ! -L "$APP_DIR/data" ]; then
-                rm -rf "$APP_DIR/data"
-            fi
-            if [ -d "$APP_DIR/gnome-extension" ] && [ -d "$APP_DIR/gnome-extension/emocon-bridge@emocon" ] && [ ! -L "$APP_DIR/gnome-extension" ]; then
-                rm -rf "$APP_DIR/gnome-extension"
-            fi
+            rm -f "$APP_DIR/install.json" "$APP_DIR/install.sh" "$APP_DIR/emocon-blood"
+            # Legacy pre-versioned top-level Emocon files (remove ONLY known files, then rmdir)
+            remove_legacy_emocon_files "$APP_DIR"
             rmdir "$APP_DIR/.install.lock" 2>/dev/null || true
             rmdir "$APP_DIR/versions" 2>/dev/null || true
             if ! rmdir "$APP_DIR" 2>/dev/null; then
@@ -505,8 +598,17 @@ EOF
         local cache_dir="${XDG_CACHE_ROOT%/}/emocon"
         local data_dir="${XDG_DATA_ROOT%/}/emocon"
         if [ "$DO_PURGE" -eq 1 ]; then
-            rm -rf "$cfg_dir" "$cache_dir" "$data_dir"
-            ok "Emocon uninstalled and user data purged (${cfg_dir}, ${cache_dir}, ${data_dir})."
+            local pd
+            for pd in "$cfg_dir" "$cache_dir" "$data_dir"; do
+                if [ -e "$pd" ]; then
+                    if is_safe_purge_dir "$pd"; then
+                        rm -rf "$pd"
+                    else
+                        warn "Skipped purging unrecognized or repository directory: '$pd'"
+                    fi
+                fi
+            done
+            ok "Emocon uninstalled and verified user data purged (${cfg_dir}, ${cache_dir}, ${data_dir})."
         else
             ok "Emocon uninstalled (your Snips & GIF Vault in ${cfg_dir} and ${data_dir}/gifs were kept; pass --purge to remove them)."
         fi
@@ -546,7 +648,7 @@ EOF
             local cur_link d_canon_chk
             cur_link="$(readlink "$BIN_DIR/emocon" 2>/dev/null || true)"
             d_canon_chk="$(canon_dir_path "$APP_DIR")"
-            if [[ "$cur_link" == "$APP_DIR/"* ]] || [[ "$cur_link" == "$d_canon_chk/"* ]] || [[ "$cur_link" == */emocon-app/* ]]; then
+            if [[ "$cur_link" == "$APP_DIR/"* ]] || [[ "$cur_link" == "$d_canon_chk/"* ]]; then
                 existing_ok=1
             fi
         fi
@@ -571,7 +673,6 @@ EOF
     _EMOCON_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/emocon-install.XXXXXX")"
     _EMOCON_CAND_DIR=""
     local TMP_DIR="$_EMOCON_TMP_DIR"
-    trap _emocon_cleanup EXIT
 
     local SRC_ROOT="" RESOLVED_TAG="local"
     if [ -n "$LOCAL_SRC" ]; then
@@ -679,7 +780,7 @@ EOF
         HAD_LEGACY_TOP_BIN=1
     fi
 
-    # Record prior state for transactional rollback
+    # Record prior state for complete transactional rollback
     local -a OLD_OWNED_SLUGS=()
     if [ -f "$APP_DIR/install.json" ] && [ ! -L "$APP_DIR/install.json" ]; then
         cp "$APP_DIR/install.json" "$TMP_DIR/prev_install.json"
@@ -689,8 +790,16 @@ EOF
             [ -n "$old_s" ] && OLD_OWNED_SLUGS+=("$old_s")
         done < <(manifest_get_owned_versions "$APP_DIR/install.json" | sort -u)
     fi
+    if [ -f "$APP_DIR/install.sh" ] && [ ! -L "$APP_DIR/install.sh" ]; then
+        cp "$APP_DIR/install.sh" "$TMP_DIR/prev_install.sh"
+        _EMOCON_PREV_INSTALLER="$TMP_DIR/prev_install.sh"
+    fi
     if [ -L "$APP_DIR/current" ]; then
         _EMOCON_PREV_TARGET="$(readlink "$APP_DIR/current" 2>/dev/null || true)"
+    fi
+    if [ -L "$BIN_DIR/emocon" ]; then
+        _EMOCON_BIN_LINK="$BIN_DIR/emocon"
+        _EMOCON_PREV_BIN_TARGET="$(readlink "$BIN_DIR/emocon" 2>/dev/null || true)"
     fi
 
     mkdir -p "$APP_DIR/versions" "$BIN_DIR"
@@ -762,11 +871,19 @@ EOF
     fi
 
     local CLEAN_VER CLEAN_DIR
-    CLEAN_VER="$(printf '%s' "$INSTALLED_VER" | tr -d '"\\\r\n')"
-    CLEAN_DIR="$(printf '%s' "$APP_DIR_CANON" | tr -d '"\\\r\n')"
-    printf '{"schema":2,"app":"emocon","install_mode":"portable","app_dir":"%s","version":"%s","active":"%s","owned_versions":["%s"]}\n' \
-        "$CLEAN_DIR" "$CLEAN_VER" "$VER_SLUG" "$VER_SLUG" > "$APP_DIR/install.json.tmp.$$"
-    mv -f "$APP_DIR/install.json.tmp.$$" "$APP_DIR/install.json"
+    CLEAN_VER="$(json_escape "$INSTALLED_VER")"
+    CLEAN_DIR="$(json_escape "$APP_DIR_CANON")"
+    write_install_manifest() {
+        local json_vers="\"${VER_SLUG}\"" s
+        for s in "$@"; do
+            [ -n "$s" ] && [ "$s" != "$VER_SLUG" ] || continue
+            json_vers="${json_vers},\"$(json_escape "$s")\""
+        done
+        printf '{"schema":2,"app":"emocon","install_mode":"portable","app_dir":"%s","version":"%s","active":"%s","owned_versions":[%s]}\n' \
+            "$CLEAN_DIR" "$CLEAN_VER" "$VER_SLUG" "$json_vers" > "$APP_DIR/install.json.tmp.$$"
+        mv -f "$APP_DIR/install.json.tmp.$$" "$APP_DIR/install.json"
+    }
+    write_install_manifest "${OLD_OWNED_SLUGS[@]+"${OLD_OWNED_SLUGS[@]}"}"
 
     if [ ! -e "$BIN_DIR/emocon" ] && [ ! -L "$BIN_DIR/emocon" ]; then
         _EMOCON_BIN_LINK="$BIN_DIR/emocon"
@@ -775,9 +892,11 @@ EOF
     ln -sfn "$APP_DIR/current/emocon-blood" "$BIN_DIR/emocon"
 
     if [ "$NO_SHORTCUTS" -eq 0 ]; then
+        _EMOCON_ROLLBACK_SETUP=1
         if ! (cd "$APP_DIR/current" && "$APP_DIR/current/emocon-blood" --setup | sed 's/^/  /'); then
             die "Desktop integration setup failed (rolled back to previous version). Run '$BIN_DIR/emocon --doctor' or re-run with '--no-shortcuts'."
         fi
+        _EMOCON_ROLLBACK_SETUP=0
         command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${XDG_DATA_ROOT%/}/applications" >/dev/null 2>&1 || true
         command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "${XDG_DATA_ROOT%/}/icons/hicolor" >/dev/null 2>&1 || true
     elif [ "$HAD_LEGACY_TOP_BIN" -eq 1 ]; then
@@ -791,31 +910,30 @@ EOF
     _EMOCON_CREATED_APP_DIR=0
     _EMOCON_CREATED_BIN_LINK=0
 
-    # Clean up legacy top-level Emocon files (keep emocon-blood compat symlink if created above)
+    # Clean up legacy top-level Emocon files safely (preserve unknown files!)
     if [ ! -L "$APP_DIR/emocon-blood" ]; then
         rm -f "$APP_DIR/emocon-blood"
     fi
-    if [ -d "$APP_DIR/assets" ] && [ -f "$APP_DIR/assets/emocon.svg" ] && [ ! -L "$APP_DIR/assets" ]; then
-        rm -rf "$APP_DIR/assets"
-    fi
-    if [ -d "$APP_DIR/data" ] && [ -f "$APP_DIR/data/emoji.json" ] && [ ! -L "$APP_DIR/data" ]; then
-        rm -rf "$APP_DIR/data"
-    fi
-    if [ -d "$APP_DIR/gnome-extension" ] && [ -d "$APP_DIR/gnome-extension/emocon-bridge@emocon" ] && [ ! -L "$APP_DIR/gnome-extension" ]; then
-        rm -rf "$APP_DIR/gnome-extension"
-    fi
+    remove_legacy_emocon_files "$APP_DIR"
 
-    # Prune ONLY previously recorded Emocon-owned versions (never unknown subdirectories!)
+    # Prune ONLY previously recorded Emocon-owned versions that are NOT running a live process
+    local -a KEPT_LIVE_SLUGS=()
     local old_slug
     for old_slug in "${OLD_OWNED_SLUGS[@]+"${OLD_OWNED_SLUGS[@]}"}"; do
         [ -n "$old_slug" ] && [ "$old_slug" != "$VER_SLUG" ] || continue
         case "$old_slug" in
             */*|.|..) continue ;;
         esac
+        if [ -n "$(list_emocon_pids_in_dir "$APP_DIR_CANON/versions/$old_slug")" ]; then
+            KEPT_LIVE_SLUGS+=("$old_slug")
+            continue
+        fi
         if [ -d "$APP_DIR/versions/$old_slug" ] && [ ! -L "$APP_DIR/versions/$old_slug" ]; then
             rm -rf "$APP_DIR/versions/$old_slug" 2>/dev/null || true
         fi
     done
+    # Rewrite final manifest keeping any live old version tracked so future cleanup removes it
+    write_install_manifest "${KEPT_LIVE_SLUGS[@]+"${KEPT_LIVE_SLUGS[@]}"}"
 
     ok "Installed ${INSTALLED_VER} to ${APP_DIR}"
 
