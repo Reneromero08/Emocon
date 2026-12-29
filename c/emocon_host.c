@@ -3693,11 +3693,30 @@ static HANDLE g_win32_ipc_thread = NULL;
 static gboolean win32_ipc_wake_idle(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (ctx && ctx->running && ctx->win) {
+        ctx->clip_fallback_hold = false;
+        if (ctx->clip_fallback_timeout_id) {
+            g_source_remove(ctx->clip_fallback_timeout_id);
+            ctx->clip_fallback_timeout_id = 0;
+        }
+        if (ctx->bg_trim_id) {
+            g_source_remove(ctx->bg_trim_id);
+            ctx->bg_trim_id = 0;
+        }
+        ctx->search_active = true;
+        ctx->esc_cleared_search = false;
+        emocon_prepare_show_pos(ctx);
         gtk_widget_set_visible(ctx->win, TRUE);
         gtk_window_present(GTK_WINDOW(ctx->win));
         if (ctx->search_entry) {
             gtk_widget_grab_focus(ctx->search_entry);
             gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+        }
+        if (!ctx->tick_id) {
+            ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
+        }
+        if (ctx->view_needs_reload && !ctx->in_settings && !ctx->in_shortcuts) {
+            ctx->view_needs_reload = false;
+            emocon_request_view(ctx, false);
         }
     }
     return G_SOURCE_REMOVE;
@@ -4015,7 +4034,12 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
         retry = true;
         send_s = raw_s + 10;
     }
-    bool is_quit = (strcmp(send_s, "__quit__") == 0 || strncmp(send_s, "quit_dir:", 9) == 0);
+    if (strncmp(send_s, "quit_dir:", 9) == 0) {
+        /* Scoped --quit-dir verification is not yet implemented on Windows; never quit an unrelated install. */
+        g_free(raw_s);
+        return 0;
+    }
+    bool is_quit = (strcmp(send_s, "__quit__") == 0);
     const wchar_t *ev_name = is_quit ? L"Local\\EmoconQuitEvent" : L"Local\\EmoconWakeEvent";
     int attempts = retry ? 20 : 1;
     HANDLE ev = NULL;
