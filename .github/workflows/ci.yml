@@ -122,6 +122,7 @@ jobs:
 
       - name: Verify install.sh, real .deb lifecycle & isolated D-Bus single-instance
         run: |
+          unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME
           bash -n install.sh
           bash -n scripts/build-deb.sh
           T_HOME="$(mktemp -d)"
