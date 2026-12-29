@@ -327,6 +327,7 @@ pub struct CmdRes {
 pub struct SysResult {
     pub ok: bool
     pub msg: str
+    pub written_integration_bytes: Vec<u8> = []
 }
 
 fn run_prog_checked1(prog: str, a1: str) -> CmdRes needs { std.sys.Process } {
@@ -441,6 +442,12 @@ pub fn load_integration_state_from(path: str) -> Option<IntegrationState> needs 
         .Valid(st) => .Some(move st),
         _ => .None,
     }
+}
+
+pub fn encode_integration_state_bytes(st: IntegrationState) -> Vec<u8> {
+    let out = std.json.encode(st)
+    out.push("\n")
+    std.bytes.of_str(out)
 }
 
 pub fn save_integration_state_to(st: IntegrationState, path: str) -> bool needs { std.sys.Fs } {
@@ -574,6 +581,20 @@ pub fn gnome_bridge_disk_state() -> str needs { std.sys.Env, std.sys.Fs, std.sys
         }
     }
     "installed"
+}
+
+/// True when the on-disk GNOME bridge extension (`extension.js`) already contains the v2
+/// target-aware D-Bus interface (`InsertTextForTarget`).
+pub fn gnome_bridge_disk_is_v2() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let ext_js = std.path.join(
+        std.path.join(std.path.join(std.path.join(xdg_data_root(), "gnome-shell"), "extensions"), BRIDGE_UUID),
+        "extension.js",
+    )
+    let raw = try { std.sys.Fs.read_text(ext_js)? } catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    raw.contains("InsertTextForTarget")
 }
 
 @derive(std.Json)
@@ -1289,7 +1310,11 @@ pub fn install_launcher_and_shortcut_checked(
         if !save_integration_state_to(st, st_path) {
             return SysResult { ok: false, msg: "Failed to persist Emocon integration state" }
         }
-        return SysResult { ok: true, msg: "Super+. / Super+; shortcut enabled ✓" }
+        return SysResult {
+            ok: true,
+            msg: "Super+. / Super+; shortcut enabled ✓",
+            written_integration_bytes: encode_integration_state_bytes(st),
+        }
     }
 
     let ok_all = true

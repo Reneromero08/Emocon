@@ -1800,7 +1800,6 @@ static void on_empty_gif_trash_pill(GtkButton *btn, gpointer data) {
     snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
     emocon_request_chips(ctx, "gifs");
     emocon_request_view(ctx, false);
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "GIF Trash emptied");
 }
 
 static void on_clip_notice_dismiss(GtkButton *btn, gpointer data) {
@@ -1838,7 +1837,6 @@ static void on_clear_clip_pill(GtkButton *btn, gpointer data) {
     emocon_clear_thumb_cache(ctx);
     emocon_queue_cmd(ctx, "CLIP_CLEAR");
     emocon_request_view(ctx, false);
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard history cleared");
 }
 
 static void on_empty_trash_pill(GtkButton *btn, gpointer data) {
@@ -1850,7 +1848,6 @@ static void on_empty_trash_pill(GtkButton *btn, gpointer data) {
     snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
     emocon_request_chips(ctx, "snippets");
     emocon_request_view(ctx, false);
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Trash emptied");
 }
 
 static void on_undo_clicked(GtkButton *btn, gpointer data) {
@@ -1874,6 +1871,7 @@ typedef struct {
     char kind[24];
     char *val_id;
     char tip[64];
+    bool target_pinned;
 } CardActionData;
 
 static void card_action_free(gpointer p, GClosure *c) {
@@ -1901,7 +1899,7 @@ static void on_card_pin_clicked(GtkButton *btn, gpointer data) {
     emocon_flush_pending_edit(ad->ctx);
     const char *pk = (strcmp(ad->kind, "snippet_img") == 0) ? "snippet" : ad->kind;
     char *ev = emocon_escape_tsv(ad->val_id);
-    emocon_queue_cmdf(ad->ctx, "PIN\t%s\t%s", pk, ev);
+    emocon_queue_cmdf(ad->ctx, "PIN\t%s\t%s\t%d", pk, ev, ad->target_pinned ? 1 : 0);
     g_free(ev);
     emocon_request_view(ad->ctx, true);
 }
@@ -2189,6 +2187,7 @@ static GtkWidget *make_card_action_icon(
     snprintf(ad->kind, sizeof(ad->kind), "%s", kind);
     ad->val_id = g_strdup(val_id ? val_id : "");
     snprintf(ad->tip, sizeof(ad->tip), "%s", tip);
+    ad->target_pinned = (GPOINTER_TO_INT(draw_data) == 0);
     g_signal_connect_data(b, "clicked", click_cb, ad, card_action_free, 0);
     GtkEventController *mot = gtk_event_controller_motion_new();
     g_signal_connect(mot, "enter", G_CALLBACK(on_card_icon_enter), ad);
@@ -4965,7 +4964,7 @@ static void emocon_png_warn_fn(png_structp png_ptr, png_const_charp msg) {
  * while allocating only a single scanline buffer (bounded memory, zero subprocess/Glycin).
  * Returns packed ((uint64_t)width << 32) | (uint64_t)height on valid decode, or 0 on any failure. */
 uint64_t emocon_host_verify_png(const uint8_t *data, size_t len) {
-    if (!data || len < 33 || len > (25U * 1024U * 1024U)) return 0;
+    if (!data || len < 33 || len > (50U * 1024U * 1024U)) return 0;
     if (png_sig_cmp(data, 0, 8) != 0) return 0;
 
     png_structp png_ptr = png_create_read_struct(

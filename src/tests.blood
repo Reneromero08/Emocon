@@ -396,7 +396,7 @@ test "clipboard_disk_backed_budget_unpin_trash_and_orphan_recovery" {
 
         // 2. Pin first item, add 4 more with limit=3 -> pinned survives, oldest unpinned evicted
         let big_id = idx.items[0].id.clone()
-        assert toggle_clip_pin(dir, mut idx, big_id, 3, MAX_CLIP_CACHE_BYTES)
+        assert set_clip_pin_state(dir, mut idx, big_id, .None, 3, MAX_CLIP_CACHE_BYTES)
         assert ingest_clip_text(dir, mut idx, "alpha item", 3)
         let alpha_id = idx.items[0].id.clone()
         assert ingest_clip_text(dir, mut idx, "beta item", 3)
@@ -424,7 +424,7 @@ test "clipboard_disk_backed_budget_unpin_trash_and_orphan_recovery" {
         assert unpinned_after_budget == 1
 
         // 5. Unpinning re-enforces byte/count limits (unpinning 128KB under 18B budget evicts it!)
-        assert !toggle_clip_pin(dir, mut idx, big_id, 25, 18)
+        assert !set_clip_pin_state(dir, mut idx, big_id, .None, 25, 18)
         assert load_clip_text(dir, big_id).is_empty()
 
         // 6. Image clipboard ingest (PNG saved intact + dimensions + dedup + oversized rejected)
@@ -474,7 +474,7 @@ test "clipboard_disk_backed_budget_unpin_trash_and_orphan_recovery" {
         let surv_id = idx.items[0].id.clone()
         assert trash_clip_item(dir, mut idx, surv_id)
         assert ingest_clip_text(dir, mut idx, "survivor clip text", 50)
-        assert toggle_clip_pin(dir, mut idx, surv_id, 50, MAX_CLIP_CACHE_BYTES)
+        assert set_clip_pin_state(dir, mut idx, surv_id, .None, 50, MAX_CLIP_CACHE_BYTES)
         for oi in 0..27 {
             let s = "overflow-clip-"
             s.push(std.json.encode(oi))
@@ -606,7 +606,7 @@ test "host_protocol_end_to_end_edge_cases" {
         // 2c. VIEW_CLIP stages edit file; UPDATECLIP_FILE re-IDs + preserves edits when original is re-copied + supports repeated saves
         assert ingest_clip_text(clip_dir, mut clip_idx, "original clip body", 25)
         let orig_clip_id = clip_idx.items[0].id.clone()
-        let _ = toggle_clip_pin(clip_dir, mut clip_idx, orig_clip_id, 25, MAX_CLIP_CACHE_BYTES)
+        let _ = set_clip_pin_state(clip_dir, mut clip_idx, orig_clip_id, .None, 25, MAX_CLIP_CACHE_BYTES)
         let vc_cmd = "VIEW_CLIP\t"; vc_cmd.push(orig_clip_id)
         let (vck, vcp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, vc_cmd))
         assert vck == "OPEN_EDITOR"
@@ -3235,16 +3235,30 @@ test "corrupt_and_missing_storage_index_survival_and_recovery" {
         let id_b = fnv1a_hex(make_minimal_gif(120, 90, 22u8).view_of())
         assert !(try { std.sys.Fs.exists(gif_file_path(gif_dir, id_b))? } catch { std.sys.IoError { .. } => true })
 
-        // 4b. Incomplete recovery guard: temporarily make A.gif unreadable -> recovery MUST abort
-        //     without replacing index.json -> restore readability -> restart TWICE -> A survives!
-        let ch0 = std.sys.command("chmod"); std.sys.arg(mut ch0, "0000"); std.sys.arg(mut ch0, gif_file_path(gif_dir, id_a))
-        let _ = try { let _ = std.sys.Process.run(ch0)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
-        let abort_rec = recover_gif_index_checked(gif_dir)
-        assert !abort_rec.ok && abort_rec.msg.contains("aborted")
-        let still_cor = try { std.sys.Fs.read_text(gif_index_path(gif_dir))? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-        assert still_cor == cor_raw
-        let ch6 = std.sys.command("chmod"); std.sys.arg(mut ch6, "0644"); std.sys.arg(mut ch6, gif_file_path(gif_dir, id_a))
-        let _ = try { let _ = std.sys.Process.run(ch6)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
+        // 4b. Portable deterministic SimFs incomplete-recovery guard (P2-6): an unreadable A.gif
+        //     payload MUST abort recovery without replacing damaged index.json (works as root & all OSes)!
+        let saw_g_abort: u64 = 0
+        for rop in 1..25 {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let sg = "/sim/unr_g"
+                let _ = try { std.sys.Fs.make_dir_all(sg)? } catch { std.sys.IoError { .. } => () }
+                let sa = "/sim/unr_a.gif"
+                let _ = try { std.sys.Fs.write(sa, make_minimal_gif(64, 64, 15u8))? } catch { std.sys.IoError { .. } => () }
+                let sgi = GifIndex {}
+                let sra = ingest_gif_file_checked(sg, mut sgi, sa, "A", "Reactions", [], "", false)
+                assert sra.ok
+                let _ = try { std.sys.write_text(gif_index_path(sg), cor_raw)? } catch { std.sys.IoError { .. } => () }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, read_eio_at: rop })
+                let ar = recover_gif_index_checked(sg)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                if !ar.ok && ar.msg.contains("aborted") {
+                    saw_g_abort += 1
+                    let still_c = try { std.sys.Fs.read_text(gif_index_path(sg))? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+                    assert still_c == cor_raw
+                }
+            }
+        }
+        assert saw_g_abort > 0
 
         // 5. Restart TWICE -> A and user dotfile survive, and NO unindexed B.gif exists!
         let _ = load_gif_index_checked(gif_dir, true).index
@@ -3291,7 +3305,7 @@ test "corrupt_and_missing_storage_index_survival_and_recovery" {
         let cidx = ClipIndex {}
         assert ingest_clip_text_with_budget(clip_dir, mut cidx, "Pinned text A", 20, 1048576)
         let cid_a = cidx.items[0].id.clone()
-        assert toggle_clip_pin(clip_dir, mut cidx, cid_a, 20, 1048576)
+        assert set_clip_pin_state(clip_dir, mut cidx, cid_a, .None, 20, 1048576)
         let tmp_png = std.path.join(tmp, "img_b.png")
         let fake_png: Vec<u8> = make_minimal_png(64, 48, 7u8)
         let _ = try { std.sys.Fs.write(tmp_png, fake_png)? } catch { std.sys.IoError { .. } => () }
@@ -3325,12 +3339,25 @@ test "corrupt_and_missing_storage_index_survival_and_recovery" {
         assert !ingest_clip_image_file(clip_dir, mut c_rec, tmp_png_d, 32, 32, 20, 1048576)
         let cid_img_d = fnv1a_hex(png_d_bytes.view_of())
         assert !(try { std.sys.Fs.exists(clip_media_path(clip_dir, cid_img_d, true))? } catch { std.sys.IoError { .. } => true })
-        let cch0 = std.sys.command("chmod"); std.sys.arg(mut cch0, "0000"); std.sys.arg(mut cch0, clip_media_path(clip_dir, cid_a, false))
-        let _ = try { let _ = std.sys.Process.run(cch0)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
-        let abort_crec = recover_clip_index_checked(clip_dir)
-        assert !abort_crec.ok && abort_crec.msg.contains("aborted")
-        let cch6 = std.sys.command("chmod"); std.sys.arg(mut cch6, "0644"); std.sys.arg(mut cch6, clip_media_path(clip_dir, cid_a, false))
-        let _ = try { let _ = std.sys.Process.run(cch6)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
+        let saw_c_abort: u64 = 0
+        for rop in 1..25 {
+            provide { std.sim.SimDisk(), std.sys.SimFs, EmoconHost } {
+                let sc = "/sim/unr_c"
+                let _ = try { std.sys.Fs.make_dir_all(sc)? } catch { std.sys.IoError { .. } => () }
+                let sci = ClipIndex {}
+                assert ingest_clip_text_with_budget(sc, mut sci, "Unreadable Clip A", 20, 1048576)
+                let _ = try { std.sys.write_text(clip_index_path(sc), cor_clip)? } catch { std.sys.IoError { .. } => () }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, read_eio_at: rop })
+                let ar = recover_clip_index_checked(sc)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                if !ar.ok && ar.msg.contains("aborted") {
+                    saw_c_abort += 1
+                    let still_c = try { std.sys.Fs.read_text(clip_index_path(sc))? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+                    assert still_c == cor_clip
+                }
+            }
+        }
+        assert saw_c_abort > 0
         let _ = load_clip_index_checked(clip_dir, true).index
         let _ = load_clip_index_checked(clip_dir, true).index
         assert (try { std.sys.Fs.exists(clip_media_path(clip_dir, cid_a, false))? } catch { std.sys.IoError { .. } => false })
@@ -3775,7 +3802,7 @@ test "astra_p1_p2_hardening_invariants" {
         let c_seed = ClipIndex {}
         assert ingest_clip_text_with_budget(clip_dir, mut c_seed, "Clip Keep A", 25, MAX_CLIP_CACHE_BYTES)
         let cid_a = c_seed.items[0].id.clone()
-        assert toggle_clip_pin(clip_dir, mut c_seed, cid_a, 25, MAX_CLIP_CACHE_BYTES)
+        assert set_clip_pin_state(clip_dir, mut c_seed, cid_a, .None, 25, MAX_CLIP_CACHE_BYTES)
         assert ingest_clip_text_with_budget(clip_dir, mut c_seed, "Clip Trash B", 25, MAX_CLIP_CACHE_BYTES)
         let cid_b = c_seed.items[0].id.clone()
         assert trash_clip_item(clip_dir, mut c_seed, cid_b)
@@ -4038,8 +4065,47 @@ test "astra_final_five_gates_and_fault_injection" {
             }
         }
     }
-    // Dedicated stage-specific `meta_eio_at` rename probe (P2-D): isolates `write_atomic_text_staged`
-    // rename failure on a pre-existing directory, proving old bytes stay intact & temp file is removed!
+    // Dedicated stage-specific `rename_os` fault proof (P2-7): create and write temp file
+    // FIRST with zero faults, THEN sweep `meta_eio_at` right before `commit_durable_staged`
+    // and assert `std.sys.AtomicCommitError.Rename` fires specifically (NOT temp-file creation!)
+    // while verifying `is_published == false`, `"OLD_GEN\n"` survives intact, and temp is removed!
+    let saw_exact_rename_variant: u64 = 0
+    for rm_k in 1..25 {
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            let _ = try { std.sys.Fs.make_dir_all("/rm_exact")? } catch { std.sys.IoError { .. } => () }
+            let _ = try { std.sys.write_text("/rm_exact/idx.json", "OLD_GEN\n")? } catch { std.sys.IoError { .. } => () }
+            let af_opt = try { Option.Some(std.sys.AtomicFile.create("/rm_exact/idx.json", 0o600u32)?) } catch { std.sys.IoError { .. } => .None }
+            match move af_opt {
+                .None => { assert false },
+                .Some(af) => {
+                    let wr_ok = try { std.sys.AtomicFile.write_all(af, std.bytes.of_str("NEW_GEN\n"))?; true } catch { std.sys.IoError { .. } => false }
+                    assert wr_ok
+                    // Confirm staged temp file exists alongside idx.json BEFORE injecting rename fault!
+                    let before_ents = try { std.sys.Fs.list("/rm_exact")? } catch { std.sys.IoError { .. } => [] }
+                    assert before_ents.len() == 2
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: rm_k })
+                    let _ = try {
+                        std.sys.AtomicFile.commit_durable_staged(move af, std.os.SyncMode.Stable)?
+                    } catch {
+                        e => {
+                            if e is std.sys.AtomicCommitError.Rename {
+                                assert !std.sys.AtomicCommitError.is_published(e)
+                                saw_exact_rename_variant += 1
+                                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                                let cur = try { std.sys.Fs.read_text("/rm_exact/idx.json")? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+                                assert cur == "OLD_GEN\n"
+                                let after_ents = try { std.sys.Fs.list("/rm_exact")? } catch { std.sys.IoError { .. } => [] }
+                                assert after_ents.len() == 1 && after_ents[0].name == "idx.json"
+                            }
+                        },
+                    }
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                },
+            }
+        }
+    }
+    assert saw_exact_rename_variant > 0
+    // Full `write_atomic_text_staged` `meta_eio_at` sweep (covers BOTH temp-create and rename stages)
     let saw_direct_rename_eio: u64 = 0
     for rm_op in 1..16 {
         provide { std.sim.SimDisk(), std.sys.SimFs } {
@@ -4316,9 +4382,9 @@ test "astra_final_five_gates_and_fault_injection" {
         let (fck, fcp) = reply_to_str(handle_host_cmd(cat, mut fbdb_cfg, mut c_empty, mut g_mem, mut undo_1, fbdb_p, clip_dir, gif_dir, "CONFIRM_LEGACY_GIF_KEY\tgiphy"))
         assert fck == "GIF_PROVIDER_STATE" && fcp.starts_with("giphy\t0\t1\t") && fcp.ends_with("\t0")
         assert fbdb_cfg.giphy_api_key == "SYNTH_FBDB_KEY" && fbdb_cfg.giphy_key_confirmed && fbdb_cfg.klipy_api_key.is_empty()
-        // Dual-provider: confirmed GIPHY + unconfirmed duplicate legacy KLIPY survives 2 save/reload cycles!
+        // Dual-provider schema-2: confirmed GIPHY + unconfirmed duplicate legacy KLIPY survives 2 save/reload cycles!
         let dual_p = std.path.join(base, "dual_cfg.json")
-        let _ = try { std.sys.write_text(dual_p, "{\"gif_provider\":\"giphy\",\"gif_api_key\":\"SYNTH_PEND_K\",\"klipy_api_key\":\"SYNTH_PEND_K\",\"giphy_api_key\":\"SYNTH_CONF_G\",\"giphy_key_confirmed\":true,\"klipy_key_confirmed\":false}\n")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(dual_p, "{\"gif_provider\":\"giphy\",\"gif_api_key\":\"SYNTH_PEND_K\",\"klipy_api_key\":\"SYNTH_PEND_K\",\"giphy_api_key\":\"SYNTH_CONF_G\",\"giphy_key_confirmed\":true,\"klipy_key_confirmed\":false,\"gif_key_schema\":2}\n")? } catch { std.sys.IoError { .. } => () }
         let d1 = load_config_from(dual_p)
         assert active_gif_api_key(d1) == "SYNTH_CONF_G" && has_pending_legacy_gif_key(d1) && d1.gif_api_key == "SYNTH_PEND_K"
         let _ = try { save_config_to(d1, dual_p)? } catch { std.sys.IoError { .. } => () }
@@ -4472,9 +4538,29 @@ test "astra_final_five_gates_and_fault_injection" {
         let (nr4k, nr4p) = reply_to_str(handle_host_cmd(cat, mut nre_re, mut c_empty, mut g_mem, mut undo_1, nre_p, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t3\t0"))
         assert nr4k == "STATUS" && !nr4p.contains("K_PEND_STAY")
 
+        // P1-2 (intermediate 5054b28 upgrade): pre-schema-2 `klipy_key_confirmed: true` without
+        // `gif_key_schema: 2` MUST require renewed explicit confirmation (ZERO auto-activation)!
+        let inter_p = std.path.join(base, "inter_5054_inferred.json")
+        let _ = try { std.sys.write_text(inter_p, "{\"gif_provider\":\"klipy\",\"klipy_api_key\":\"INFERRED_5054_K\",\"klipy_key_confirmed\":true,\"giphy_api_key\":\"\",\"giphy_key_confirmed\":false}\n")? } catch { std.sys.IoError { .. } => () }
+        let inter_c = load_config_from(inter_p)
+        assert inter_c.gif_key_schema == 2 && !inter_c.klipy_key_confirmed && active_gif_api_key(inter_c).is_empty() && has_pending_legacy_gif_key(inter_c)
+        assert inter_c.klipy_api_key == "INFERRED_5054_K" && inter_c.gif_api_key.is_empty()
+        let (iqk, iqp) = reply_to_str(handle_host_cmd(cat, mut inter_c, mut c_empty, mut g_mem, mut undo_1, inter_p, clip_dir, gif_dir, "GIF_ONLINE_QUERY\tcat\t\t4\t0"))
+        assert iqk == "STATUS" && !iqp.contains("INFERRED_5054_K")
+
+        // P1-3 (intermediate 5054b28 upgrade after removing GIPHY while KLIPY pending, NO gif_key_schema):
+        // MUST preserve KLIPY slot ownership (never demote to generic gif_api_key) and refuse GIPHY confirmation!
+        let inter_rem_p = std.path.join(base, "inter_5054_removed.json")
+        let _ = try { std.sys.write_text(inter_rem_p, "{\"gif_provider\":\"giphy\",\"klipy_api_key\":\"PEND_5054_K\",\"klipy_key_confirmed\":false,\"giphy_api_key\":\"\",\"giphy_key_confirmed\":false}\n")? } catch { std.sys.IoError { .. } => () }
+        let inter_rem = load_config_from(inter_rem_p)
+        assert inter_rem.gif_key_schema == 2 && inter_rem.klipy_api_key == "PEND_5054_K" && inter_rem.gif_api_key.is_empty()
+        let (irk, irp) = reply_to_str(handle_host_cmd(cat, mut inter_rem, mut c_empty, mut g_mem, mut undo_1, inter_rem_p, clip_dir, gif_dir, "CONFIRM_LEGACY_GIF_KEY\tgiphy"))
+        assert irk == "STATUS" && irp.contains("switch to KLIPY")
+        assert inter_rem.giphy_api_key.is_empty() && !inter_rem.giphy_key_confirmed && inter_rem.klipy_api_key == "PEND_5054_K" && !inter_rem.klipy_key_confirmed
+
         // Confirming GIPHY when GIPHY is ALREADY confirmed and a pending generic gif_api_key exists MUST refuse overwrite!
         let ov_p = std.path.join(base, "refuse_overwrite.json")
-        let _ = try { std.sys.write_text(ov_p, "{\"gif_provider\":\"giphy\",\"gif_api_key\":\"LEG_OTHER\",\"giphy_api_key\":\"KEEP_G\",\"giphy_key_confirmed\":true}\n")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(ov_p, "{\"gif_provider\":\"giphy\",\"gif_api_key\":\"LEG_OTHER\",\"giphy_api_key\":\"KEEP_G\",\"giphy_key_confirmed\":true,\"gif_key_schema\":2}\n")? } catch { std.sys.IoError { .. } => () }
         let ov_c = load_config_from(ov_p)
         let (ovk, ovp) = reply_to_str(handle_host_cmd(cat, mut ov_c, mut c_empty, mut g_mem, mut undo_1, ov_p, clip_dir, gif_dir, "CONFIRM_LEGACY_GIF_KEY\tgiphy"))
         assert ovk == "STATUS" && ovp.contains("already has a confirmed") && ov_c.giphy_api_key == "KEEP_G" && ov_c.gif_api_key == "LEG_OTHER"
@@ -4621,7 +4707,7 @@ test "astra_final_five_gates_and_fault_injection" {
         let cb_id = c_disk_ab.items[0].id.clone()
         // (a) toggle_clip_pin with stale {A} -> preserves B!
         let c_s1 = ClipIndex { items: c_stale.items.clone(), trash: [] }
-        assert toggle_clip_pin(mut_cdir, mut c_s1, ca_id, 25, MAX_CLIP_CACHE_BYTES)
+        assert set_clip_pin_state(mut_cdir, mut c_s1, ca_id, .None, 25, MAX_CLIP_CACHE_BYTES)
         assert c_s1.items.len() == 2 && is_clip_active_or_trashed(c_s1, cb_id)
         // (b) refresh_clip_from_edit_file with stale {A} -> preserves B!
         let c_s2 = ClipIndex { items: c_stale.items.clone(), trash: [] }
@@ -4700,19 +4786,122 @@ test "astra_final_five_gates_and_fault_injection" {
             let snap_m = snapshot_doctor_file(rb_tog)
             let ch755 = std.sys.command("chmod"); std.sys.arg(mut ch755, "0755"); std.sys.arg(mut ch755, rb_tog)
             let _ = try { let _ = std.sys.Process.run(ch755)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
-            rollback_doctor_file(rb_tog, snap_m, owned_b, "0755")
+            rollback_doctor_file(rb_tog, snap_m, owned_b, 493u16, "0755")
             let st_after = try { Option.Some(std.sys.Fs.lstat(rb_tog)?) } catch { std.sys.IoError { .. } => .None }
             if st_after is .Some(stm) {
                 assert (stm.mode & 511u16) == 448u16 // 0700 restored despite identical bytes!
             }
+            // P2-2: Concurrent user chmod 0600 (NOT Emocon's expected 0755!) MUST be preserved!
+            let snap_m2 = snapshot_doctor_file(rb_tog)
+            let ch600 = std.sys.command("chmod"); std.sys.arg(mut ch600, "0600"); std.sys.arg(mut ch600, rb_tog)
+            let _ = try { let _ = std.sys.Process.run(ch600)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
+            rollback_doctor_file(rb_tog, snap_m2, owned_b, 493u16, "0755")
+            let st_conc_m = try { Option.Some(std.sys.Fs.lstat(rb_tog)?) } catch { std.sys.IoError { .. } => .None }
+            if st_conc_m is .Some(stc) {
+                assert (stc.mode & 511u16) == 384u16 // 0600 concurrent permission preserved!
+            }
+            let ch700_r = std.sys.command("chmod"); std.sys.arg(mut ch700_r, "0700"); std.sys.arg(mut ch700_r, rb_tog)
+            let _ = try { let _ = std.sys.Process.run(ch700_r)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
         }
         // Empty expected_generated MUST preserve modified destination (no blind overwrite!)
         let snap_e = snapshot_doctor_file(rb_tog)
         let conc_b = std.bytes.of_str("#!/usr/bin/env bash\necho custom-user\n")
         let _ = try { std.sys.Fs.write(rb_tog, conc_b)? } catch { std.sys.IoError { .. } => () }
-        rollback_doctor_file(rb_tog, snap_e, [], "0755")
+        rollback_doctor_file(rb_tog, snap_e, [], 493u16, "0755")
         let after_e = try { std.sys.Fs.read(rb_tog)? } catch { std.sys.IoError { .. } => [] }
         assert after_e == conc_b
+
+        // P2-3: integration.json rollback verifies expected generated bytes and preserves concurrent edits!
+        let int_rb_p = std.path.join(rb_dir, "integration.json")
+        let int_orig = std.bytes.of_str("{\"install_kind\":\"user\"}\n")
+        let int_gen = std.bytes.of_str("{\"install_kind\":\"user\",\"created_toggle\":true}\n")
+        let int_conc = std.bytes.of_str("{\"install_kind\":\"user\",\"bridge_ext_hash\":\"ext\"}\n")
+        let _ = try { std.sys.Fs.write(int_rb_p, int_orig)? } catch { std.sys.IoError { .. } => () }
+        let snap_int1 = snapshot_doctor_file(int_rb_p)
+        let _ = try { std.sys.Fs.write(int_rb_p, int_conc)? } catch { std.sys.IoError { .. } => () }
+        rollback_doctor_file(int_rb_p, snap_int1, int_gen, 420u16, "0644")
+        let int_after = try { std.sys.Fs.read(int_rb_p)? } catch { std.sys.IoError { .. } => [] }
+        assert int_after == int_conc
+
+        // ==== FINAL P1-1, P1-4, P2-1, P2-5 REGRESSION PROOFS ====
+        // P1-1: Clicking Pin on a stale unpinned clipboard card when disk ALREADY has it pinned at
+        // capacity (limit=5 + 5 newer unpinned items) MUST keep it pinned with ZERO eviction/deletion!
+        let pin5_dir = std.path.join(base, "stale_pin_limit5")
+        let _ = try { std.sys.Fs.make_dir_all(pin5_dir)? } catch { std.sys.IoError { .. } => () }
+        let p5_mem = ClipIndex {}
+        assert ingest_clip_text_with_budget(pin5_dir, mut p5_mem, "RESTORED_PINNED_A", 5, MAX_CLIP_CACHE_BYTES)
+        let p5_id_a = p5_mem.items[0].id.clone()
+        // Externally restore healthy disk index: pin A, then add 5 newer unpinned records (limit=5)!
+        let p5_disk = load_clip_index_checked(pin5_dir, false).index
+        assert set_clip_pin_state(pin5_dir, mut p5_disk, p5_id_a, .Some(true), 5, MAX_CLIP_CACHE_BYTES)
+        for pi in 1..6 {
+            let txt = "Newer unpinned "; txt.push(std.json.encode(pi))
+            assert ingest_clip_text_with_budget(pin5_dir, mut p5_disk, txt, 5, MAX_CLIP_CACHE_BYTES)
+        }
+        assert p5_disk.items.len() == 6 && is_clip_pinned(p5_disk, p5_id_a)
+        // Stale card rendered unpinned A -> sends explicit desired state `PIN\tclip\t<A>\t1`!
+        let cfg_l5 = sanitize_config(Config { clipboard_limit: 5 })
+        let undo_p5 = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+        let pin_cmd = "PIN\tclip\t"; pin_cmd.push(p5_id_a); pin_cmd.push("\t1")
+        let (p5k, p5p) = reply_to_str(handle_host_cmd(cat, mut cfg_l5, mut p5_mem, mut g_mem, mut undo_p5, cfg_path, pin5_dir, gif_dir, pin_cmd))
+        assert p5k == "PIN" && p5p == "1"
+        let p5_r1 = load_clip_index_checked(pin5_dir, true)
+        let p5_r2 = load_clip_index_checked(pin5_dir, true)
+        assert (p5_r1.state is .Valid) && (p5_r2.state is .Valid) && p5_r2.index.items.len() == 6
+        assert is_clip_pinned(p5_r2.index, p5_id_a)
+        assert (try { std.sys.Fs.exists(clip_file_path(pin5_dir, p5_id_a))? } catch { std.sys.IoError { .. } => false })
+
+        // P1-4: Unaccounted orphan clipboard payload on disk (interrupted capture / pre-pending_evictions
+        // upgrade) -> Clear MUST NOT report clean success, MUST expose damage/rebuild, and once rebuilt
+        // + cleared again leaves ZERO recoverable history!
+        let unacc_dir = std.path.join(base, "unacc_clear")
+        let _ = try { std.sys.Fs.make_dir_all(unacc_dir)? } catch { std.sys.IoError { .. } => () }
+        let u_idx = ClipIndex {}
+        assert ingest_clip_text_with_budget(unacc_dir, mut u_idx, "Indexed B", 25, MAX_CLIP_CACHE_BYTES)
+        let orphan_txt = "UNACCOUNTED_ORPHAN_SECRET_A"
+        let orphan_id = fnv1a_hex(std.bytes.of_str(orphan_txt))
+        let _ = try { std.sys.write_text(clip_file_path(unacc_dir, orphan_id), orphan_txt)? } catch { std.sys.IoError { .. } => () }
+        let undo_u = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+        let out_u1 = dispatch_host_cmd_with_health(cat, mut cfg, mut u_idx, mut g_mem, mut undo_u, cfg_path, unacc_dir, gif_dir, "CLIP_CLEAR", true, base)
+        let (u1k, u1p) = reply_to_str(out_u1.primary)
+        assert u1k == "CONFIG" && u1p.contains("clip_index_damaged=1") && u1p.contains("unindexed") && !undo_u.clip_index_trusted
+        assert (try { std.sys.Fs.exists(clip_file_path(unacc_dir, orphan_id))? } catch { std.sys.IoError { .. } => false })
+        // Explicit Rebuild brings orphan into index -> second Clear removes it cleanly!
+        let out_u2 = dispatch_host_cmd_with_health(cat, mut cfg, mut u_idx, mut g_mem, mut undo_u, cfg_path, unacc_dir, gif_dir, "CLIP_RECOVER_INDEX", true, base)
+        let (u2k, u2p) = reply_to_str(out_u2.primary)
+        assert u2k == "CONFIG" && u2p.contains("clip_index_damaged=0") && undo_u.clip_index_trusted && u_idx.items.len() == 1
+        let (u3k, u3p) = reply_to_str(handle_host_cmd(cat, mut cfg, mut u_idx, mut g_mem, mut undo_u, cfg_path, unacc_dir, gif_dir, "CLIP_CLEAR"))
+        assert u3k == "STATUS" && u3p.contains("cleared")
+        assert !(try { std.sys.Fs.exists(clip_file_path(unacc_dir, orphan_id))? } catch { std.sys.IoError { .. } => true })
+        let u_after = load_clip_index_checked(unacc_dir, true)
+        assert (u_after.state is .Valid) && u_after.index.items.is_empty()
+
+        // P2-1: Stale GIF source_url in memory vs restored disk index -> FIRST GIF_PICK URL delivery
+        // MUST use the freshly reloaded disk source_url!
+        let url_gdir = std.path.join(base, "stale_url_gif")
+        let _ = try { std.sys.Fs.make_dir_all(url_gdir)? } catch { std.sys.IoError { .. } => () }
+        let ug_mem = GifIndex {}
+        let r_ug = ingest_gif_file_checked(url_gdir, mut ug_mem, ga, "UrlA", "Reactions", [], "https://old.invalid/a.gif", false)
+        assert r_ug.ok
+        let ug_disk = load_gif_index_checked(url_gdir, false).index
+        let _ = ingest_gif_file_checked(url_gdir, mut ug_disk, ga, "UrlA", "Reactions", [], "https://new.invalid/a.gif", false)
+        let undo_ug = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+        let pick_url = "GIF_PICK\t"; pick_url.push(r_ug.id); pick_url.push("\t0\turl")
+        let (guk, gup) = reply_to_str(handle_host_cmd(cat, mut cfg, mut c_empty, mut ug_mem, mut undo_ug, cfg_path, clip_dir, url_gdir, pick_url))
+        assert guk == "GIF_DELIVER_URL" && gup == "0\thttps://new.invalid/a.gif"
+
+        // P2-5: Empty Trash on a damaged GIF or Clipboard index MUST report honest error + INDEX_HEALTH!
+        let _ = try { std.sys.write_text(gif_index_path(url_gdir), "{damaged_trash_g")? } catch { std.sys.IoError { .. } => () }
+        let out_gt = dispatch_host_cmd_with_health(cat, mut cfg, mut c_empty, mut ug_mem, mut undo_ug, cfg_path, clip_dir, url_gdir, "GIF_TRASH_EMPTY", true, base)
+        let (gtk, gtp) = reply_to_str(out_gt.primary)
+        let (gthk, gthp) = reply_to_str(out_gt.health)
+        assert gtk == "STATUS" && gtp.contains("Couldn't empty GIF Trash") && gthk == "INDEX_HEALTH" && gthp == "1\t0"
+        let _ = try { std.sys.write_text(clip_index_path(unacc_dir), "{damaged_trash_c")? } catch { std.sys.IoError { .. } => () }
+        let undo_ct = UndoState { gif_index_trusted: true, clip_index_trusted: true }
+        let out_ct = dispatch_host_cmd_with_health(cat, mut cfg, mut u_idx, mut g_mem, mut undo_ct, cfg_path, unacc_dir, gif_dir, "TRASH_EMPTY", true, base)
+        let (ctk, ctp) = reply_to_str(out_ct.primary)
+        let (cthk, cthp) = reply_to_str(out_ct.health)
+        assert ctk == "STATUS" && ctp.contains("Couldn't empty clipboard Trash") && cthk == "INDEX_HEALTH" && cthp == "0\t1"
 
         // Checklist #9 (P2-C): Direct libpng verification accepts valid 8x8 Huffman PNG and REJECTS
         // corrupt-Adler-32 Huffman PNG (with valid chunk CRCs!) in BOTH ingest AND recovery!
@@ -4804,7 +4993,7 @@ test "astra_final_five_gates_and_fault_injection" {
             let _ = try { std.sys.Fs.write(dp, conc_b)? } catch { std.sys.IoError { .. } => () }
             // Inject read_eio_at on the next Fs.read inside rollback_doctor_file!
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, read_eio_at: 2 })
-            rollback_doctor_file(dp, snap_u, orig_b, "0755")
+            rollback_doctor_file(dp, snap_u, orig_b, 493u16, "0755")
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
             let still_b = try { std.sys.Fs.read(dp)? } catch { std.sys.IoError { .. } => [] }
             assert still_b == conc_b

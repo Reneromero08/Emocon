@@ -119,7 +119,7 @@ fn restore_doctor_file_mode(p: str, mode: u16, fallback_mode: str) needs { std.s
     }
 }
 
-pub fn rollback_doctor_file(p: str, snap: DoctorFileSnap, expected_generated: Vec<u8>, fallback_mode: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn rollback_doctor_file(p: str, snap: DoctorFileSnap, expected_generated: Vec<u8>, expected_mode: u16, fallback_mode: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     match snap {
         .Present { bytes, mode } => {
             let st_now = try { Option.Some(std.sys.Fs.lstat(p)?) } catch { std.sys.IoError { .. } => .None }
@@ -139,11 +139,20 @@ pub fn rollback_doctor_file(p: str, snap: DoctorFileSnap, expected_generated: Ve
             }
             if cur_opt is .Some(cur) {
                 if cur == bytes {
-                    // Restore original permissions independently of byte equality when Emocon owned
-                    // the bytes and mode changed (e.g. 0700 -> 0755)!
+                    // Restore original permissions independently of byte equality ONLY when Emocon
+                    // owned the bytes AND current permissions still match `expected_mode` (so a
+                    // concurrent user `chmod` like 0600 is NEVER overwritten — P2-2)!
                     if st_now is .Some(st) {
-                        if !expected_generated.is_empty() && cur == expected_generated && mode != 0 && (st.mode & 511u16) != (mode & 511u16) {
-                            restore_doctor_file_mode(p, mode, fallback_mode)
+                        let cur_perm = st.mode & 511u16
+                        let orig_perm = mode & 511u16
+                        let exp_perm = expected_mode & 511u16
+                        if !expected_generated.is_empty() && cur == expected_generated && orig_perm != 0 && cur_perm != orig_perm {
+                            if exp_perm != 0 && cur_perm == exp_perm {
+                                restore_doctor_file_mode(p, mode, fallback_mode)
+                            } else {
+                                let wm = "emocon: warning: preserving concurrent permission change on '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
+                                write_stderr_line(wm)
+                            }
                         }
                     }
                     return
@@ -425,6 +434,7 @@ pub fn main() -> u8 {
             let bridge_outdated = (bridge_caps & 16) != 0
             let bridge_proto_ver: u64 = if bridge_v2 { 2 } else if bridge_legacy || bridge_outdated { 1 } else { 0 }
             let bridge_disk = if gnome_s { gnome_bridge_disk_state() } else { "not_applicable" }
+            let bridge_disk_v2 = gnome_s && gnome_bridge_disk_is_v2()
             let bridge_st = classify_gnome_bridge_status(gnome_s, sess_t, bridge_caps, bridge_disk)
             let input_ok = provide { EmoconHost } { EmoconHost.check_ibus_ready() != 0 }
             let ibus_ok = (plat_id == 0) && input_ok
@@ -465,7 +475,11 @@ pub fn main() -> u8 {
             } else if bridge_v2 && bridge_im {
                 "Direct (GNOME Wayland bridge v2)"
             } else if bridge_legacy || bridge_outdated {
-                "Outdated GNOME bridge (log out and back in once to activate v2)"
+                if bridge_disk_v2 {
+                    "Outdated GNOME bridge (log out and back in once to activate v2)"
+                } else {
+                    "Outdated GNOME bridge on disk (run `emocon --install-bridge` then log out and back in once)"
+                }
             } else if ibus_ok {
                 "Direct (IBus)"
             } else {
@@ -474,7 +488,11 @@ pub fn main() -> u8 {
             let gif_mode = if plat_id == 1 || (bridge_v2 && bridge_seat) {
                 "Automated paste + drag-and-drop"
             } else if bridge_legacy || bridge_outdated {
-                "Copy and press Ctrl+V (log out and back in once for updated GNOME bridge)"
+                if bridge_disk_v2 {
+                    "Copy and press Ctrl+V (log out and back in once for updated GNOME bridge)"
+                } else {
+                    "Copy and press Ctrl+V (run `emocon --install-bridge` then log out and back in once)"
+                }
             } else if plat_id == 2 {
                 "Copy and press Cmd+V / drag-and-drop"
             } else {
@@ -495,8 +513,14 @@ pub fn main() -> u8 {
                 recs.push("Saved clipboard payloads are preserved; use Settings → System → Rebuild Clipboard index to restore clip/index.json")
             }
             if gnome_s {
-                if bridge_st == "pending_login" || bridge_st == "outdated" {
+                if bridge_st == "pending_login" {
                     recs.push("Log out and back in once to activate the updated GNOME Shell bridge (Emocon is usable now)")
+                } else if bridge_st == "outdated" {
+                    if bridge_disk_v2 {
+                        recs.push("Log out and back in once to activate the updated GNOME Shell bridge (Emocon is usable now)")
+                    } else {
+                        recs.push("Run `emocon --install-bridge` to update the GNOME Shell bridge files to v2, then log out and back in once")
+                    }
                 } else if bridge_st == "partial" {
                     recs.push("GNOME Shell bridge v2 is only partially capable (check GNOME Shell logs or log out and back in)")
                 } else if bridge_st == "not_installed" && sess_t == "wayland" {
@@ -723,15 +747,17 @@ pub fn main() -> u8 {
                     _ => (),
                 }
                 let prev_int_exists_f = false
-                let prev_int_raw_f: Vec<u8> = []
+                let snap_int_f: DoctorFileSnap = .Missing
                 let st_fix = IntegrationState {}
                 match inspect_integration_state_from(st_p_fix) {
-                    .Absent => { prev_int_exists_f = false },
+                    .Absent => {
+                        prev_int_exists_f = false
+                        snap_int_f = .Missing
+                    },
                     .Valid(s) => {
-                        let rd = try { Option.Some(std.sys.Fs.read(st_p_fix)?) } catch { std.sys.IoError { .. } => .None }
-                        if rd is .Some(b) {
+                        snap_int_f = snapshot_doctor_file(st_p_fix)
+                        if snap_int_f is .Present { .. } {
                             prev_int_exists_f = true
-                            prev_int_raw_f = move b
                             st_fix = move s
                         } else {
                             write_stderr_line("emocon: failed to read existing integration.json before `--doctor --fix`")
@@ -826,6 +852,7 @@ pub fn main() -> u8 {
                     let gen_tog_b: Vec<u8> = []
                     let gen_desk_b: Vec<u8> = []
                     let gen_icon_b: Vec<u8> = []
+                    let gen_int_b: Vec<u8> = []
                     let did_launcher_step = false
                     if need_launcher_fix {
                         snap_tog = snapshot_doctor_file(tog_p_rb)
@@ -844,6 +871,9 @@ pub fn main() -> u8 {
                             }
                             did_launcher_step = true
                             let rl = install_launcher_and_shortcut_checked(h_s, dr_s, cfg_d_lock, app_d, logo_p, false, true, false)
+                            if !rl.written_integration_bytes.is_empty() {
+                                gen_int_b = move rl.written_integration_bytes
+                            }
                             write_stdout_line(rl.msg)
                             if !rl.ok { fix_ok = false }
                         }
@@ -855,23 +885,12 @@ pub fn main() -> u8 {
                     }
                     if !fix_ok {
                         if did_launcher_step {
-                            rollback_doctor_file(tog_p_rb, snap_tog, gen_tog_b, "0755")
-                            rollback_doctor_file(desk_p_rb, snap_desk, gen_desk_b, "0644")
-                            rollback_doctor_file(icon_p_rb, snap_icon, gen_icon_b, "0644")
+                            rollback_doctor_file(tog_p_rb, snap_tog, gen_tog_b, 493u16, "0755")
+                            rollback_doctor_file(desk_p_rb, snap_desk, gen_desk_b, 420u16, "0644")
+                            rollback_doctor_file(icon_p_rb, snap_icon, gen_icon_b, 420u16, "0644")
                         }
-                        if prev_int_exists_f {
-                            let rest_ok = try { std.sys.Fs.write(st_p_fix, prev_int_raw_f)?; true } catch { std.sys.IoError { .. } => false }
-                            if !rest_ok {
-                                write_stderr_line("emocon: warning: failed to restore prior integration.json during `--doctor --fix` rollback")
-                            }
-                        } else {
-                            let int_now = try { std.sys.Fs.exists(st_p_fix)? } catch { std.sys.IoError { .. } => true }
-                            if int_now {
-                                let rm_i = try { std.sys.Fs.remove(st_p_fix)?; true } catch { std.sys.IoError { .. } => false }
-                                if !rm_i {
-                                    write_stderr_line("emocon: warning: failed to remove integration.json during `--doctor --fix` rollback")
-                                }
-                            }
+                        if !gen_int_b.is_empty() {
+                            rollback_doctor_file(st_p_fix, snap_int_f, gen_int_b, 420u16, "0644")
                         }
                     }
                     exit_code = if fix_ok { 0 } else { 1 }

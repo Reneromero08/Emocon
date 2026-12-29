@@ -126,6 +126,7 @@ typedef struct {
     GtkWidget *sheet_revealer;
     GtkWidget *sheet_card;
     GtkWidget *sheet_pin_btn;
+    bool sheet_pinned;
     GtkWidget *sheet_tags_entry;
     GtkWidget *sheet_add_text_entry;
     GtkWidget *sheet_add_tags_entry;

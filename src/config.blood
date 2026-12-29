@@ -395,6 +395,19 @@ pub fn inspect_config_from(p: str) -> ConfigLoadStatus needs { std.sys.Fs } {
     let decoded = try { std.json.decode<Config>(raw)? } catch {
         std.json.Bad { .. } => return .Malformed,
     }
+    let had_per_prov_flags = raw.contains("\"klipy_key_confirmed\"") || raw.contains("\"giphy_key_confirmed\"")
+    if decoded.gif_key_schema < 2 && had_per_prov_flags {
+        // Pre-schema-2 intermediate profile (`c8ba3c9`/`5054b28`):
+        // 1. Require renewed explicit per-provider confirmation (never trust inferred flags
+        //    converted from historical global `gif_keys_confirmed` — P1-2).
+        // 2. Preserve per-provider slot ownership (`gif_key_schema = 2` before `sanitize_config`)
+        //    so a remaining pending slot after removing the opposite provider is NEVER demoted
+        //    to generic `gif_api_key` (P1-3).
+        decoded.klipy_key_confirmed = false
+        decoded.giphy_key_confirmed = false
+        decoded.gif_keys_confirmed = false
+        decoded.gif_key_schema = 2
+    }
     .Valid(sanitize_config(move decoded))
 }
 
@@ -588,8 +601,9 @@ pub fn png_crc32(raw: [u8], start: u64, len: u64) -> u64 {
 /// fully validates stored-deflate `BTYPE=00` blocks including `LEN/~NLEN`, exact scanline size,
 /// and exact Adler-32 checksum!), and terminating `IEND` (len 0) at exact EOF.
 pub fn is_valid_png_structure(raw: [u8]) -> bool {
-    // Minimal valid PNG is 8 sig + 25 IHDR + 19 IDAT(>=7B zlib) + 12 IEND = 64 bytes; cap at 25 MB.
-    if raw.len() < 64 || raw.len() > 26214400u64 {
+    // Minimal valid PNG is 8 sig + 25 IHDR + 19 IDAT(>=7B zlib) + 12 IEND = 64 bytes;
+    // cap matches MAX_CLIP_CACHE_BYTES (50 MiB) so large valid clipboard PNGs recover cleanly.
+    if raw.len() < 64 || raw.len() > 52428800u64 {
         return false
     }
     if !(raw[0] == 0x89u8 && raw[1] == 0x50u8 && raw[2] == 0x4eu8 && raw[3] == 0x47u8

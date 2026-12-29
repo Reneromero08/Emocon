@@ -1244,18 +1244,41 @@ pub fn handle_host_cmd(
         let _ = persist_config_ok(cfg, cfg_path, undo_st)
     } else if op == "PIN" && parts.len() >= 3 {
         let raw_val = unescape_tsv(parts[2])
+        let want_pinned: Option<bool> = if parts.len() >= 4 {
+            if parts[3] == "1" { .Some(true) } else if parts[3] == "0" { .Some(false) } else { .None }
+        } else {
+            .None
+        }
         let pinned = if parts[1] == "clip" || parts[1] == "clip_img" {
             let cid = if parts[1] == "clip" { resolve_clip_id(clip_idx, undo_st, raw_val) } else { raw_val }
-            let p = toggle_clip_pin(clip_dir, mut clip_idx, cid, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            let p = set_clip_pin_state(clip_dir, mut clip_idx, cid, want_pinned, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            let cs_pin = inspect_clip_index(clip_dir)
+            if !(cs_pin is .Valid || cs_pin is .EmptyNew) {
+                undo_st.clip_index_trusted = false
+            }
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
             p
         } else if parts[1] == "gif" {
-            toggle_gif_pin(gif_dir, mut gif_idx, raw_val)
+            let p = set_gif_pin_state(gif_dir, mut gif_idx, raw_val, want_pinned)
+            let gs_pin = inspect_gif_index(gif_dir)
+            if !(gs_pin is .Valid || gs_pin is .EmptyNew) {
+                undo_st.gif_index_trusted = false
+            }
+            p
         } else {
             let pk = if parts[1] == "snippet_img" { "snippet" } else { parts[1] }
-            let p = toggle_pin(mut cfg, pk, raw_val)
-            let _ = persist_config_ok(cfg, cfg_path, undo_st)
-            p
+            let cur_p = is_pinned(cfg, pk, raw_val)
+            let need_toggle = match want_pinned {
+                .Some(desired) => cur_p != desired,
+                .None => true,
+            }
+            if need_toggle {
+                let p = toggle_pin(mut cfg, pk, raw_val)
+                let _ = persist_config_ok(cfg, cfg_path, undo_st)
+                p
+            } else {
+                cur_p
+            }
         }
         return reply_str("PIN", if pinned { "1" } else { "0" })
     } else if op == "SET_GIF_PROVIDER_KEY" && parts.len() >= 3 {
@@ -2136,8 +2159,16 @@ pub fn handle_host_cmd(
             return reply_str("STATUS", "Failed to save snippet configuration")
         }
         cleanup_evicted_snippet_imgs(cfg, evicted, clip_dir, gif_dir)
-        empty_clip_trash(clip_dir, mut clip_idx)
+        let clip_ok = empty_clip_trash(clip_dir, mut clip_idx)
         prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
+        if !clip_ok {
+            let cs_et = inspect_clip_index(clip_dir)
+            if !(cs_et is .Valid || cs_et is .EmptyNew) {
+                undo_st.clip_index_trusted = false
+            }
+            return reply_str("STATUS", "Couldn't empty clipboard Trash — clip/index.json needs repair in Settings → System")
+        }
+        return reply_str("STATUS", "Trash emptied ✓")
     } else if op == "EDIT_SNIP" && parts.len() >= 2 {
         let title = unescape_tsv(parts[1])
         let body = ""
@@ -2356,7 +2387,7 @@ pub fn handle_host_cmd(
                 false
             }
             if !already_pinned {
-                let _ = toggle_gif_pin(gif_dir, mut gif_idx, res.id)
+                let _ = set_gif_pin_state(gif_dir, mut gif_idx, res.id, .Some(true))
             }
             return reply_str("STATUS", "GIF saved & pinned to Favorites ★")
         }
@@ -2422,6 +2453,13 @@ pub fn handle_host_cmd(
         let gid = parts[1]
         let inv = parts[2]
         let force_mode = if parts.len() >= 4 { parts[3] } else { "" }
+        // Adopt authoritative disk index via `record_gif_use` FIRST so URL delivery ALWAYS uses
+        // the latest restored `source_url` rather than stale in-memory metadata (P2-1)!
+        record_gif_use(gif_dir, mut gif_idx, gid)
+        let gs_pk = inspect_gif_index(gif_dir)
+        if !(gs_pk is .Valid || gs_pk is .EmptyNew) {
+            undo_st.gif_index_trusted = false
+        }
         let src_url = ""
         let exists = false
         for g in gif_idx.items {
@@ -2432,7 +2470,6 @@ pub fn handle_host_cmd(
             }
         }
         if exists {
-            record_gif_use(gif_dir, mut gif_idx, gid)
             let use_url = (force_mode == "url" || (force_mode.is_empty() && cfg.gif_paste_mode == "url")) && !src_url.is_empty()
             if use_url {
                 let resp = inv.clone()
@@ -2470,7 +2507,14 @@ pub fn handle_host_cmd(
     } else if op == "GIF_TRASH_PURGE" && parts.len() >= 2 {
         purge_trashed_gif(gif_dir, mut gif_idx, parts[1])
     } else if op == "GIF_TRASH_EMPTY" {
-        empty_gif_trash(gif_dir, mut gif_idx)
+        if !empty_gif_trash(gif_dir, mut gif_idx) {
+            let gs_et = inspect_gif_index(gif_dir)
+            if !(gs_et is .Valid || gs_et is .EmptyNew) {
+                undo_st.gif_index_trusted = false
+            }
+            return reply_str("STATUS", "Couldn't empty GIF Trash — gifs/index.json needs repair in Settings → System")
+        }
+        return reply_str("STATUS", "GIF Trash emptied ✓")
     } else if op == "GIF_OPEN" && parts.len() >= 2 {
         let resp = "none\t\t"
         resp.push(gif_file_path(gif_dir, parts[1]))

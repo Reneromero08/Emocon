@@ -33,11 +33,12 @@ static void on_sheet_pin_clicked(GtkButton *btn, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     const char *pk = (strcmp(ctx->sheet_kind, "snippet_img") == 0) ? "snippet" : ctx->sheet_kind;
     char *ev = emocon_escape_tsv(ctx->sheet_val_id);
-    emocon_queue_cmdf(ctx, "PIN\t%s\t%s", pk, ev);
+    emocon_queue_cmdf(ctx, "PIN\t%s\t%s\t%d", pk, ev, ctx->sheet_pinned ? 0 : 1);
     g_free(ev);
 }
 
 void emocon_on_sheet_pin_result(AppCtx *ctx, bool pinned) {
+    ctx->sheet_pinned = pinned;
     if (ctx->sheet_pin_btn) {
         gtk_button_set_label(GTK_BUTTON(ctx->sheet_pin_btn), pinned ? "★ Unpin" : "★ Pin");
         if (pinned) gtk_widget_add_css_class(ctx->sheet_pin_btn, "pinned");
@@ -291,7 +292,10 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
 
     char *sp = NULL;
     for (char *line = strtok_r(info_buf, "\n", &sp); line; line = strtok_r(NULL, "\n", &sp)) {
-        if (strncmp(line, "PIN\t", 4) == 0) pinned = (line[4] == '1');
+        if (strncmp(line, "PIN\t", 4) == 0) {
+            pinned = (line[4] == '1');
+            ctx->sheet_pinned = pinned;
+        }
         else if (strncmp(line, "CUSTOM\t", 7) == 0) is_custom = (line[7] == '1');
         else if (strncmp(line, "TITLE\t", 6) == 0) {
             g_free(title_val);

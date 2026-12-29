@@ -1395,7 +1395,7 @@ pub fn is_gif_pinned(idx: GifIndex, id: str) -> bool {
     false
 }
 
-pub fn toggle_gif_pin(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.sys.Fs } {
+pub fn set_gif_pin_state(dir: str, mut idx: GifIndex, id: str, want_pinned: Option<bool>) -> bool needs { std.sys.Fs } {
     let pre = read_gif_index_checked(dir)
     if !(pre.state is .Valid || pre.state is .EmptyNew) {
         return is_gif_pinned(idx, id)
@@ -1412,7 +1412,14 @@ pub fn toggle_gif_pin(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.
     for g in idx.items {
         if g.id == id {
             found = true
-            now_pinned = !g.pinned
+            now_pinned = match want_pinned {
+                .Some(target) => target,
+                .None => !g.pinned,
+            }
+            if now_pinned == g.pinned {
+                // Idempotent no-op (P1-1): stale Pin/Unpin click NEVER inverts restored state!
+                return g.pinned
+            }
             next.push(GifItem {
                 id: g.id.clone(),
                 title: g.title.clone(),
@@ -1450,6 +1457,10 @@ pub fn toggle_gif_pin(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.
             is_gif_pinned(idx, id)
         },
     }
+}
+
+pub fn toggle_gif_pin(dir: str, mut idx: GifIndex, id: str) -> bool needs { std.sys.Fs } {
+    set_gif_pin_state(dir, mut idx, id, .None)
 }
 
 pub fn record_gif_use(dir: str, mut idx: GifIndex, id: str) needs { std.sys.Fs } {
@@ -1710,10 +1721,10 @@ pub fn purge_trashed_gif(dir: str, mut idx: GifIndex, id: str) needs { std.sys.F
     }
 }
 
-pub fn empty_gif_trash(dir: str, mut idx: GifIndex) needs { std.sys.Fs } {
+pub fn empty_gif_trash(dir: str, mut idx: GifIndex) -> bool needs { std.sys.Fs } {
     let pre = read_gif_index_checked(dir)
     if !(pre.state is .Valid || pre.state is .EmptyNew) {
-        return
+        return false
     }
     if pre.state is .Valid {
         idx = move pre.index
@@ -1729,14 +1740,18 @@ pub fn empty_gif_trash(dir: str, mut idx: GifIndex) needs { std.sys.Fs } {
     idx.trash = []
     merge_gif_pending_evictions(mut idx, to_remove)
     match write_gif_index_staged(dir, idx) {
-        .Committed => { retire_gif_pending_evictions(dir, mut idx) },
+        .Committed => {
+            retire_gif_pending_evictions(dir, mut idx)
+            true
+        },
         .FailedBeforePublish => {
             idx.trash = move prev_trash
             idx.pending_evictions = move prev_pending
+            false
         },
         .PublishedSyncDirFailed => {
             let rec = read_gif_index_checked(dir)
-            if rec.state is .Valid { idx = move rec.index }
+            if rec.state is .Valid { idx = move rec.index; true } else { false }
         },
     }
 }

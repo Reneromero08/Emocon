@@ -958,7 +958,7 @@ pub fn ingest_clip_file(dir: str, mut idx: ClipIndex, tmp_path: str, limit: u64)
     ingest_clip_text(dir, mut idx, text, limit)
 }
 
-pub fn toggle_clip_pin(dir: str, mut idx: ClipIndex, id: str, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs } {
+pub fn set_clip_pin_state(dir: str, mut idx: ClipIndex, id: str, want_pinned: Option<bool>, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs } {
     let pre = read_clip_index_checked(dir)
     if !(pre.state is .Valid || pre.state is .EmptyNew) {
         return is_clip_pinned(idx, id)
@@ -975,7 +975,15 @@ pub fn toggle_clip_pin(dir: str, mut idx: ClipIndex, id: str, limit: u64, max_to
     for it in idx.items {
         if it.id == id {
             found = true
-            now_pinned = !it.pinned
+            now_pinned = match want_pinned {
+                .Some(target) => target,
+                .None => !it.pinned,
+            }
+            if now_pinned == it.pinned {
+                // Idempotent no-op (P1-1): stale Pin/Unpin click NEVER inverts restored state or
+                // triggers accidental limit eviction!
+                return it.pinned
+            }
             next.push(ClipItem {
                 id: it.id.clone(),
                 preview: it.preview.clone(),
@@ -1177,10 +1185,10 @@ pub fn purge_trashed_clip(dir: str, mut idx: ClipIndex, id: str) needs { std.sys
     }
 }
 
-pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
+pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) -> bool needs { std.sys.Fs } {
     let pre = read_clip_index_checked(dir)
     if !(pre.state is .Valid || pre.state is .EmptyNew) {
-        return
+        return false
     }
     if pre.state is .Valid {
         idx = move pre.index
@@ -1196,14 +1204,18 @@ pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
     idx.trash = []
     merge_clip_pending_evictions(mut idx, to_remove)
     match write_clip_index_staged(dir, idx) {
-        .Committed => { retire_clip_pending_evictions(dir, mut idx) },
+        .Committed => {
+            retire_clip_pending_evictions(dir, mut idx)
+            true
+        },
         .FailedBeforePublish => {
             idx.trash = move prev_trash
             idx.pending_evictions = move prev_pending
+            false
         },
         .PublishedSyncDirFailed => {
             let rec = read_clip_index_checked(dir)
-            if rec.state is .Valid { idx = move rec.index }
+            if rec.state is .Valid { idx = move rec.index; true } else { false }
         },
     }
 }
@@ -1321,6 +1333,7 @@ pub struct ClipClearResult {
     pub ok: bool
     pub cleared_count: u64 = 0
     pub failed_removals: u64 = 0
+    pub unaccounted_files: u64 = 0
     pub msg: str = ""
 }
 
@@ -1414,6 +1427,23 @@ pub fn clear_clip_history_checked(dir: str, mut idx: ClipIndex) -> ClipClearResu
             }
         },
     }
+    // Reconcile any unaccounted managed clipboard payloads still on disk (e.g. from an interrupted
+    // capture or pre-pending_evictions upgrade — P1-4): NEVER silently destroy subset-restored
+    // payloads, and NEVER report a clean Clear while unindexed payloads remain recoverable!
+    let unaccounted: u64 = 0
+    let pending_after: Set<str> = Set.new()
+    for pe in idx.pending_evictions {
+        let _ = pending_after.insert(pe.clone())
+    }
+    let post_entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    for ent in post_entries {
+        if ent.kind == std.sys.FileKind.File
+            && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png"))
+            && !live_after.contains(ent.name)
+            && !pending_after.contains(ent.name) {
+            unaccounted += 1
+        }
+    }
     if failed > 0 {
         let m = "Cleared "
         m.push(std.json.encode(cleared))
@@ -1424,6 +1454,21 @@ pub fn clear_clip_history_checked(dir: str, mut idx: ClipIndex) -> ClipClearResu
             ok: false,
             cleared_count: cleared,
             failed_removals: failed,
+            unaccounted_files: unaccounted,
+            msg: move m,
+        }
+    }
+    if unaccounted > 0 {
+        let m = "Cleared "
+        m.push(std.json.encode(cleared))
+        m.push(" item(s), but ")
+        m.push(std.json.encode(unaccounted))
+        m.push(" unindexed clipboard file(s) remain on disk — inspect or rebuild history in Settings → System before clearing again")
+        return ClipClearResult {
+            ok: false,
+            cleared_count: cleared,
+            failed_removals: 0,
+            unaccounted_files: unaccounted,
             msg: move m,
         }
     }
@@ -1431,6 +1476,7 @@ pub fn clear_clip_history_checked(dir: str, mut idx: ClipIndex) -> ClipClearResu
         ok: true,
         cleared_count: cleared,
         failed_removals: 0,
+        unaccounted_files: 0,
         msg: "Unpinned clipboard history cleared (pinned & Trash kept) ✓",
     }
 }
