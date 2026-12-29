@@ -7,7 +7,7 @@
 
 A fast, lightweight **emoji, kaomoji, symbol, GIF, snippet, and clipboard picker** that types directly into whatever app you're using — without stealing focus, blinking, or clobbering your clipboard.
 
-<img width="1150" height="400" alt="image" src="https://github.com/user-attachments/assets/94e84065-2bb3-4880-ad4e-5585de6bce6d" />
+<img width="1920" height="640" alt="tabs-overview-2" src="https://github.com/user-attachments/assets/6ecab2af-09cf-42f6-9486-34fdda752f2d" />
 
 ## Install in 10 Seconds
 
