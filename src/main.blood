@@ -23,14 +23,35 @@ struct DoctorOut {
     desktop: str
     session_type: str
     gnome_session: bool
+    config_status: str
+    clipboard_index_status: str
+    gif_index_status: str
     bridge_ready: bool
+    bridge_protocol_version: u64
+    bridge_text_ready: bool
+    bridge_paste_ready: bool
+    bridge_status: str
     ibus_ready: bool
     text_delivery: str
     gif_delivery: str
     main_shortcut_bound: bool
     snips_shortcut_bound: bool
+    shortcut_main_status: str
+    shortcut_snips_status: str
+    hotkey_registration_status: str
     clipboard_enabled: bool
     clipboard_auto_gif_url: bool
+    recommended_actions: Vec<str> = []
+}
+
+fn index_state_str(st: IndexLoadState) -> str {
+    match st {
+        .Valid => "healthy",
+        .EmptyNew => "empty",
+        .MissingWithPayloads => "missing_with_payloads",
+        .Unreadable => "unreadable",
+        .Malformed => "malformed",
+    }
 }
 
 fn is_gnome_session() -> bool needs { std.sys.Env } {
@@ -66,6 +87,9 @@ pub fn main() -> u8 {
         let install_bridge = false
         let run_setup = false
         let run_doctor = false
+        let doctor_fix = false
+        let dry_run = false
+        let no_snips_shortcut = false
         let json_out = false
         let send_quit = false
         let quit_dir_requested = false
@@ -96,8 +120,14 @@ pub fn main() -> u8 {
                 install_bridge = true
             } else if a == "--setup" {
                 run_setup = true
+            } else if a == "--no-snips-shortcut" {
+                no_snips_shortcut = true
             } else if a == "--doctor" {
                 run_doctor = true
+            } else if a == "--fix" {
+                doctor_fix = true
+            } else if a == "--dry-run" {
+                dry_run = true
             } else if a == "--json" {
                 json_out = true
             } else if a == "--quit" {
@@ -140,8 +170,10 @@ pub fn main() -> u8 {
             help.push("  --snips                 Open directly on the Snips & Clipboard tab\n")
             help.push("  --page <tab>            Open on emoji|kaomoji|symbols|gifs|snippets\n")
             help.push("  --query <text>          Prefill search box\n")
-            help.push("  --doctor [--json]       Check runtime, catalog, shortcuts, IBus & GNOME bridge\n")
+            help.push("  --doctor [--json]       Check runtime, catalog, storage, shortcuts & GNOME bridge\n")
+            help.push("  --doctor --fix [--dry-run] Safely repair missing owned launcher or stock GNOME bridge\n")
             help.push("  --setup                 Install launcher, .desktop entry, shortcuts & GNOME bridge\n")
+            help.push("  --no-snips-shortcut     Opt out of Super+V reassignment during --setup\n")
             help.push("  --install-shortcuts     Install emocon-toggle, .desktop entry, Super+. & Super+V\n")
             help.push("  --uninstall-shortcuts   Remove Emocon GNOME shortcuts and restore Super+V (if owned)\n")
             help.push("  --uninstall-user        Remove per-user launcher, .desktop, shortcuts & GNOME bridge\n")
@@ -227,7 +259,16 @@ pub fn main() -> u8 {
         let pkg_mode = (plat_id == 0) && is_package_install_in(exe_dir, SYSTEM_TOGGLE_BIN, SYSTEM_SHARE_DIR)
 
         if run_doctor {
-            let cfg_d = load_config()
+            let cfg_st_raw = inspect_config_from(config_path())
+            let cfg_d = sanitize_config(Config {})
+            let cfg_st_s = match cfg_st_raw {
+                .Absent => "absent",
+                .Valid(c) => { cfg_d = move c; "healthy" },
+                .Malformed => { cfg_d.clipboard_enabled = false; "malformed" },
+                .Unreadable => { cfg_d.clipboard_enabled = false; "unreadable" },
+            }
+            let clip_st_s = index_state_str(inspect_clip_index(clip_cache_dir()))
+            let gif_st_s = index_state_str(inspect_gif_index(gif_vault_dir()))
             let data_d = if !asset_root.is_empty() { std.path.join(asset_root, "data") } else { "data" }
             let cat_ok = false
             let emoji_n: u64 = 0
@@ -254,33 +295,199 @@ pub fn main() -> u8 {
             let bridge_im = (bridge_caps & 1) != 0
             let bridge_seat = (bridge_caps & 2) != 0
             let bridge_legacy = (bridge_caps & 4) != 0
+            let bridge_v2 = (bridge_caps & 8) != 0
+            let bridge_outdated = (bridge_caps & 16) != 0
+            let bridge_proto_ver: u64 = if bridge_v2 { 2 } else if bridge_legacy || bridge_outdated { 1 } else { 0 }
+            let bridge_disk = if gnome_s { gnome_bridge_disk_state() } else { "not_applicable" }
+            let bridge_st = if !gnome_s {
+                "not_applicable"
+            } else if bridge_v2 && bridge_im && bridge_seat {
+                "ready"
+            } else if bridge_legacy || bridge_outdated {
+                "outdated"
+            } else if bridge_disk == "disabled" {
+                "disabled"
+            } else if bridge_disk == "installed" {
+                if sess_t == "wayland" { "pending_login" } else { "installed_x11" }
+            } else {
+                "not_installed"
+            }
             let input_ok = provide { EmoconHost } { EmoconHost.check_ibus_ready() != 0 }
             let ibus_ok = (plat_id == 0) && input_ok
             let no_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
-            let main_kb = if gnome_s && !no_gs { check_gnome_hotkey_bound() } else { false }
+            let main_sc_st = if !gnome_s {
+                "not_applicable"
+            } else if no_gs {
+                "unknown"
+            } else {
+                gnome_main_shortcut_status()
+            }
+            let main_kb = (main_sc_st == "bound" || main_sc_st == "partial")
             let snips_kb = if gnome_s && !no_gs { check_gnome_snips_hotkey_bound() } else { false }
+            let snips_sc_st = if !gnome_s {
+                "not_applicable"
+            } else if no_gs {
+                "unknown"
+            } else if snips_kb {
+                "bound"
+            } else if !cfg_d.snips_hotkey_enabled {
+                "disabled"
+            } else {
+                "unbound"
+            }
+            let hk_raw = provide { EmoconHost } { EmoconHost.hotkey_status() }
+            let hk_reg_st = if plat_id == 1 {
+                if hk_raw == 1 { "registered" } else if hk_raw == 2 { "conflict_or_failed" } else { "pending_runtime" }
+            } else {
+                "not_applicable"
+            }
+
             let text_mode = if plat_id == 1 {
                 "Native Win32 SendInput (with clipboard fallback)"
             } else if plat_id == 2 {
-                if input_ok { "CoreGraphics Accessibility" } else { "Clipboard copy fallback (Cmd+V; grant Accessibility for direct typing)" }
-            } else if bridge_im {
-                "Direct (GNOME Wayland bridge)"
-            } else if bridge_legacy {
-                "Legacy GNOME bridge (log out/in once to verify capabilities)"
+                "Clipboard copy fallback (Cmd+V; macOS support is experimental)"
+            } else if bridge_v2 && bridge_im {
+                "Direct (GNOME Wayland bridge v2)"
+            } else if bridge_legacy || bridge_outdated {
+                "Outdated GNOME bridge (log out and back in once to activate v2)"
             } else if ibus_ok {
                 "Direct (IBus)"
             } else {
                 "Clipboard copy fallback (Ctrl+V)"
             }
-            let gif_mode = if plat_id == 1 || (plat_id == 2 && input_ok) || bridge_seat {
+            let gif_mode = if plat_id == 1 || (bridge_v2 && bridge_seat) {
                 "Automated paste + drag-and-drop"
-            } else if bridge_legacy {
-                "Legacy GNOME bridge / Copy + Ctrl+V (log out/in once to verify paste)"
+            } else if bridge_legacy || bridge_outdated {
+                "Copy and press Ctrl+V (log out and back in once for updated GNOME bridge)"
             } else if plat_id == 2 {
-                "Copy + Cmd+V / drag-and-drop"
+                "Copy and press Cmd+V / drag-and-drop"
             } else {
-                "Copy + Ctrl+V / drag-and-drop"
+                "Copy and press Ctrl+V / drag-and-drop"
             }
+
+            let recs: Vec<str> = []
+            if !cat_ok {
+                recs.push("Reinstall Emocon or run `./emocon-blood --build-data` to restore data/emoji.json")
+            }
+            if cfg_st_s == "malformed" || cfg_st_s == "unreadable" {
+                recs.push("Your config.json is preserved in read-only mode; fix it, import a backup, or use Settings → System → Reset damaged settings")
+            }
+            if gif_st_s == "malformed" || gif_st_s == "missing_with_payloads" || gif_st_s == "unreadable" {
+                recs.push("Saved GIF files are preserved; use Settings → System → Rebuild GIF index to restore gifs/index.json")
+            }
+            if clip_st_s == "malformed" || clip_st_s == "missing_with_payloads" || clip_st_s == "unreadable" {
+                recs.push("Saved clipboard payloads are preserved; use Settings → System → Rebuild Clipboard index to restore clip/index.json")
+            }
+            if gnome_s {
+                if bridge_st == "pending_login" || bridge_st == "outdated" {
+                    recs.push("Log out and back in once to activate the updated GNOME Shell bridge (Emocon is usable now)")
+                } else if bridge_st == "not_installed" && sess_t == "wayland" {
+                    recs.push("Run `emocon --doctor --fix` or `emocon --install-bridge` to install the GNOME Wayland bridge")
+                } else if bridge_st == "disabled" {
+                    recs.push("GNOME bridge extension is currently disabled in GNOME Shell (re-enable via Extensions app or `gnome-extensions enable emocon-bridge@emocon` if desired)")
+                }
+                if !no_gs && main_sc_st == "unbound" {
+                    recs.push("Run `emocon --setup` to bind Super+. (add `--no-snips-shortcut` to keep GNOME's Super+V)")
+                }
+            } else if plat_id == 0 {
+                let tog_cmd = if pkg_mode { "/usr/bin/emocon-toggle" } else { "~/.local/bin/emocon-toggle" }
+                let m = "Bind `"
+                m.push(tog_cmd)
+                m.push("` (and `")
+                m.push(tog_cmd)
+                m.push(" --snips`) in your desktop shortcut settings")
+                recs.push(move m)
+            } else if plat_id == 1 {
+                recs.push("Keep emocon-blood.exe together with its DLLs and data/ folder; press Win+Shift+. while running")
+            }
+
+            if doctor_fix {
+                if plat_id != 0 {
+                    write_stderr_line("emocon --doctor --fix is currently supported on Linux only.")
+                    return 1
+                }
+                let plan: Vec<str> = []
+                let need_launcher_fix = false
+                let need_bridge_fix = false
+                if !pkg_mode {
+                    let h_s = resolve_home_dir()
+                    let tog_p = std.path.join(std.path.join(std.path.join(h_s, ".local"), "bin"), "emocon-toggle")
+                    let desk_p = std.path.join(std.path.join(xdg_data_root(), "applications"), "emocon.desktop")
+                    let has_tog = try { std.sys.Fs.exists(tog_p)? } catch { std.sys.IoError { .. } => false }
+                    let has_desk = try { std.sys.Fs.exists(desk_p)? } catch { std.sys.IoError { .. } => false }
+                    if !has_tog || !has_desk {
+                        let logo_p = if !asset_root.is_empty() {
+                            std.path.join(asset_root, "assets/emocon.svg")
+                        } else {
+                            resolve_asset_path_in("assets/emocon.svg", exe_dir, SYSTEM_SHARE_DIR)
+                        }
+                        if preflight_user_launchers_for_exe(exe_dir, logo_p).ok {
+                            need_launcher_fix = true
+                            plan.push("Reinstall missing owned desktop launcher (~/.local/bin/emocon-toggle & emocon.desktop)")
+                        } else {
+                            plan.push("Skipped launcher repair: destination contains customized or unmanaged files (preserved)")
+                        }
+                    }
+                }
+                if gnome_s && bridge_disk == "not_installed" {
+                    if preflight_gnome_bridge_for_exe(exe_dir).ok {
+                        need_bridge_fix = true
+                        plan.push("Install missing stock GNOME Shell bridge extension (emocon-bridge@emocon)")
+                    } else {
+                        plan.push("Skipped GNOME bridge repair: destination contains customized or unmanaged files (preserved)")
+                    }
+                }
+                if dry_run {
+                    write_stdout_line("emocon --doctor --fix --dry-run")
+                    if plan.is_empty() {
+                        write_stdout_line("  ✓ No safe automatic repairs needed.")
+                    } else {
+                        for act in plan {
+                            let ln = "  • Would: "; ln.push(act); write_stdout_line(ln)
+                        }
+                    }
+                    return 0
+                }
+                if !need_launcher_fix && !need_bridge_fix {
+                    if plan.is_empty() {
+                        write_stdout_line("No safe automatic repairs needed ✓")
+                    } else {
+                        for act in plan { write_stdout_line(act) }
+                    }
+                    return 0
+                }
+                let cfg_d_fix = config_dir()
+                let lock_p_fix = std.path.join(cfg_d_fix, "instance.lock")
+                let lock_res_fix = provide { EmoconHost } {
+                    EmoconHost.acquire_instance_lock(std.bytes.of_str(lock_p_fix))
+                }
+                if lock_res_fix != 1 {
+                    write_stderr_line("emocon: quit running Emocon (`emocon --quit` or Ctrl+Q) before running `--doctor --fix`")
+                    return 75
+                }
+                let fix_ok = true
+                if need_launcher_fix {
+                    let logo_p = if !asset_root.is_empty() {
+                        std.path.join(asset_root, "assets/emocon.svg")
+                    } else {
+                        resolve_asset_path_in("assets/emocon.svg", exe_dir, SYSTEM_SHARE_DIR)
+                    }
+                    let h_s = resolve_home_dir()
+                    let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+                    let app_d = resolve_app_dir_in(cwd_s, exe_dir)
+                    let rl = install_launcher_and_shortcut_checked(h_s, xdg_data_root(), cfg_d_fix, app_d, logo_p, false, true, false)
+                    write_stdout_line(rl.msg)
+                    if !rl.ok { fix_ok = false }
+                }
+                if need_bridge_fix {
+                    let rb = install_gnome_bridge_for_exe_checked(exe_dir)
+                    write_stdout_line(rb.msg)
+                    if !rb.ok { fix_ok = false }
+                }
+                provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                return if fix_ok { 0 } else { 1 }
+            }
+
             let ikind = if pkg_mode { "package" } else { "portable" }
             let report = DoctorOut {
                 version: VERSION.clone(),
@@ -292,47 +499,104 @@ pub fn main() -> u8 {
                 desktop: desk_s.clone(),
                 session_type: sess_t.clone(),
                 gnome_session: gnome_s,
-                bridge_ready: bridge_im || bridge_seat,
+                config_status: cfg_st_s.clone(),
+                clipboard_index_status: clip_st_s.clone(),
+                gif_index_status: gif_st_s.clone(),
+                bridge_ready: bridge_v2 && (bridge_im || bridge_seat),
+                bridge_protocol_version: bridge_proto_ver,
+                bridge_text_ready: bridge_v2 && bridge_im,
+                bridge_paste_ready: bridge_v2 && bridge_seat,
+                bridge_status: bridge_st.clone(),
                 ibus_ready: ibus_ok,
                 text_delivery: text_mode.clone(),
                 gif_delivery: gif_mode.clone(),
                 main_shortcut_bound: main_kb,
                 snips_shortcut_bound: snips_kb,
+                shortcut_main_status: main_sc_st.clone(),
+                shortcut_snips_status: snips_sc_st.clone(),
+                hotkey_registration_status: hk_reg_st.clone(),
                 clipboard_enabled: cfg_d.clipboard_enabled,
                 clipboard_auto_gif_url: cfg_d.clipboard_auto_gif_url,
+                recommended_actions: recs.clone(),
             }
             if json_out {
                 write_stdout_line(std.json.encode(report))
                 return if cat_ok { 0 } else { 1 }
             }
-            write_stdout_line(VERSION)
-            let env_ln = "Install: "; env_ln.push(ikind); env_ln.push(" ("); env_ln.push(exe_dir); env_ln.push(")")
-            write_stdout_line(env_ln)
-            let d_ln = "Desktop: "; d_ln.push(if desk_s.is_empty() { "unknown" } else { desk_s }); d_ln.push(" · "); d_ln.push(if sess_t.is_empty() { "unknown" } else { sess_t })
-            write_stdout_line(d_ln)
+            let hdr_ln = VERSION.clone(); hdr_ln.push(" · "); hdr_ln.push(if desk_s.is_empty() { "unknown" } else { desk_s }); hdr_ln.push(" · "); hdr_ln.push(if sess_t.is_empty() { "unknown" } else { sess_t })
+            write_stdout_line(hdr_ln)
+            let inst_ln = "  ✓ Application files     "; inst_ln.push(ikind); inst_ln.push(" ("); inst_ln.push(exe_dir); inst_ln.push(")")
+            write_stdout_line(inst_ln)
             if cat_ok {
-                let c_ln = "  ✓ Catalog           "; c_ln.push(std.json.encode(emoji_n)); c_ln.push(" emojis loaded ("); c_ln.push(asset_root); c_ln.push(")")
+                let c_ln = "  ✓ Emoji catalog         "; c_ln.push(std.json.encode(emoji_n)); c_ln.push(" entries ("); c_ln.push(asset_root); c_ln.push(")")
                 write_stdout_line(c_ln)
             } else {
-                write_stdout_line("  ✗ Catalog           Missing emoji.json / windows_panels.json")
+                write_stdout_line("  ✗ Emoji catalog         Missing emoji.json / windows_panels.json")
             }
+            let cfg_ln = if cfg_st_s == "healthy" || cfg_st_s == "absent" {
+                let s = "  ✓ Configuration         "; s.push(cfg_st_s); s
+            } else {
+                let s = "  ! Configuration         "; s.push(cfg_st_s); s.push(" (read-only recovery mode; original preserved)"); s
+            }
+            write_stdout_line(cfg_ln)
+            let gif_ln = if gif_st_s == "healthy" || gif_st_s == "empty" {
+                let s = "  ✓ GIF Vault             "; s.push(gif_st_s); s
+            } else {
+                let s = "  ! GIF Vault             "; s.push(gif_st_s); s.push(" (files preserved; rebuild in Settings → System)"); s
+            }
+            write_stdout_line(gif_ln)
+            let clp_ln = if clip_st_s == "healthy" || clip_st_s == "empty" {
+                let s = "  ✓ Clipboard index       "; s.push(clip_st_s); s
+            } else {
+                let s = "  ! Clipboard index       "; s.push(clip_st_s); s.push(" (payloads preserved; rebuild in Settings → System)"); s
+            }
+            write_stdout_line(clp_ln)
             if gnome_s {
-                write_stdout_line(if main_kb { "  ✓ Super+. / ;       Registered" } else { "  ! Super+. / ;       Not bound (run emocon --setup)" })
-                write_stdout_line(if snips_kb { "  ✓ Super+V (Snips)   Registered" } else { "  ! Super+V (Snips)   Not bound (run emocon --setup)" })
-                write_stdout_line(if bridge_im || bridge_seat {
-                    "  ✓ GNOME bridge      Active"
-                } else if bridge_legacy {
-                    "  ! GNOME bridge      Legacy bridge active (log out/in once to reload updated bridge)"
+                write_stdout_line(if main_sc_st == "bound" {
+                    "  ✓ Main shortcut         Super+. and Super+;"
+                } else if main_sc_st == "partial" {
+                    "  ! Main shortcut         Partially bound (run `emocon --setup`)"
                 } else {
-                    "  ! GNOME bridge      Inactive (run emocon --setup, then log out/in once on Wayland)"
+                    "  ! Main shortcut         Not bound (run `emocon --setup`)"
+                })
+                write_stdout_line(if snips_sc_st == "bound" {
+                    "  ✓ Snips shortcut        Super+V"
+                } else if snips_sc_st == "disabled" {
+                    "  • Snips shortcut        Disabled by preference"
+                } else {
+                    "  ! Snips shortcut        Not bound (run `emocon --setup`)"
+                })
+                write_stdout_line(if bridge_st == "ready" {
+                    "  ✓ GNOME integration     Active (v2 target-aware)"
+                } else if bridge_st == "pending_login" {
+                    "  ! GNOME integration     Waiting for next login"
+                } else if bridge_st == "outdated" {
+                    "  ! GNOME integration     Outdated bridge active (log out and back in once)"
+                } else if bridge_st == "disabled" {
+                    "  ! GNOME integration     Disabled in GNOME Shell Extensions"
+                } else {
+                    "  ! GNOME integration     Not installed (run `emocon --doctor --fix`)"
                 })
             }
             if plat_id == 0 {
-                write_stdout_line(if ibus_ok { "  ✓ IBus              Connected" } else { "  ! IBus              Not connected" })
+                write_stdout_line(if ibus_ok { "  ✓ IBus                  Available" } else { "  • IBus                  Not running" })
             }
-            let t_ln = "  • Text insertion:   "; t_ln.push(text_mode); write_stdout_line(t_ln)
-            let g_ln = "  • GIF / images:     "; g_ln.push(gif_mode); write_stdout_line(g_ln)
-            write_stdout_line(if cfg_d.clipboard_enabled { "  • Clipboard sync:   Local only (auto .gif URL fetch: off unless enabled)" } else { "  • Clipboard sync:   Disabled" })
+            let t_ln = "  • Text insertion        "; t_ln.push(text_mode); write_stdout_line(t_ln)
+            let g_ln = "  • GIF and image paste   "; g_ln.push(gif_mode); write_stdout_line(g_ln)
+            let cs_ln = if cfg_d.clipboard_enabled {
+                let s = "  ✓ Clipboard history     On · Local storage · Auto .gif URL fetch: "
+                s.push(if cfg_d.clipboard_auto_gif_url { "on" } else { "off" })
+                s
+            } else {
+                "  • Clipboard history     Off"
+            }
+            write_stdout_line(cs_ln)
+            if !recs.is_empty() {
+                write_stdout_line("\nNext step")
+                for rec in recs {
+                    let rl = "  • "; rl.push(rec); write_stdout_line(rl)
+                }
+            }
             return if cat_ok { 0 } else { 1 }
         }
 
@@ -520,14 +784,15 @@ pub fn main() -> u8 {
                             return 75
                         }
                     }
+                    let want_snips_kb = cfg_sc.snips_hotkey_enabled && !no_snips_shortcut
                     let run_gs_setup = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
-                    let sc_snap = snapshot_gnome_shortcuts(run_gs_setup, cfg_sc.snips_hotkey_enabled)
+                    let sc_snap = snapshot_gnome_shortcuts(run_gs_setup, want_snips_kb)
                     if !sc_snap.complete {
                         write_stderr_line("emocon: failed to capture complete GNOME shortcut snapshot; refusing to modify shortcuts")
                         provide { EmoconHost } { EmoconHost.release_instance_lock() }
                         return 75
                     }
-                    let pre_sc = preflight_gnome_shortcuts_checked(cfg_d_lock, cfg_sc.snips_hotkey_enabled, run_gs_setup)
+                    let pre_sc = preflight_gnome_shortcuts_checked(cfg_d_lock, want_snips_kb, run_gs_setup)
                     if !pre_sc.ok {
                         write_stderr_line(pre_sc.msg)
                         provide { EmoconHost } { EmoconHost.release_instance_lock() }
@@ -538,10 +803,21 @@ pub fn main() -> u8 {
                     let ok_all = r1.ok
                     let attempted_cfg_save = false
                     // Stop immediately on first setup failure so later steps do not accumulate partial mutations.
-                    if ok_all && cfg_sc.snips_hotkey_enabled {
+                    if ok_all && no_snips_shortcut {
+                        cfg_sc.snips_hotkey_enabled = false
+                        cfg_sc.snips_hotkey_synced = true
+                        attempted_cfg_save = true
+                        let saved = try { save_config(cfg_sc)?; true } catch { std.sys.IoError { .. } => false }
+                        if saved {
+                            write_stdout_line("Kept existing GNOME Super+V binding (--no-snips-shortcut) ✓")
+                        } else {
+                            ok_all = false
+                        }
+                    } else if ok_all && want_snips_kb {
                         let r2 = install_snips_shortcut_for_exe_checked(exe_dir, true)
                         write_stdout_line(r2.msg)
                         if r2.ok {
+                            write_stdout_line("  (GNOME notification tray stays available on Super+M; pass --no-snips-shortcut or toggle in Settings → System to restore Super+V)")
                             cfg_sc.snips_hotkey_synced = true
                             // Record save attempt BEFORE write so even a post-rename dir-sync I/O error
                             // still triggers authoritative in-lock rollback to exact prev_cfg_raw bytes!

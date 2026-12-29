@@ -2022,24 +2022,56 @@ EOF
 
     ok "Installed ${INSTALLED_VER} to ${APP_DIR}"
 
-    printf '\n%sReady to use!%s\n' "${BOLD}" "${RESET}"
+    local DOC_JSON=""
+    DOC_JSON="$("$APP_DIR/current/emocon-blood" --doctor --json 2>/dev/null || true)"
+    local DOC_BRIDGE_READY=0 DOC_IBUS_READY=0 DOC_MAIN_BOUND=0 DOC_SNIPS_BOUND=0 DOC_CLIP_ON=0
+    grep -q '"bridge_ready":true' <<< "$DOC_JSON" && DOC_BRIDGE_READY=1 || true
+    grep -q '"ibus_ready":true' <<< "$DOC_JSON" && DOC_IBUS_READY=1 || true
+    grep -q '"main_shortcut_bound":true' <<< "$DOC_JSON" && DOC_MAIN_BOUND=1 || true
+    grep -q '"snips_shortcut_bound":true' <<< "$DOC_JSON" && DOC_SNIPS_BOUND=1 || true
+    grep -q '"clipboard_enabled":true' <<< "$DOC_JSON" && DOC_CLIP_ON=1 || true
+
     if [ "$NO_SHORTCUTS" -eq 1 ]; then
-        printf '  • Run %s%s/emocon%s to launch Emocon\n' "${BOLD}" "$BIN_DIR" "${RESET}"
-        printf '  • Enable desktop launcher, shortcuts & GNOME bridge anytime with: %s%s/emocon --setup%s\n' "${BOLD}" "$BIN_DIR" "${RESET}"
+        printf '\n%s✓ Emocon installed%s\n' "${BOLD}" "${RESET}"
+        printf '  • Launch Emocon: %s%s/emocon%s\n' "${BOLD}" "$BIN_DIR" "${RESET}"
+        printf '  • Enable desktop launcher, shortcuts & GNOME bridge anytime: %s%s/emocon --setup%s\n' "${BOLD}" "$BIN_DIR" "${RESET}"
     elif is_gnome_desktop; then
-        printf '  1. Click inside any text field\n'
-        printf '  2. Press %sSuper+.%s (or %sSuper+;%s) — or %sSuper+V%s for Snips & Clipboard\n' "${BOLD}" "${RESET}" "${BOLD}" "${RESET}" "${BOLD}" "${RESET}"
-        printf '  3. Type %slaugh%s and press %sEnter%s\n' "${BOLD}" "${RESET}" "${BOLD}" "${RESET}"
-        if [ "${XDG_SESSION_TYPE:-}" = "wayland" ] && [ -z "${EMOCON_NO_GSETTINGS:-}" ]; then
-            local DOC_JSON
-            DOC_JSON="$("$APP_DIR/current/emocon-blood" --doctor --json 2>/dev/null || true)"
-            if ! grep -q '"bridge_ready":true' <<< "$DOC_JSON"; then
-                printf '  • %sGNOME Wayland one-time tip:%s log out and back in once so GNOME Shell activates the <3ms bridge extension (direct IBus or clipboard fallback works immediately in the meantime).\n' "${YELLOW}${BOLD}" "${RESET}"
+        if [ -z "${EMOCON_NO_GSETTINGS:-}" ] && [ "$DOC_MAIN_BOUND" -eq 0 ]; then
+            printf '\n%s✓ Emocon installed%s\n' "${BOLD}" "${RESET}"
+            printf '  Your preferred shortcut is not bound or already in use.\n'
+            printf '  Open Emocon from the applications menu or run %s%s/emocon --setup%s.\n' "${BOLD}" "$BIN_DIR" "${RESET}"
+        elif [ "${XDG_SESSION_TYPE:-}" = "wayland" ] && [ "$DOC_BRIDGE_READY" -eq 0 ]; then
+            printf '\n%s✓ Emocon is ready to use%s\n' "${BOLD}" "${RESET}"
+            printf '  1. Click inside a message or document.\n'
+            printf '  2. Press %sSuper+.%s, type %slaugh%s, and press %sEnter%s.\n\n' "${BOLD}" "${RESET}" "${BOLD}" "${RESET}" "${BOLD}" "${RESET}"
+            if [ "$DOC_IBUS_READY" -eq 1 ]; then
+                printf '  Text insertion:   IBus available\n'
+            else
+                printf '  Text insertion:   Copy, then Ctrl+V\n'
             fi
+            printf '  GIFs and images:  Copy, then Ctrl+V\n'
+            if [ "$DOC_SNIPS_BOUND" -eq 1 ]; then
+                printf '  Snips shortcut:   %sSuper+V%s (GNOME notification tray stays on Super+M)\n' "${BOLD}" "${RESET}"
+            fi
+            printf '\n  %sLog out and back in once to activate GNOME integration.%s\n' "${YELLOW}${BOLD}" "${RESET}"
+            printf '  You can keep using Emocon in the meantime.\n'
+        else
+            printf '\n%s✓ Emocon is ready%s\n' "${BOLD}" "${RESET}"
+            printf '  1. Click inside a message or document.\n'
+            printf '  2. Press %sSuper+.%s\n' "${BOLD}" "${RESET}"
+            printf '  3. Type %slaugh%s and press %sEnter%s.\n\n' "${BOLD}" "${RESET}" "${BOLD}" "${RESET}"
+            if [ "$DOC_SNIPS_BOUND" -eq 1 ]; then
+                printf '  %sSuper+V%s opens Snips & Clipboard.\n' "${BOLD}" "${RESET}"
+            fi
+            if [ "$DOC_CLIP_ON" -eq 1 ]; then
+                printf '  Clipboard history is on and stored locally.\n'
+            fi
+            printf '  Settings & shortcuts: %sCtrl+/%s\n' "${BOLD}" "${RESET}"
         fi
     else
-        printf '  • Run %semocon%s from your app menu or terminal\n' "${BOLD}" "${RESET}"
-        printf '  • Bind these two commands in your desktop shortcut settings (KDE / Hyprland / Sway / XFCE):\n'
+        printf '\n%s✓ Emocon installed%s\n' "${BOLD}" "${RESET}"
+        printf '  • Open Emocon from your applications menu or run %s%s/emocon%s\n' "${BOLD}" "$BIN_DIR" "${RESET}"
+        printf '  • Bind these commands in your desktop shortcut settings (KDE / Hyprland / Sway / XFCE):\n'
         printf '      %s%s/emocon-toggle%s           (toggle Emocon, e.g. Super+.)\n' "${BOLD}" "$BIN_DIR" "${RESET}"
         printf '      %s%s/emocon-toggle --snips%s   (open Snips & Clipboard, e.g. Super+V)\n' "${BOLD}" "$BIN_DIR" "${RESET}"
     fi
@@ -2060,7 +2092,7 @@ EOF
     if [ -x "$APP_DIR/install.sh" ]; then
         printf '  • Uninstall anytime: %s%s/install.sh --uninstall%s\n' "${DIM}" "$APP_DIR" "${RESET}"
     else
-        printf '  • Uninstall anytime: %stmp="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/%s/main/install.sh -o "$tmp" && bash "$tmp" --uninstall; rm -f "$tmp"%s\n' "${DIM}" "$REPO" "${RESET}"
+        printf '  • Uninstall anytime: %stmp="$(mktemp)" && curl -fsSL https://github.com/%s/releases/latest/download/install.sh -o "$tmp" && bash "$tmp" --uninstall; rm -f "$tmp"%s\n' "${DIM}" "$REPO" "${RESET}"
     fi
 }
 

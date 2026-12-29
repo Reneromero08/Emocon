@@ -1466,14 +1466,17 @@ static void on_gif_search_copied(bool ok, bool oversize, gsize written, gpointer
     if (alive && ok && written > 0) {
         char *eq = emocon_escape_tsv(job->query ? job->query : "");
         char *ec = emocon_escape_tsv(job->cursor ? job->cursor : "");
-        emocon_queue_cmdf(job->ctx, "GIF_ONLINE_PARSE\t%s\t%s\t%lu\t%d\t%s\t%s\t%lu",
-            job->provider, job->json_path, (unsigned long)job->search_seq, job->append ? 1 : 0, eq, ec, (unsigned long)job->cache_gen);
+        emocon_queue_cmdf(job->ctx, "GIF_ONLINE_PARSE\t%s\t%s\t%" PRIu64 "\t%d\t%s\t%s\t%" PRIu64,
+            job->provider, job->json_path, job->search_seq, job->append ? 1 : 0, eq, ec, job->cache_gen);
         g_free(eq);
         g_free(ec);
     } else {
         if (job->json_path) g_unlink(job->json_path);
         if (alive) {
-            handle_online_search_error(job->ctx, job->append, "Online GIF search failed — try again");
+            const char *pname = (job->provider && strcmp(job->provider, "giphy") == 0) ? "GIPHY" : "KLIPY";
+            char emsg[128];
+            snprintf(emsg, sizeof(emsg), "Couldn't reach %s. Your saved GIFs are still available.", pname);
+            handle_online_search_error(job->ctx, job->append, emsg);
         }
     }
     gif_search_job_free(job);
@@ -1489,13 +1492,14 @@ static void on_gif_search_sent(GObject *src, GAsyncResult *res, gpointer data) {
     guint status = job->msg ? soup_message_get_status(job->msg) : 0;
     if (err || !is || !alive || status != 200) {
         if (alive && !(err && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))) {
-            const char *msg = "Online GIF search failed — check connection";
+            const char *pname = (job->provider && strcmp(job->provider, "giphy") == 0) ? "GIPHY" : "KLIPY";
+            char msg[160];
             if (status == 401 || status == 403) {
-                msg = "API key rejected (HTTP 401/403) — check provider & key in Settings";
+                snprintf(msg, sizeof(msg), "%s rejected this API key (HTTP %u). Check Settings → GIFs & Clips.", pname, status);
             } else if (status == 429) {
-                msg = "API rate limit reached (HTTP 429) — try again shortly";
-            } else if (status >= 400) {
-                msg = "Online GIF provider returned an error — check Settings";
+                snprintf(msg, sizeof(msg), "%s rate limit reached (HTTP 429). Your saved GIFs are still available.", pname);
+            } else {
+                snprintf(msg, sizeof(msg), "Couldn't reach %s. Your saved GIFs are still available.", pname);
             }
             handle_online_search_error(job->ctx, job->append, msg);
         }

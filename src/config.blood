@@ -44,6 +44,7 @@ pub struct Config {
     pub clipboard_clear_on_startup: bool = false
     pub clipboard_auto_gif_url: bool = false
     pub clipboard_notice_seen: bool = false
+    pub gnome_login_tip_seen: bool = false
     pub clipboard_limit: u64 = 25
     pub gif_paste_mode: str = "file"
     pub gif_animate_mode: str = "visible"
@@ -208,7 +209,7 @@ pub fn sanitize_config(move cfg: Config) -> Config {
         if cfg.text_snippets.is_empty() {
             cfg.text_snippets = [TextSnippet {
                 title: "Step back",
-                text: "Lets take a step back, is there anything we're not seeing? What is the big picture?",
+                text: "Let's take a step back. What might we be missing? What's the bigger picture?",
                 category: "Prompts",
                 tags: ["prompt", "perspective", "review", "big picture"],
             }]

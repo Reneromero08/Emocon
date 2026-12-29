@@ -233,6 +233,7 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("clipboard_clear_on_startup="); b.push_str(if cfg.clipboard_clear_on_startup { "1\n" } else { "0\n" })
     b.push_str("clipboard_auto_gif_url="); b.push_str(if cfg.clipboard_auto_gif_url { "1\n" } else { "0\n" })
     b.push_str("clipboard_notice_seen="); b.push_str(if cfg.clipboard_notice_seen { "1\n" } else { "0\n" })
+    b.push_str("gnome_login_tip_seen="); b.push_str(if cfg.gnome_login_tip_seen { "1\n" } else { "0\n" })
     b.push_str("gif_paste_mode="); b.push_str(cfg.gif_paste_mode); b.push_str("\n")
     b.push_str("gif_animate_mode="); b.push_str(cfg.gif_animate_mode); b.push_str("\n")
     b.push_str("gif_restore_clipboard="); b.push_str(if cfg.gif_restore_clipboard { "1\n" } else { "0\n" })
@@ -846,6 +847,8 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         cfg.clipboard_auto_gif_url = (val == "1" || val == "true")
     } else if key == "clipboard_notice_seen" {
         cfg.clipboard_notice_seen = (val == "1" || val == "true")
+    } else if key == "gnome_login_tip_seen" {
+        cfg.gnome_login_tip_seen = (val == "1" || val == "true")
     } else if key == "gif_paste_mode" {
         cfg.gif_paste_mode = val.clone()
     } else if key == "gif_animate_mode" {

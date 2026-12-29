@@ -389,7 +389,32 @@ pub fn check_gnome_hotkey_bound() -> bool needs { std.sys.Process } {
     schema.push(":")
     schema.push(GNOME_KB_PERIOD)
     let out = run_prog3("gsettings", "get", schema, "command")
-    out.contains("emocon-toggle")
+    let bind = ascii_lower(run_prog3("gsettings", "get", schema, "binding"))
+    out.contains("emocon-toggle") && bind.contains("<super>period")
+}
+
+pub fn gnome_main_shortcut_status() -> str needs { std.sys.Process } {
+    let list_res = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+    if !list_res.ok {
+        return "unbound"
+    }
+    let has_per = list_res.out.contains(GNOME_KB_PERIOD)
+    let has_semi = list_res.out.contains(GNOME_KB_SEMICOLON)
+    let per_ok = false
+    if has_per {
+        let s = GNOME_KB_SCHEMA.clone(); s.push(":"); s.push(GNOME_KB_PERIOD)
+        let cmd = run_prog3("gsettings", "get", s, "command")
+        let bind = ascii_lower(run_prog3("gsettings", "get", s, "binding"))
+        per_ok = cmd.contains("emocon-toggle") && bind.contains("<super>period")
+    }
+    let semi_ok = false
+    if has_semi {
+        let s = GNOME_KB_SCHEMA.clone(); s.push(":"); s.push(GNOME_KB_SEMICOLON)
+        let cmd = run_prog3("gsettings", "get", s, "command")
+        let bind = ascii_lower(run_prog3("gsettings", "get", s, "binding"))
+        semi_ok = cmd.contains("emocon-toggle") && bind.contains("<super>semicolon")
+    }
+    if per_ok && semi_ok { "bound" } else if per_ok || semi_ok { "partial" } else { "unbound" }
 }
 
 pub fn check_gnome_snips_hotkey_bound() -> bool needs { std.sys.Process } {
@@ -403,6 +428,23 @@ pub fn check_gnome_snips_hotkey_bound() -> bool needs { std.sys.Process } {
     let cmd_out = run_prog3("gsettings", "get", schema, "command")
     let bind_out = ascii_lower(run_prog3("gsettings", "get", schema, "binding"))
     cmd_out.contains("emocon-toggle") && cmd_out.contains("--snips") && bind_out.contains("<super>v")
+}
+
+/// Inspects on-disk GNOME extension files and GNOME Shell's `disabled-extensions` setting without mutating anything.
+/// Returns: "not_installed" | "disabled" | "installed"
+pub fn gnome_bridge_disk_state() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let ext_dir = std.path.join(std.path.join(std.path.join(xdg_data_root(), "gnome-shell"), "extensions"), BRIDGE_UUID)
+    let has_meta = try { std.sys.Fs.exists(std.path.join(ext_dir, "metadata.json"))? } catch { std.sys.IoError { .. } => false }
+    if !has_meta {
+        return "not_installed"
+    }
+    if std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None {
+        let dis = run_prog_checked3("gsettings", "get", "org.gnome.shell", "disabled-extensions")
+        if dis.ok && dis.out.contains(BRIDGE_UUID) {
+            return "disabled"
+        }
+    }
+    "installed"
 }
 
 @derive(std.Json)

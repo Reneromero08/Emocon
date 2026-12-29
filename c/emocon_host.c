@@ -256,6 +256,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->clipboard_clear_on_startup = false;
     ctx->clipboard_auto_gif_url = false;
     ctx->clipboard_notice_seen = false;
+    ctx->gnome_login_tip_seen = false;
     snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "file");
     snprintf(ctx->gif_animate_mode, sizeof(ctx->gif_animate_mode), "visible");
     ctx->gif_restore_clipboard = true;
@@ -307,6 +308,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "clipboard_clear_on_startup") == 0) ctx->clipboard_clear_on_startup = (strcmp(v, "1") == 0);
         else if (strcmp(k, "clipboard_auto_gif_url") == 0) ctx->clipboard_auto_gif_url = (strcmp(v, "1") == 0);
         else if (strcmp(k, "clipboard_notice_seen") == 0) ctx->clipboard_notice_seen = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "gnome_login_tip_seen") == 0) ctx->gnome_login_tip_seen = (strcmp(v, "1") == 0);
         else if (strcmp(k, "gif_paste_mode") == 0) snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "%s", v);
         else if (strcmp(k, "gif_animate_mode") == 0) snprintf(ctx->gif_animate_mode, sizeof(ctx->gif_animate_mode), "%s", v);
         else if (strcmp(k, "gif_restore_clipboard") == 0) ctx->gif_restore_clipboard = (strcmp(v, "1") == 0);
@@ -495,16 +497,16 @@ static bool copy_text_fallback(AppCtx *ctx, const char *text) {
         copied = true;
     }
 #ifdef __APPLE__
-    const char *copied_msg = "Copied to clipboard — press Cmd+V";
-    const char *notify_body = "Press Cmd+V to paste";
+    const char *copied_msg = "Copied. Press Cmd+V to paste.";
+    const char *notify_body = "Press Cmd+V to paste.";
 #else
     bool legacy_bridge = emocon_bridge_is_legacy();
     const char *copied_msg = legacy_bridge
-        ? "Copied — log out & back in to activate updated GNOME bridge"
-        : "Copied to clipboard — press Ctrl+V";
+        ? "Copied. Log out & back in once to activate updated GNOME bridge."
+        : "Copied. Press Ctrl+V to paste.";
     const char *notify_body = legacy_bridge
-        ? "Press Ctrl+V · log out & back in to activate updated GNOME bridge"
-        : "Press Ctrl+V to paste";
+        ? "Press Ctrl+V · log out & back in once to activate updated GNOME bridge."
+        : "Press Ctrl+V to paste.";
 #endif
     if (ctx && ctx->footer_label) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label),
@@ -1294,13 +1296,14 @@ bool emocon_finish_clipboard_paste_delivery_for_target(
         if (should_close) schedule_post_paste_close(ctx);
         return true;
     }
+    const char *fb_msg = emocon_bridge_is_legacy()
+        ? "Copied. Log out & back in once to activate updated GNOME bridge."
+        : (copied_msg ? copied_msg : "Your selection is on the clipboard. Paste it with " EMOCON_PASTE_KEY ".");
     if (ctx->footer_label) {
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label),
-            emocon_bridge_is_legacy()
-                ? "Copied — log out & back in to activate updated GNOME bridge"
-                : copied_msg);
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), fb_msg);
     }
     if (should_close && ctx->keep_in_background) {
+        send_desktop_notification("Emocon — Copied to clipboard", fb_msg);
         emocon_hide_or_quit(ctx);
         return false;
     }
@@ -2160,12 +2163,38 @@ static GtkWidget *make_card_action_icon(
     return b;
 }
 
-static void append_empty_gif_notice(AppCtx *ctx, GtkWidget *dest, GtkWidget *masonry) {
+static void append_empty_gif_notice(AppCtx *ctx, GtkWidget *dest, GtkWidget *masonry, const char *sec_kind) {
     if (!ctx || !dest) return;
     if (masonry) gtk_box_remove(GTK_BOX(dest), masonry);
-    const char *msg = "Drop .gif files here or click + Add (file or URL)";
-    if (ctx->query[0] != '\0') msg = "No saved GIFs match your search";
-    else if (strcmp(ctx->active_cat, "Favorites") == 0) msg = "No favorite GIFs yet — pin any GIF with ★";
+    const char *msg = "Drop a GIF here or choose + Add. Your collection works offline.";
+    if (sec_kind && strcmp(sec_kind, "gif_trash") == 0) {
+        msg = "Trash is empty. Deleted GIFs stay here (up to 25) so you can restore them.";
+    } else if (ctx->query[0] != '\0') {
+        msg = "No saved GIFs match your search.";
+    } else if (strcmp(ctx->active_cat, "Favorites") == 0) {
+        msg = "No favorite GIFs yet — pin any GIF with ★.";
+    }
+    GtkWidget *lbl = gtk_label_new(msg);
+    gtk_widget_add_css_class(lbl, "emocon-gif-empty");
+    gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
+    gtk_label_set_justify(GTK_LABEL(lbl), GTK_JUSTIFY_CENTER);
+    gtk_box_append(GTK_BOX(dest), lbl);
+}
+
+static void append_empty_section_notice(AppCtx *ctx, GtkWidget *dest, GtkWidget *grid, const char *sec_kind) {
+    if (!ctx || !dest || !sec_kind) return;
+    const char *msg = NULL;
+    if (strcmp(sec_kind, "snippet") == 0) {
+        msg = "Save text you type often. Choose + Add to create your first snippet.";
+    } else if (strcmp(sec_kind, "clip") == 0) {
+        msg = ctx->clipboard_enabled
+            ? "Copy some text or an image to see it here."
+            : "History is off. Enable it in Settings → GIFs & Clips.";
+    } else if (strcmp(sec_kind, "trash") == 0) {
+        msg = "Trash is empty. Deleted items stay here (up to 25) so you can restore them.";
+    }
+    if (!msg) return;
+    if (grid) gtk_box_remove(GTK_BOX(dest), grid);
     GtkWidget *lbl = gtk_label_new(msg);
     gtk_widget_add_css_class(lbl, "emocon-gif-empty");
     gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
@@ -2181,11 +2210,14 @@ typedef struct {
     GtkWidget *cur_grid;
     GtkWidget *cur_masonry;
     GtkWidget *cur_gif_dest;
+    GtkWidget *cur_sec_dest;
     GtkWidget *m_cols[8];
     int m_col_h[8];
     int m_ncols;
     int m_col_w;
     int cur_gif_count;
+    int cur_sec_items;
+    int total_items;
     bool cur_is_gif_sec;
     bool cur_sec_in_main;
     char cur_sec_kind[32];
@@ -2215,9 +2247,12 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
     GtkWidget *cur_grid = st->cur_grid;
     GtkWidget *cur_masonry = st->cur_masonry;
     GtkWidget *cur_gif_dest = st->cur_gif_dest;
+    GtkWidget *cur_sec_dest = st->cur_sec_dest;
     int m_ncols = st->m_ncols;
     int m_col_w = st->m_col_w;
     int cur_gif_count = st->cur_gif_count;
+    int cur_sec_items = st->cur_sec_items;
+    int total_items = st->total_items;
     bool cur_is_gif_sec = st->cur_is_gif_sec;
     bool cur_sec_in_main = st->cur_sec_in_main;
     int col = st->col, row = st->row, max_col = st->max_col;
@@ -2243,12 +2278,16 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 }
             }
             if (cur_is_gif_sec && cur_gif_count == 0 && strcmp(ctx->page, "gifs") == 0) {
-                append_empty_gif_notice(ctx, cur_gif_dest, cur_masonry);
+                append_empty_gif_notice(ctx, cur_gif_dest, cur_masonry, st->cur_sec_kind);
+            } else if (cur_grid && cur_sec_items == 0 && cur_sec_dest) {
+                append_empty_section_notice(ctx, cur_sec_dest, cur_grid, st->cur_sec_kind);
             }
             cur_grid = NULL;
             cur_masonry = NULL;
             cur_gif_dest = NULL;
+            cur_sec_dest = NULL;
             cur_gif_count = 0;
+            cur_sec_items = 0;
             cur_is_gif_sec = false;
 
             char *p1 = line + 2;
@@ -2415,10 +2454,11 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 }
                 gtk_box_append(GTK_BOX(dest), cur_masonry);
                 cur_gif_dest = dest;
-                cur_is_gif_sec = (strcmp(skind, "gif") == 0);
+                cur_is_gif_sec = (strcmp(skind, "gif") == 0 || strcmp(skind, "gif_trash") == 0);
                 continue;
             }
 
+            cur_sec_dest = dest;
             cur_grid = gtk_grid_new();
             gtk_grid_set_column_homogeneous(GTK_GRID(cur_grid), TRUE);
             gtk_grid_set_row_homogeneous(GTK_GRID(cur_grid), TRUE);
@@ -2549,6 +2589,7 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 gtk_box_append(GTK_BOX(st->m_cols[best_c]), card);
                 st->m_col_h[best_c] += th + 8;
                 cur_gif_count++;
+                total_items++;
                 if (append_nav && ctx->nav_cells) {
                     g_ptr_array_add(ctx->nav_cells, card);
                 }
@@ -2759,6 +2800,8 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 }
                 col += span;
                 if (col > max_col) max_col = col;
+                cur_sec_items++;
+                total_items++;
                 continue;
             } else if (strcmp(kind, "snippet") == 0 || strcmp(kind, "snippet_img") == 0) {
                 btn = gtk_button_new();
@@ -2819,14 +2862,19 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
             gtk_grid_attach(GTK_GRID(cur_grid), btn, col, row, span, 1);
             col += span;
             if (col > max_col) max_col = col;
+            cur_sec_items++;
+            total_items++;
             if (cur_sec_in_main) items_done++;
             if (max_items > 0 && items_done >= max_items && cur_sec_in_main && !cur_is_gif_sec && st->cursor && *st->cursor) {
                 st->cur_grid = cur_grid;
                 st->cur_masonry = cur_masonry;
                 st->cur_gif_dest = cur_gif_dest;
+                st->cur_sec_dest = cur_sec_dest;
                 st->m_ncols = m_ncols;
                 st->m_col_w = m_col_w;
                 st->cur_gif_count = cur_gif_count;
+                st->cur_sec_items = cur_sec_items;
+                st->total_items = total_items;
                 st->cur_is_gif_sec = cur_is_gif_sec;
                 st->cur_sec_in_main = cur_sec_in_main;
                 st->col = col;
@@ -2845,8 +2893,17 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
         }
     }
     if (cur_is_gif_sec && cur_gif_count == 0 && strcmp(ctx->page, "gifs") == 0) {
-        append_empty_gif_notice(ctx, cur_gif_dest, cur_masonry);
+        append_empty_gif_notice(ctx, cur_gif_dest, cur_masonry, st->cur_sec_kind);
+    } else if (cur_grid && cur_sec_items == 0 && cur_sec_dest) {
+        append_empty_section_notice(ctx, cur_sec_dest, cur_grid, st->cur_sec_kind);
+    } else if (main_target && ctx->query[0] != '\0' && total_items == 0 && !ctx->gif_online_box) {
+        GtkWidget *nlbl = gtk_label_new("No matches. Try a shorter word or clear your filters.");
+        gtk_widget_add_css_class(nlbl, "emocon-gif-empty");
+        gtk_label_set_wrap(GTK_LABEL(nlbl), TRUE);
+        gtk_label_set_justify(GTK_LABEL(nlbl), GTK_JUSTIFY_CENTER);
+        gtk_box_append(GTK_BOX(main_target), nlbl);
     }
+    st->total_items = total_items;
     return true;
 }
 
@@ -5025,7 +5082,7 @@ uint64_t emocon_host_open(
 
     /* Search entry */
     ctx->search_entry = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), "Search emojis, GIFs, symbols, snips");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), "Search (e.g. laugh, fire, shrug)");
     gtk_entry_set_icon_from_icon_name(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_PRIMARY, "edit-find-symbolic");
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_PRIMARY, FALSE);
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, TRUE);
@@ -5100,9 +5157,34 @@ uint64_t emocon_host_open(
     /* Footer + corner resize grip */
     GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(footer, "emocon-footer");
-    const char *init_footer = (ctx->config_read_only && ctx->config_recovery_msg && ctx->config_recovery_msg[0])
-        ? ctx->config_recovery_msg
-        : "Ctrl+Arrows to move · Enter to pick · Right-click for more";
+    const char *init_footer = "Ctrl+Arrows to move · Enter to pick · Right-click for more";
+    if (ctx->config_read_only && ctx->config_recovery_msg && ctx->config_recovery_msg[0]) {
+        init_footer = ctx->config_recovery_msg;
+    }
+#ifdef __linux__
+    else if (!getenv("EMOCON_SELFTEST") && getenv("WAYLAND_DISPLAY") && !ctx->gnome_login_tip_seen) {
+        const char *desk = getenv("XDG_CURRENT_DESKTOP");
+        if (desk && (strstr(desk, "GNOME") || strstr(desk, "gnome"))) {
+            const char *xdg_d = getenv("XDG_DATA_HOME");
+            char *ext_meta = (xdg_d && xdg_d[0])
+                ? g_build_filename(xdg_d, "gnome-shell", "extensions", "emocon-bridge@emocon", "metadata.json", NULL)
+                : g_build_filename(g_get_home_dir(), ".local", "share", "gnome-shell", "extensions", "emocon-bridge@emocon", "metadata.json", NULL);
+            if (g_file_test(ext_meta, G_FILE_TEST_EXISTS)) {
+                uint64_t bc = emocon_host_check_bridge_ready();
+                if ((bc & 8ULL) != 0) {
+                    /* Bridge is already active (v2): auto-dismiss login tip silently */
+                    ctx->gnome_login_tip_seen = true;
+                    emocon_set_setting(ctx, "gnome_login_tip_seen", "1");
+                } else {
+                    init_footer = "Log out & back in once for GNOME auto-paste (IBus/Ctrl+V works now)";
+                    ctx->gnome_login_tip_seen = true;
+                    emocon_set_setting(ctx, "gnome_login_tip_seen", "1");
+                }
+            }
+            g_free(ext_meta);
+        }
+    }
+#endif
     ctx->footer_label = gtk_label_new(init_footer);
     gtk_widget_add_css_class(ctx->footer_label, "emocon-footer-label");
     gtk_label_set_xalign(GTK_LABEL(ctx->footer_label), 0.0f);

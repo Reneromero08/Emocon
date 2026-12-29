@@ -1107,8 +1107,14 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     GtkWidget *key_page = make_settings_tab_scroll(ctx, &key_root);
 
     static const struct { const char *desc; const char *keys; } ROWS[] = {
+#ifdef _WIN32
+        { "Toggle Emocon",          "Win + Shift + ." },
+#elif defined(__APPLE__)
+        { "Paste fallback",         "Cmd + V" },
+#else
         { "Toggle Emocon",          "Super + . / ;" },
         { "Open Snips & Clipboard", "Super + V" },
+#endif
         { "Move selection",         "Ctrl + Arrows" },
         { "Insert & close",         "Enter" },
         { "Insert (stay / invert)", "Shift + Enter" },
@@ -1125,6 +1131,27 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     GtkWidget *kcard = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
     gtk_widget_add_css_class(kcard, "emocon-settings-card");
     gtk_widget_add_css_class(kcard, "emocon-shortcuts-card");
+#ifdef _WIN32
+    {
+        int hst = emocon_bridge_hotkey_status();
+        const char *hmsg = (hst == 2)
+            ? "Win+Shift+. could not register (used by another app)"
+            : (hst == 1 ? "Win+Shift+. active while Emocon is running" : "Win+Shift+. toggles Emocon while running");
+        GtkWidget *hlbl = gtk_label_new(hmsg);
+        gtk_widget_add_css_class(hlbl, "emocon-setting-desc");
+        gtk_label_set_xalign(GTK_LABEL(hlbl), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(hlbl), TRUE);
+        gtk_box_append(GTK_BOX(kcard), hlbl);
+    }
+#elif defined(__APPLE__)
+    {
+        GtkWidget *mlbl = gtk_label_new("macOS support is experimental · Emocon copies items for Cmd+V paste.");
+        gtk_widget_add_css_class(mlbl, "emocon-setting-desc");
+        gtk_label_set_xalign(GTK_LABEL(mlbl), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(mlbl), TRUE);
+        gtk_box_append(GTK_BOX(kcard), mlbl);
+    }
+#endif
     for (size_t i = 0; i < sizeof(ROWS) / sizeof(ROWS[0]); i++) {
         GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         GtkWidget *dlbl = gtk_label_new(ROWS[i].desc);

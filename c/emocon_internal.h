@@ -247,6 +247,7 @@ typedef struct {
     bool clipboard_clear_on_startup;
     bool clipboard_auto_gif_url;
     bool clipboard_notice_seen;
+    bool gnome_login_tip_seen;
     char gif_paste_mode[16];
     char gif_animate_mode[16];
     bool gif_restore_clipboard;

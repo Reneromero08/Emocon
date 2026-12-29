@@ -276,7 +276,7 @@ test "config_sanitization_corruption_recovery_and_snippets_lifecycle" {
         assert clean.emoji_tones.lookup("1F44F") is .None
         assert clean.seeded_default_snippets
         assert clean.text_snippets.len() == 1
-        assert clean.text_snippets[0].text == "Lets take a step back, is there anything we're not seeing? What is the big picture?"
+        assert clean.text_snippets[0].text == "Let's take a step back. What might we be missing? What's the bigger picture?"
 
         // Negative window coordinates roundtrip through disk & encode_config_kv
         let kv = encode_config_kv(clean)
@@ -2112,11 +2112,11 @@ test "blood_placement_formatting_system_and_repo_checks" {
         assert format_gif_footer_text("Wave", 320, 240, "120 KB", true) == "In Trash (Wave · 120 KB) · Restore or Delete forever"
         assert format_gif_footer_text("", 160, 100, "", false) == "GIF · Click to place · Drag to drop"
         let (svk, svp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "VIEW\tsnippets\tAll\t\t0"))
-        assert format_byte_size(cfg.text_snippets[0].text.len()) == "83 B"
+        assert format_byte_size(cfg.text_snippets[0].text.len()) == "76 B"
         let exp_meta_b = std.bytes.Bytes.with_capacity(24)
         exp_meta_b.push_str("Prompts")
         exp_meta_b.push_byte(31u8)
-        exp_meta_b.push_str("83 B")
+        exp_meta_b.push_str("76 B")
         let exp_meta = try { exp_meta_b.to_str()? } catch { std.Malformed { .. } => "" }
         assert svk == "VIEW" && svp.contains(exp_meta)
 
@@ -3321,6 +3321,32 @@ test "gif_provider_credential_isolation_and_backup_stripping" {
         assert cfg.klipy_api_key == "SYNTH_KLIPY_KEY_222"
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "seeded_snippet_copy_and_doctor_index_status_helpers" {
+    provide { std.sys.Host } {
+        // 1. Default seeded snippet has corrected copy for brand-new profiles
+        let fresh = sanitize_config(Config {})
+        assert fresh.text_snippets.len() == 1
+        assert fresh.text_snippets[0].title == "Step back"
+        assert fresh.text_snippets[0].text == "Let's take a step back. What might we be missing? What's the bigger picture?"
+
+        // Existing user snippets are never overwritten by seeding
+        let existing = sanitize_config(Config {
+            text_snippets: [TextSnippet { title: "Mine", text: "Keep exact", category: "Work" }],
+        })
+        assert existing.text_snippets.len() == 1 && existing.text_snippets[0].title == "Mine"
+
+        // 2. gnome_login_tip_seen & clipboard_notice_seen roundtrip cleanly in config KV
+        let kv0 = try { encode_config_kv(fresh).to_str()? } catch { std.Malformed { .. } => "" }
+        assert kv0.contains("clipboard_notice_seen=0\n")
+        assert kv0.contains("gnome_login_tip_seen=0\n")
+        apply_setting(mut fresh, "clipboard_notice_seen", "1")
+        apply_setting(mut fresh, "gnome_login_tip_seen", "1")
+        let kv1 = try { encode_config_kv(fresh).to_str()? } catch { std.Malformed { .. } => "" }
+        assert kv1.contains("clipboard_notice_seen=1\n")
+        assert kv1.contains("gnome_login_tip_seen=1\n")
     }
 }
 
