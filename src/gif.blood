@@ -718,28 +718,33 @@ pub fn read_gif_index_checked(dir: str) -> GifIndexLoad needs { std.sys.Fs } {
     let existing_refs: u64 = 0
     let missing_refs: u64 = 0
     let clean_items: Vec<GifItem> = []
+    let live_trash: Vec<GifItem> = []
     for g in decoded.items {
         if !is_hex16(g.id) || !seen_items.insert(g.id.clone()) {
             return GifIndexLoad { state: .Malformed }
         }
         let nm = g.id.clone(); nm.push(".gif")
-        if disk_payloads.contains(nm) { existing_refs += 1 } else { missing_refs += 1 }
-        let cc = sanitize_gif_category(g.category)
-        if cc == g.category {
-            clean_items.push(g.clone())
+        if disk_payloads.contains(nm) {
+            existing_refs += 1
+            let cc = sanitize_gif_category(g.category)
+            if cc == g.category {
+                clean_items.push(g.clone())
+            } else {
+                clean_items.push(GifItem {
+                    id: g.id.clone(),
+                    title: g.title.clone(),
+                    category: cc,
+                    tags: g.tags.clone(),
+                    width: g.width,
+                    height: g.height,
+                    bytes: g.bytes,
+                    pinned: g.pinned,
+                    source_url: g.source_url.clone(),
+                    use_count: g.use_count,
+                })
+            }
         } else {
-            clean_items.push(GifItem {
-                id: g.id.clone(),
-                title: g.title.clone(),
-                category: cc,
-                tags: g.tags.clone(),
-                width: g.width,
-                height: g.height,
-                bytes: g.bytes,
-                pinned: g.pinned,
-                source_url: g.source_url.clone(),
-                use_count: g.use_count,
-            })
+            missing_refs += 1
         }
     }
     for t in decoded.trash {
@@ -747,12 +752,18 @@ pub fn read_gif_index_checked(dir: str) -> GifIndexLoad needs { std.sys.Fs } {
             return GifIndexLoad { state: .Malformed }
         }
         let nm = t.id.clone(); nm.push(".gif")
-        if disk_payloads.contains(nm) { existing_refs += 1 } else { missing_refs += 1 }
+        if disk_payloads.contains(nm) {
+            existing_refs += 1
+            live_trash.push(t.clone())
+        } else {
+            missing_refs += 1
+        }
     }
     if existing_refs == 0 && !disk_payloads.is_empty() {
         return GifIndexLoad { state: .Malformed }
     }
     decoded.items = move clean_items
+    decoded.trash = move live_trash
     GifIndexLoad {
         state: .Valid,
         index: move decoded,
@@ -762,6 +773,24 @@ pub fn read_gif_index_checked(dir: str) -> GifIndexLoad needs { std.sys.Fs } {
 
 pub fn inspect_gif_index(dir: str) -> IndexLoadState needs { std.sys.Fs } {
     read_gif_index_checked(dir).state
+}
+
+fn is_valid_content_addressed_gif_payload(full: str, nm: str) -> bool needs { std.sys.Fs } {
+    if !is_hex_payload_filename(nm, ".gif") {
+        return false
+    }
+    // Fail closed if unreadable: never delete a file whose validity cannot be disproved!
+    let raw = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => return true }
+    if raw.is_empty() || raw.len() > MAX_GIF_FILE_BYTES {
+        return false
+    }
+    let stem_b = std.bytes.Bytes.with_capacity(16)
+    for i in 0..16 { stem_b.push_byte(nm.byte(i)) }
+    let stem = try { stem_b.to_str()? } catch { std.Malformed { .. } => return false }
+    if fnv1a_hex(raw.view_of()) != stem {
+        return false
+    }
+    is_valid_gif_structure(raw.view_of()) is .Some(_)
 }
 
 pub fn prune_orphan_gif_files(dir: str, idx: GifIndex) -> u64 needs { std.sys.Fs } {
@@ -784,9 +813,15 @@ pub fn prune_orphan_gif_files(dir: str, idx: GifIndex) -> u64 needs { std.sys.Fs
             continue
         }
         let nm = ent.name
-        let is_managed = is_hex_payload_filename(nm, ".gif") || is_managed_gif_temp_filename(nm)
-        if is_managed && !tracked.contains(nm) {
+        let is_tmp = is_managed_gif_temp_filename(nm)
+        let is_hex = is_hex_payload_filename(nm, ".gif")
+        if (is_tmp || is_hex) && !tracked.contains(nm) {
             let full = std.path.join(dir, nm)
+            // Preserve valid content-addressed GIF payloads (protects subset-restored indexes
+            // AND prior generations across restarts — Gate 5 / P2-6)!
+            if is_hex && is_valid_content_addressed_gif_payload(full, nm) {
+                continue
+            }
             let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
             if ok { removed += 1 }
         }
@@ -806,7 +841,7 @@ pub fn is_managed_gif_temp_path(dir: str, p: str) -> bool needs { std.sys.Fs } {
         return false
     }
     let par = try { std.path.parent(p)? } catch { std.NotFound { .. } => return false }
-    paths_refer_to_same_target(par, dir)
+    dirs_strictly_same_for_cleanup(par, dir)
 }
 
 fn is_managed_gif_search_filename(nm: str) -> bool {
@@ -836,7 +871,7 @@ pub fn is_managed_gif_search_path(cache_dir: str, p: str) -> bool needs { std.sy
         return false
     }
     let par = try { std.path.parent(p)? } catch { std.NotFound { .. } => return false }
-    paths_refer_to_same_target(par, cache_dir)
+    dirs_strictly_same_for_cleanup(par, cache_dir)
 }
 
 /// Complete generated GIF thumbnail grammar (`emocon_thumb_<id>.gif`, matching `c/emocon_gif.c`).
@@ -1062,6 +1097,7 @@ pub struct GifIngestOutcome {
     pub id: str = ""
     pub added_new: bool = false
     pub err_msg: str = ""
+    pub index_write_outcome: AtomicWriteOutcome = .Committed
 }
 
 pub fn ingest_gif_file_checked(
@@ -1106,12 +1142,10 @@ pub fn ingest_gif_file_checked(
             err_msg: "GIF Vault index needs repair before saving new GIFs — existing files are safe; use Settings → System → Rebuild GIF index",
         }
     }
-    // Single-read defensive reload (P1-A): if in-memory `idx` is empty while on-disk index.json is
-    // Valid and non-empty, adopt the already-decoded index directly (zero second read, zero pruning!).
-    if (pre.state is .Valid) && idx.items.is_empty() && idx.trash.is_empty() {
-        if !pre.index.items.is_empty() || !pre.index.trash.is_empty() {
-            idx = move pre.index
-        }
+    // Unconditional single-read disk authority (P1-2): whenever a Valid disk index exists,
+    // adopt it BEFORE mutating so stale non-empty memory NEVER overwrites newer disk state!
+    if pre.state is .Valid {
+        idx = move pre.index
     }
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch {
         std.sys.IoError { .. } => return GifIngestOutcome {
@@ -1215,7 +1249,7 @@ pub fn ingest_gif_file_checked(
     }
     idx.trash = move kept_trash
     match write_gif_index_staged(dir, idx) {
-        .Committed => GifIngestOutcome { ok: true, id: id, added_new: !existed },
+        .Committed => GifIngestOutcome { ok: true, id: id, added_new: !existed, index_write_outcome: .Committed },
         .FailedBeforePublish => {
             idx.items = move prev_items
             idx.trash = move prev_trash
@@ -1226,6 +1260,7 @@ pub fn ingest_gif_file_checked(
             GifIngestOutcome {
                 ok: false,
                 err_msg: "Couldn't save GIF to vault index — check disk space or permissions",
+                index_write_outcome: .FailedBeforePublish,
             }
         },
         .PublishedSyncDirFailed => {
@@ -1233,11 +1268,12 @@ pub fn ingest_gif_file_checked(
             let rec = read_gif_index_checked(dir)
             if rec.state is .Valid {
                 idx = move rec.index
-                GifIngestOutcome { ok: true, id: id, added_new: !existed }
+                GifIngestOutcome { ok: true, id: id, added_new: !existed, index_write_outcome: .PublishedSyncDirFailed }
             } else {
                 GifIngestOutcome {
                     ok: false,
                     err_msg: "GIF saved, but vault index sync could not be verified — existing files preserved",
+                    index_write_outcome: .PublishedSyncDirFailed,
                 }
             }
         },

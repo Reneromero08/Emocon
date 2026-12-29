@@ -113,14 +113,23 @@ fn rollback_doctor_file(p: str, snap: DoctorFileSnap, expected_generated: Vec<u8
     match snap {
         .Present { bytes, mode } => {
             let cur_opt = try { Option.Some(std.sys.Fs.read(p)?) } catch { std.sys.IoError { .. } => .None }
-            let needs_restore = if cur_opt is .Some(cur) { cur != bytes } else { true }
-            if needs_restore {
-                let wr_ok = try { std.sys.Fs.write(p, bytes)?; true } catch { std.sys.IoError { .. } => false }
-                if !wr_ok {
-                    let wm = "emocon: warning: failed to restore '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
+            if cur_opt is .Some(cur) {
+                if cur == bytes {
+                    return
+                }
+                // Only overwrite if Emocon itself wrote `expected_generated` (P2-2)!
+                // If an external concurrent customization changed the file, preserve it and warn!
+                if !expected_generated.is_empty() && cur != expected_generated {
+                    let wm = "emocon: warning: preserving concurrent modification in '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
                     write_stderr_line(wm)
                     return
                 }
+            }
+            let wr_ok = try { std.sys.Fs.write(p, bytes)?; true } catch { std.sys.IoError { .. } => false }
+            if !wr_ok {
+                let wm = "emocon: warning: failed to restore '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
+                write_stderr_line(wm)
+                return
             }
             let perm_s = octal_perm_str(mode, fallback_mode)
             let chmod_c = std.sys.command("chmod"); std.sys.arg(mut chmod_c, perm_s); std.sys.arg(mut chmod_c, p)
