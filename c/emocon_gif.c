@@ -1091,7 +1091,7 @@ static gboolean prune_stale_gif_dl_target_cb(gpointer key, gpointer value, gpoin
     return (!v || v->show_gen != cur_gen) ? TRUE : FALSE;
 }
 
-static uint64_t stash_gif_dl_target(AppCtx *ctx, uint64_t target_token, uint64_t show_gen) {
+uint64_t emocon_gif_stash_dl_target(AppCtx *ctx, uint64_t target_token, uint64_t show_gen) {
     if (!ctx) return 0;
     if (!ctx->gif_dl_targets) {
         ctx->gif_dl_targets = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
@@ -1211,7 +1211,7 @@ static void on_gif_url_copied(bool ok, bool oversize, gsize written, gpointer da
         && job->ctx->win && gtk_widget_get_visible(job->ctx->win)
         && job->deliver_gen == job->ctx->show_generation;
     if (can_deliver) {
-        uint64_t dl_req_id = stash_gif_dl_target(job->ctx, job->target_token, job->deliver_gen);
+        uint64_t dl_req_id = emocon_gif_stash_dl_target(job->ctx, job->target_token, job->deliver_gen);
         /* Place mandatory dl_req_id FIRST and reject oversized commands before queuing so
          * transport truncation can NEVER strip dl_req_id and convert tracked delivery to untracked! */
         char *cmd = g_strdup_printf("GIF_IMPORT_AND_PICK\t%" PRIu64 "\t%d\t1\t%s\t%s\t%s\t%s\t%s",

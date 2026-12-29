@@ -157,12 +157,111 @@ jobs:
           tar -xzf "$T_RUN/emocon-linux-x86_64.tar.gz" -C "$T_RUN/extracted"
           (cd /tmp && HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 "$T_RUN/extracted/emocon/emocon-blood" --doctor --json | grep -q '"catalog_ok":true')
           (cd /tmp && HOME="$T_HOME" EMOCON_SELFTEST=1 "$T_RUN/extracted/emocon/emocon-blood" --selftest --query laugh | grep -q '"result_count":[1-9]')
-          # Without explicit --local, installer MUST NEVER silently select adjacent local payload!
-          if HOME="$T_HOME" EMOCON_APP_DIR="$T_RUN/no_auto_local" EMOCON_NO_GSETTINGS=1 \
-              EMOCON_REPO="invalid/nonexistent-emocon-test-repo" bash "$T_RUN/extracted/emocon/install.sh" --no-shortcuts >/dev/null 2>&1; then
-            echo "FAIL: installer selected local payload without explicit --local" >&2; exit 1
+          # Controlled online-bootstrap proof in a BRAND-NEW fresh HOME (zero pre-existing ~/.local/bin/emocon!):
+          # Proves: (a) omitting --local ALWAYS enters remote download (never selects adjacent local tarball),
+          #         (b) valid remote SHA256SUMS.txt succeeds, (c) tampered SHA256SUMS.txt fails closed!
+          T_FRESH_HOME="$T_RUN/fresh_remote_home"
+          T_MOCK_BIN="$T_RUN/mock_curl_bin"
+          mkdir -p "$T_FRESH_HOME" "$T_MOCK_BIN"
+          TAR_SHA="$(sha256sum "$T_RUN/emocon-linux-x86_64.tar.gz" | awk '{print $1}')"
+          printf '%s  emocon-linux-x86_64.tar.gz\n' "$TAR_SHA" > "$T_RUN/SHA256SUMS.good.txt"
+          printf '0000000000000000000000000000000000000000000000000000000000000000  emocon-linux-x86_64.tar.gz\n' > "$T_RUN/SHA256SUMS.bad.txt"
+          cat > "$T_MOCK_BIN/curl" <<'MOCKEOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          printf '%s\n' "$*" >> "$MOCK_CURL_LOG"
+          [ "${MOCK_CURL_MODE:-fail}" = "fail" ] && exit 22
+          out="" url=""
+          while [ "$#" -gt 0 ]; do
+            case "$1" in
+              -o) out="$2"; shift 2 ;;
+              -w) shift 2 ;;
+              -*) shift ;;
+              *) url="$1"; shift ;;
+            esac
+          done
+          case "$url" in
+            */releases/latest)
+              printf 'https://github.com/Reneromero08/Emocon/releases/tag/v2.1.2'
+              ;;
+            */emocon-linux-x86_64.tar.gz)
+              cp "$MOCK_TAR" "$out"
+              ;;
+            */SHA256SUMS.txt)
+              if [ "$MOCK_CURL_MODE" = "tampered" ]; then cp "$MOCK_SUMS_BAD" "$out"; else cp "$MOCK_SUMS_GOOD" "$out"; fi
+              ;;
+            *) exit 22 ;;
+          esac
+          MOCKEOF
+          chmod +x "$T_MOCK_BIN/curl"
+          # (a) Without --local, even when run directly inside extracted tarball dir, MUST hit remote curl and fail closed!
+          MOCK_LOG="$T_RUN/mock_curl.log"
+          : > "$MOCK_LOG"
+          if (cd "$T_RUN/extracted/emocon" && PATH="$T_MOCK_BIN:$PATH" HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 \
+              MOCK_CURL_MODE=fail MOCK_CURL_LOG="$MOCK_LOG" bash ./install.sh --no-shortcuts >"$T_RUN/rem_fail.log" 2>&1); then
+            echo "FAIL: installer selected adjacent local payload without explicit --local!" >&2; exit 1
           fi
-          test ! -e "$T_RUN/no_auto_local/current"
+          grep -q "releases/latest" "$MOCK_LOG"
+          test ! -e "$T_FRESH_HOME/.local/share/emocon-app/current"
+          # (b) Tampered remote SHA-256 MUST fail closed and leave no active install!
+          if (cd "$T_RUN/extracted/emocon" && PATH="$T_MOCK_BIN:$PATH" HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 \
+              MOCK_CURL_MODE=tampered MOCK_CURL_LOG="$MOCK_LOG" MOCK_TAR="$T_RUN/emocon-linux-x86_64.tar.gz" \
+              MOCK_SUMS_BAD="$T_RUN/SHA256SUMS.bad.txt" bash ./install.sh --no-shortcuts >"$T_RUN/rem_bad.log" 2>&1); then
+            echo "FAIL: tampered remote SHA-256 succeeded!" >&2; exit 1
+          fi
+          grep -q "SHA-256 verification failed" "$T_RUN/rem_bad.log"
+          test ! -e "$T_FRESH_HOME/.local/share/emocon-app/current"
+          # (c) Valid remote SHA-256 succeeds and passes --doctor --json!
+          (cd "$T_RUN/extracted/emocon" && PATH="$T_MOCK_BIN:$PATH" HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 \
+              MOCK_CURL_MODE=good MOCK_CURL_LOG="$MOCK_LOG" MOCK_TAR="$T_RUN/emocon-linux-x86_64.tar.gz" \
+              MOCK_SUMS_GOOD="$T_RUN/SHA256SUMS.good.txt" bash ./install.sh --no-shortcuts)
+          HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 "$T_FRESH_HOME/.local/bin/emocon" --doctor --json | grep -q '"catalog_ok":true'
+          # (d) --doctor --fix on a --no-shortcuts install MUST NOT recreate launchers; malformed/symlink integration.json MUST exit 75!
+          HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 "$T_FRESH_HOME/.local/bin/emocon" --doctor --fix
+          test ! -e "$T_FRESH_HOME/.local/bin/emocon-toggle"
+          test ! -e "$T_FRESH_HOME/.local/share/applications/emocon.desktop"
+          mkdir -p "$T_FRESH_HOME/.config/emocon"
+          printf '{damaged_integration' > "$T_FRESH_HOME/.config/emocon/integration.json"
+          FIX_RC=0
+          HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 "$T_FRESH_HOME/.local/bin/emocon" --doctor --fix >/dev/null 2>&1 || FIX_RC=$?
+          test "$FIX_RC" -eq 75
+          grep -qx '{damaged_integration' "$T_FRESH_HOME/.config/emocon/integration.json"
+          # (e) End-to-end stock v2.1.1 launcher upgrade succeeds, customized desktop entry fails closed & is preserved!
+          T_HIST_HOME="$T_RUN/hist_v211_home"
+          mkdir -p "$T_HIST_HOME/.local/bin" "$T_HIST_HOME/.local/share/applications"
+          cat > "$T_HIST_HOME/.local/bin/emocon-toggle" <<EOF
+          #!/usr/bin/env bash
+          set -e
+          if pgrep -x emocon-blood >/dev/null 2>&1; then
+              if [ "\$1" = "--snips" ]; then
+                  pkill -USR2 -x emocon-blood
+              else
+                  pkill -USR1 -x emocon-blood
+              fi
+              exit 0
+          fi
+          cd '/tmp/old-emocon-2.1.1'
+          exec ./emocon-blood "\$@"
+          EOF
+          chmod +x "$T_HIST_HOME/.local/bin/emocon-toggle"
+          cat > "$T_HIST_HOME/.local/share/applications/emocon.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Emocon
+          Comment=Fast, non-focus-stealing emoji, kaomoji, and symbol picker
+          Exec=$T_HIST_HOME/.local/bin/emocon-toggle
+          Icon=emocon
+          Terminal=false
+          Categories=Utility;
+          StartupWMClass=Emocon
+          EOF
+          HOME="$T_HIST_HOME" EMOCON_NO_GSETTINGS=1 XDG_CURRENT_DESKTOP=GNOME bash ./install.sh --local --no-snips-shortcut
+          grep -q '"snips_hotkey_enabled": false' "$T_HIST_HOME/.config/emocon/config.json"
+          printf '# my custom edit\n' >> "$T_HIST_HOME/.local/share/applications/emocon.desktop"
+          if HOME="$T_HIST_HOME" EMOCON_NO_GSETTINGS=1 XDG_CURRENT_DESKTOP=GNOME bash ./install.sh --local >/dev/null 2>&1; then
+            echo "FAIL: installer overwrote customized emocon.desktop!" >&2; exit 1
+          fi
+          grep -q '# my custom edit' "$T_HIST_HOME/.local/share/applications/emocon.desktop"
           # Refuse to overwrite an unrelated non-empty directory or a Git repo (fail closed!)
           mkdir -p "$T_RUN/unrelated" && echo "important" > "$T_RUN/unrelated/file.txt"
           if HOME="$T_HOME" EMOCON_APP_DIR="$T_RUN/unrelated" EMOCON_NO_GSETTINGS=1 bash ./install.sh --local --no-shortcuts; then

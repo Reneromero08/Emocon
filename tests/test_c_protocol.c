@@ -64,34 +64,6 @@ int __wrap_emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_
     return 1;
 }
 
-typedef struct { uint64_t token; uint64_t gen; } TestDlTarget;
-
-static uint64_t insert_req(AppCtx *ctx, uint64_t token, uint64_t gen) {
-    if (!ctx->gif_dl_targets) {
-        ctx->gif_dl_targets = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
-    }
-    if (g_hash_table_size(ctx->gif_dl_targets) >= 64) {
-        GHashTableIter it;
-        gpointer k = NULL, v = NULL;
-        uint64_t oldest = UINT64_MAX;
-        bool found = false;
-        g_hash_table_iter_init(&it, ctx->gif_dl_targets);
-        while (g_hash_table_iter_next(&it, &k, &v)) {
-            uint64_t id = *(uint64_t *)k;
-            if (!found || id < oldest) { oldest = id; found = true; }
-        }
-        if (found) g_hash_table_remove(ctx->gif_dl_targets, &oldest);
-    }
-    ctx->gif_dl_seq++;
-    uint64_t *kp = g_new(uint64_t, 1);
-    *kp = ctx->gif_dl_seq;
-    TestDlTarget *vp = g_new(TestDlTarget, 1);
-    vp->token = token;
-    vp->gen = gen;
-    g_hash_table_insert(ctx->gif_dl_targets, kp, vp);
-    return ctx->gif_dl_seq;
-}
-
 static void send_resp(AppCtx *ctx, const char *kind, const char *payload) {
     emocon_host_apply_response(
         (uint64_t)(uintptr_t)ctx,
@@ -108,7 +80,7 @@ int main(void) {
     g_queue_init(&ctx->cmd_queue);
 
     /* 1. Valid tracked file containing embedded literal tabs -> original target gets intact path */
-    uint64_t r1 = insert_req(ctx, 0xAAAA, 10);
+    uint64_t r1 = emocon_gif_stash_dl_target(ctx, 0xAAAA, 10);
     char p1[256];
     snprintf(p1, sizeof(p1), "%" PRIu64 "\t1\t0\t/tmp/dir\twith\ttabs/party.gif", r1);
     send_resp(ctx, "GIF_DELIVER_FILE_TRACKED", p1);
@@ -117,7 +89,7 @@ int main(void) {
     assert(g_last_close == true && g_last_restore == false && g_last_has_tok && g_last_tok == 0xAAAA);
 
     /* 2. Valid tracked URL (exercises production emocon_deliver_text_for_target) */
-    uint64_t r2 = insert_req(ctx, 0xBBBB, 10);
+    uint64_t r2 = emocon_gif_stash_dl_target(ctx, 0xBBBB, 10);
     char p2[256];
     snprintf(p2, sizeof(p2), "%" PRIu64 "\t0\thttps://media.giphy.com/a\tb/cat.gif", r2);
     send_resp(ctx, "GIF_DELIVER_URL_TRACKED", p2);
@@ -126,7 +98,7 @@ int main(void) {
     assert(g_last_tok == 0xBBBB);
 
     /* 3. Zero, negative, overflowing, leading-zero, or missing ID -> NO delivery */
-    uint64_t r3 = insert_req(ctx, 0xCCCC, 10);
+    uint64_t r3 = emocon_gif_stash_dl_target(ctx, 0xCCCC, 10);
     send_resp(ctx, "GIF_DELIVER_FILE_TRACKED", "0\t1\t1\t/tmp/a.gif");
     send_resp(ctx, "GIF_DELIVER_FILE_TRACKED", "-1\t1\t1\t/tmp/a.gif");
     send_resp(ctx, "GIF_DELIVER_FILE_TRACKED", "18446744073709551616\t1\t1\t/tmp/a.gif");
@@ -152,8 +124,8 @@ int main(void) {
     assert(g_file_deliveries == 2 && g_last_tok == 0xCCCC);
 
     /* 5 & 6. Competing outstanding requests + replay protection */
-    uint64_t ra = insert_req(ctx, 0x1111, 10);
-    uint64_t rb = insert_req(ctx, 0x2222, 10);
+    uint64_t ra = emocon_gif_stash_dl_target(ctx, 0x1111, 10);
+    uint64_t rb = emocon_gif_stash_dl_target(ctx, 0x2222, 10);
     char pb[128], pa[128];
     snprintf(pb, sizeof(pb), "%" PRIu64 "\t0\t1\t/tmp/b.gif", rb);
     send_resp(ctx, "GIF_DELIVER_FILE_TRACKED", pb);
@@ -165,34 +137,34 @@ int main(void) {
     assert(g_file_deliveries == 4 && g_last_tok == 0x1111);
 
     /* 7. Hidden picker or obsolete generation -> NO delivery */
-    uint64_t rh = insert_req(ctx, 0x3333, 10);
+    uint64_t rh = emocon_gif_stash_dl_target(ctx, 0x3333, 10);
     g_win_visible = false;
     char ph[128];
     snprintf(ph, sizeof(ph), "%" PRIu64 "\t1\t1\t/tmp/hidden.gif", rh);
     send_resp(ctx, "GIF_DELIVER_FILE_TRACKED", ph);
     assert(g_file_deliveries == 4);
     g_win_visible = true;
-    uint64_t rold = insert_req(ctx, 0x4444, 9);
+    uint64_t rold = emocon_gif_stash_dl_target(ctx, 0x4444, 9);
     char pold[128];
     snprintf(pold, sizeof(pold), "%" PRIu64 "\t1\t1\t/tmp/old.gif", rold);
     send_resp(ctx, "GIF_DELIVER_FILE_TRACKED", pold);
     assert(g_file_deliveries == 4);
 
     /* 8. Missing target / EMOCON_TARGET_INVALID -> manual fallback only (0 direct URL commits) */
-    uint64_t rinv_u = insert_req(ctx, EMOCON_TARGET_INVALID, 10);
+    uint64_t rinv_u = emocon_gif_stash_dl_target(ctx, EMOCON_TARGET_INVALID, 10);
     char pinv_u[128];
     snprintf(pinv_u, sizeof(pinv_u), "%" PRIu64 "\t0\thttps://media.giphy.com/no-inject.gif", rinv_u);
     send_resp(ctx, "GIF_DELIVER_URL_TRACKED", pinv_u);
     assert(g_url_commits == 1);
-    uint64_t rinv = insert_req(ctx, EMOCON_TARGET_INVALID, 10);
+    uint64_t rinv = emocon_gif_stash_dl_target(ctx, EMOCON_TARGET_INVALID, 10);
     char pinv[128];
     snprintf(pinv, sizeof(pinv), "%" PRIu64 "\t0\t1\t/tmp/inv.gif", rinv);
     send_resp(ctx, "GIF_DELIVER_FILE_TRACKED", pinv);
     assert(g_file_deliveries == 5 && g_last_has_tok && g_last_tok == EMOCON_TARGET_INVALID);
 
-    /* 9. Bounded request-map eviction (>64 entries) -> oldest evicted, no retargeting */
-    uint64_t r_first = insert_req(ctx, 0x5555, 10);
-    for (int i = 0; i < 70; i++) insert_req(ctx, (uint64_t)(0x6000 + i), 10);
+    /* 9. Production bounded request-map eviction (>64 entries) -> oldest evicted, no retargeting */
+    uint64_t r_first = emocon_gif_stash_dl_target(ctx, 0x5555, 10);
+    for (int i = 0; i < 70; i++) emocon_gif_stash_dl_target(ctx, (uint64_t)(0x6000 + i), 10);
     assert(g_hash_table_size(ctx->gif_dl_targets) <= 64);
     char pfirst[128];
     snprintf(pfirst, sizeof(pfirst), "%" PRIu64 "\t1\t1\t/tmp/evicted.gif", r_first);
@@ -201,7 +173,7 @@ int main(void) {
 
     /* 10. Oversized transport command rejected (NEVER truncated) + req_id released;
      * 65,535 / 65,536 / 65,537 / 80,000-byte ADDSNIP transfers 100% lossless via next_cmd_len! */
-    uint64_t rov = insert_req(ctx, 0x7777, 10);
+    uint64_t rov = emocon_gif_stash_dl_target(ctx, 0x7777, 10);
     GString *huge_gif = g_string_new("");
     g_string_append_printf(huge_gif, "GIF_IMPORT_AND_PICK\t%" PRIu64 "\t1\t1\t/tmp/x.gif\t", rov);
     for (int i = 0; i < 70000; i++) g_string_append_c(huge_gif, 'X');
@@ -226,19 +198,47 @@ int main(void) {
         g_string_free(sn, TRUE);
     }
 
+    /* 11. Consecutive queue test: >1 MiB oversize -> valid 80 KB command -> 11-byte RECENT!
+     * Rejecting the oversized entry MUST consume ONLY that entry so BOTH valid commands arrive intact! */
     GString *over1m = g_string_new("ADDSNIP\tTooBig\tWork\t\t");
     g_string_set_size(over1m, EMOCON_MAX_CMD_BYTES + 100);
     memset(over1m->str + 21, 'B', EMOCON_MAX_CMD_BYTES + 79);
     over1m->str[EMOCON_MAX_CMD_BYTES + 99] = '\0';
     emocon_queue_cmd(ctx, over1m->str);
-    uint8_t *bigcap = (uint8_t *)g_malloc(EMOCON_MAX_CMD_BYTES + 256);
-    assert(emocon_host_take_cmd((uint64_t)(uintptr_t)ctx, bigcap, EMOCON_MAX_CMD_BYTES + 256) == 0);
-    g_free(bigcap);
+    GString *valid80k = g_string_new("ADDSNIP\tSurvives\tWork\t\t");
+    while (valid80k->len < 80000) g_string_append_c(valid80k, 'Z');
+    emocon_queue_cmd(ctx, valid80k->str);
+    emocon_queue_cmd(ctx, "RECENT\te\t\xF0\x9F\x98\x80");
+    /* Pop 1: oversized command rejected via small buffer (just like Blood's outer loop) -> returns 0 */
+    assert(emocon_host_next_cmd_len((uint64_t)(uintptr_t)ctx) > EMOCON_MAX_CMD_BYTES);
+    assert(emocon_host_take_cmd((uint64_t)(uintptr_t)ctx, small_buf, sizeof(small_buf)) == 0);
+    /* Pop 2: 80 KB command STILL at queue head and received 100% intact! */
+    uint64_t need80 = emocon_host_next_cmd_len((uint64_t)(uintptr_t)ctx);
+    assert(need80 == valid80k->len);
+    uint8_t *buf80 = (uint8_t *)g_malloc(need80);
+    assert(emocon_host_take_cmd((uint64_t)(uintptr_t)ctx, buf80, need80) == need80);
+    assert(memcmp(buf80, valid80k->str, need80) == 0);
+    g_free(buf80);
+    /* Pop 3: 11-byte RECENT STILL queued and received intact! */
+    uint64_t need_r = emocon_host_next_cmd_len((uint64_t)(uintptr_t)ctx);
+    assert(need_r == strlen("RECENT\te\t\xF0\x9F\x98\x80"));
+    assert(emocon_host_take_cmd((uint64_t)(uintptr_t)ctx, small_buf, sizeof(small_buf)) == need_r);
+    assert(emocon_host_next_cmd_len((uint64_t)(uintptr_t)ctx) == 0);
     g_string_free(over1m, TRUE);
+    g_string_free(valid80k, TRUE);
+
+    /* 12. Reversible TSV round-trip with tabs, CR, LF, and backslashes in paths */
+    const char *weird_path = "/tmp/dir\twith\r\nweird\\chars/file.json";
+    char *esc = emocon_escape_tsv(weird_path);
+    assert(strchr(esc, '\t') == NULL && strchr(esc, '\r') == NULL && strchr(esc, '\n') == NULL);
+    char *unesc = emocon_unescape_tsv(esc);
+    assert(strcmp(unesc, weird_path) == 0);
+    g_free(esc);
+    g_free(unesc);
 
     g_hash_table_destroy(ctx->gif_dl_targets);
     g_queue_clear_full(&ctx->cmd_queue, g_free);
     g_free(ctx);
-    printf("ok: all 10 production-C tracked-response + lossless command transport cases passed!\n");
+    printf("ok: all 12 production-C tracked-response, queue, and TSV transport cases passed!\n");
     return 0;
 }

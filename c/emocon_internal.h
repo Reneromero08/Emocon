@@ -403,6 +403,7 @@ void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
 void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard);
 void emocon_deliver_gif_file_for_target(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard, bool has_preset_token, uint64_t preset_token);
+uint64_t emocon_gif_stash_dl_target(AppCtx *ctx, uint64_t target_token, uint64_t show_gen);
 bool emocon_gif_take_dl_target(AppCtx *ctx, uint64_t req_id, uint64_t *out_token, uint64_t *out_gen);
 void emocon_gif_copy_file_to_clipboard(AppCtx *ctx, const char *gif_path);
 void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
