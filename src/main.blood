@@ -68,6 +68,89 @@ fn write_stdout_line(s: str) needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(out))? } catch { std.sys.IoError { .. } => () }
 }
 
+enum DoctorFileSnap {
+    Missing,
+    Present { bytes: Vec<u8>, mode: u16 },
+    Unreadable,
+}
+
+fn snapshot_doctor_file(p: str) -> DoctorFileSnap needs { std.sys.Fs } {
+    let st_opt = try { Option.Some(std.sys.Fs.lstat(p)?) } catch {
+        std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.NotFound {
+            return .Missing
+        } else {
+            return .Unreadable
+        },
+    }
+    let mode: u16 = if st_opt is .Some(st) {
+        if !(st.kind is std.sys.FileKind.File) {
+            return .Unreadable
+        }
+        st.mode
+    } else {
+        return .Unreadable
+    }
+    let raw = try { std.sys.Fs.read(p)? } catch {
+        std.sys.IoError { .. } => return .Unreadable,
+    }
+    .Present { bytes: move raw, mode: mode }
+}
+
+fn octal_perm_str(mode: u16, fallback: str) -> str {
+    let perm = mode & 511u16
+    if perm == 0 {
+        return fallback.clone()
+    }
+    let b = std.bytes.Bytes.with_capacity(4)
+    b.push_byte(48u8)
+    b.push_byte((48u16 + ((perm >> 6) & 7u16)).to_u8())
+    b.push_byte((48u16 + ((perm >> 3) & 7u16)).to_u8())
+    b.push_byte((48u16 + (perm & 7u16)).to_u8())
+    try { b.to_str()? } catch { std.Malformed { .. } => fallback.clone() }
+}
+
+fn rollback_doctor_file(p: str, snap: DoctorFileSnap, expected_generated: Vec<u8>, fallback_mode: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    match snap {
+        .Present { bytes, mode } => {
+            let cur_opt = try { Option.Some(std.sys.Fs.read(p)?) } catch { std.sys.IoError { .. } => .None }
+            let needs_restore = if cur_opt is .Some(cur) { cur != bytes } else { true }
+            if needs_restore {
+                let wr_ok = try { std.sys.Fs.write(p, bytes)?; true } catch { std.sys.IoError { .. } => false }
+                if !wr_ok {
+                    let wm = "emocon: warning: failed to restore '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
+                    write_stderr_line(wm)
+                    return
+                }
+            }
+            let perm_s = octal_perm_str(mode, fallback_mode)
+            let chmod_c = std.sys.command("chmod"); std.sys.arg(mut chmod_c, perm_s); std.sys.arg(mut chmod_c, p)
+            let ch_ok = try { let _ = std.sys.Process.run(chmod_c)?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+            if !ch_ok {
+                let wm = "emocon: warning: failed to restore permissions on '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
+                write_stderr_line(wm)
+            }
+        },
+        .Missing => {
+            // Only remove a file that was absent before mutation if its current contents actually
+            // match the generated Emocon artifact — NEVER remove a concurrent unowned user file!
+            if expected_generated.is_empty() {
+                return
+            }
+            let cur_opt = try { Option.Some(std.sys.Fs.read(p)?) } catch { std.sys.IoError { .. } => .None }
+            if cur_opt is .Some(cur) {
+                if cur == expected_generated {
+                    let rm_ok = try { std.sys.Fs.remove(p)?; true } catch { std.sys.IoError { .. } => false }
+                    if !rm_ok {
+                        let wm = "emocon: warning: failed to remove newly created '"; wm.push(p); wm.push("' during `--doctor --fix` rollback")
+                        write_stderr_line(wm)
+                    }
+                }
+            }
+        },
+        .Unreadable => (),
+    }
+}
+
 fn write_stderr_line(s: str) needs { std.sys.Stdio } {
     let out = s.clone()
     out.push("\n")
@@ -685,8 +768,9 @@ pub fn main() -> u8 {
                     exit_code = 0
                 } else {
                     let fix_ok = true
-                    // Snapshot existing launcher/desktop/icon files BEFORE mutating so a failed
-                    // repair rolls back BOTH files AND integration.json cleanly!
+                    // Snapshot existing launcher/desktop/icon files BEFORE mutating (distinguishing
+                    // Missing vs Present{bytes, mode} vs Unreadable) so a failed repair restores
+                    // ONLY owned mutations with exact permissions and NEVER deletes concurrent files!
                     let h_s = resolve_home_dir()
                     let dr_s = xdg_data_root()
                     let tog_p_rb = std.path.join(std.path.join(std.path.join(h_s, ".local"), "bin"), "emocon-toggle")
@@ -695,27 +779,33 @@ pub fn main() -> u8 {
                         std.path.join(std.path.join(dr_s, "icons"), "hicolor"),
                         std.path.join("scalable", std.path.join("apps", "emocon.svg")),
                     )
-                    let prev_tog_ex = false
-                    let prev_tog_b: Vec<u8> = []
-                    let prev_desk_ex = false
-                    let prev_desk_b: Vec<u8> = []
-                    let prev_icon_ex = false
-                    let prev_icon_b: Vec<u8> = []
+                    let snap_tog: DoctorFileSnap = .Missing
+                    let snap_desk: DoctorFileSnap = .Missing
+                    let snap_icon: DoctorFileSnap = .Missing
+                    let gen_tog_b: Vec<u8> = []
+                    let gen_desk_b: Vec<u8> = []
+                    let gen_icon_b: Vec<u8> = []
+                    let did_launcher_step = false
                     if need_launcher_fix {
-                        if try { Option.Some(std.sys.Fs.read(tog_p_rb)?) } catch { std.sys.IoError { .. } => .None } is .Some(b) {
-                            prev_tog_ex = true; prev_tog_b = move b
+                        snap_tog = snapshot_doctor_file(tog_p_rb)
+                        snap_desk = snapshot_doctor_file(desk_p_rb)
+                        snap_icon = snapshot_doctor_file(icon_p_rb)
+                        if snap_tog is .Unreadable || snap_desk is .Unreadable || snap_icon is .Unreadable {
+                            write_stderr_line("emocon: refusing `--doctor --fix` because an existing launcher, desktop entry, or icon file is unreadable or non-regular — existing files preserved")
+                            fix_ok = false
+                        } else {
+                            let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+                            let app_d = resolve_app_dir_in(cwd_s, exe_dir)
+                            gen_tog_b = std.bytes.of_str(build_toggle_script(app_d))
+                            gen_desk_b = std.bytes.of_str(build_desktop_entry(tog_p_rb))
+                            if !logo_p.is_empty() {
+                                gen_icon_b = try { std.sys.Fs.read(logo_p)? } catch { std.sys.IoError { .. } => [] }
+                            }
+                            did_launcher_step = true
+                            let rl = install_launcher_and_shortcut_checked(h_s, dr_s, cfg_d_lock, app_d, logo_p, false, true, false)
+                            write_stdout_line(rl.msg)
+                            if !rl.ok { fix_ok = false }
                         }
-                        if try { Option.Some(std.sys.Fs.read(desk_p_rb)?) } catch { std.sys.IoError { .. } => .None } is .Some(b) {
-                            prev_desk_ex = true; prev_desk_b = move b
-                        }
-                        if try { Option.Some(std.sys.Fs.read(icon_p_rb)?) } catch { std.sys.IoError { .. } => .None } is .Some(b) {
-                            prev_icon_ex = true; prev_icon_b = move b
-                        }
-                        let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
-                        let app_d = resolve_app_dir_in(cwd_s, exe_dir)
-                        let rl = install_launcher_and_shortcut_checked(h_s, dr_s, cfg_d_lock, app_d, logo_p, false, true, false)
-                        write_stdout_line(rl.msg)
-                        if !rl.ok { fix_ok = false }
                     }
                     if fix_ok && need_bridge_fix {
                         let rb = install_gnome_bridge_for_exe_checked(exe_dir)
@@ -723,24 +813,10 @@ pub fn main() -> u8 {
                         if !rb.ok { fix_ok = false }
                     }
                     if !fix_ok {
-                        if need_launcher_fix {
-                            if prev_tog_ex {
-                                let _ = try { std.sys.Fs.write(tog_p_rb, prev_tog_b)? } catch { std.sys.IoError { .. } => () }
-                                let chmod_c = std.sys.command("chmod"); std.sys.arg(mut chmod_c, "0755"); std.sys.arg(mut chmod_c, tog_p_rb)
-                                let _ = try { let _ = std.sys.Process.run(chmod_c)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
-                            } else {
-                                let _ = try { std.sys.Fs.remove(tog_p_rb)? } catch { std.sys.IoError { .. } => () }
-                            }
-                            if prev_desk_ex {
-                                let _ = try { std.sys.Fs.write(desk_p_rb, prev_desk_b)? } catch { std.sys.IoError { .. } => () }
-                            } else {
-                                let _ = try { std.sys.Fs.remove(desk_p_rb)? } catch { std.sys.IoError { .. } => () }
-                            }
-                            if prev_icon_ex {
-                                let _ = try { std.sys.Fs.write(icon_p_rb, prev_icon_b)? } catch { std.sys.IoError { .. } => () }
-                            } else {
-                                let _ = try { std.sys.Fs.remove(icon_p_rb)? } catch { std.sys.IoError { .. } => () }
-                            }
+                        if did_launcher_step {
+                            rollback_doctor_file(tog_p_rb, snap_tog, gen_tog_b, "0755")
+                            rollback_doctor_file(desk_p_rb, snap_desk, gen_desk_b, "0644")
+                            rollback_doctor_file(icon_p_rb, snap_icon, gen_icon_b, "0644")
                         }
                         if prev_int_exists_f {
                             let rest_ok = try { std.sys.Fs.write(st_p_fix, prev_int_raw_f)?; true } catch { std.sys.IoError { .. } => false }
@@ -750,7 +826,10 @@ pub fn main() -> u8 {
                         } else {
                             let int_now = try { std.sys.Fs.exists(st_p_fix)? } catch { std.sys.IoError { .. } => true }
                             if int_now {
-                                let _ = try { std.sys.Fs.remove(st_p_fix)? } catch { std.sys.IoError { .. } => () }
+                                let rm_i = try { std.sys.Fs.remove(st_p_fix)?; true } catch { std.sys.IoError { .. } => false }
+                                if !rm_i {
+                                    write_stderr_line("emocon: warning: failed to remove integration.json during `--doctor --fix` rollback")
+                                }
                             }
                         }
                     }
@@ -927,10 +1006,17 @@ pub fn main() -> u8 {
                             attempted_cfg_save = true
                             let saved = try { save_config(cfg_sc)?; true } catch { std.sys.IoError { .. } => false }
                             if saved {
-                                if !run_gs_setup || gnome_tray_has_super_v() {
-                                    write_stdout_line("Kept/restored GNOME Super+V notification-tray binding (--no-snips-shortcut) ✓")
+                                if !run_gs_setup {
+                                    write_stdout_line("Disabled Emocon Super+V binding (--no-snips-shortcut) ✓")
                                 } else {
-                                    write_stdout_line("Disabled Emocon Super+V binding (--no-snips-shortcut) ✓ (GNOME notification tray is currently unbound on Super+V; restore in GNOME Settings → Keyboard if desired)")
+                                    let tray_st = gnome_tray_super_v_status()
+                                    if tray_st == "bound" {
+                                        write_stdout_line("Kept/restored GNOME Super+V notification-tray binding (--no-snips-shortcut) ✓")
+                                    } else if tray_st == "unbound" {
+                                        write_stdout_line("Disabled Emocon Super+V binding (--no-snips-shortcut) ✓ (GNOME notification tray is currently unbound on Super+V; restore in GNOME Settings → Keyboard if desired)")
+                                    } else {
+                                        write_stdout_line("Disabled Emocon Super+V binding (--no-snips-shortcut) ✓ (could not verify GNOME notification-tray Super+V binding via gsettings)")
+                                    }
                                 }
                             } else {
                                 ok_all = false
@@ -1113,10 +1199,13 @@ pub fn main() -> u8 {
                 return 1
             },
         }
+        // Resolve ALL session storage roots ONCE at startup (P2-1) so Blood & C remain
+        // permanently synchronized even if a Windows legacy sentinel disappears mid-session!
+        let cfg_path = config_path()
         let cfg = sanitize_config(Config {})
         let cfg_read_only = false
         let cfg_recovery_reason = ""
-        match inspect_config_from(config_path()) {
+        match inspect_config_from(cfg_path) {
             .Absent => (),
             .Valid(c) => { cfg = move c },
             .Malformed => {
@@ -1174,26 +1263,27 @@ pub fn main() -> u8 {
                     let sync_res = install_snips_shortcut_for_exe_checked(exe_dir, true)
                     if sync_res.ok {
                         cfg.snips_hotkey_synced = true
-                        let _ = try { save_config(cfg)? } catch { std.sys.IoError { .. } => () }
+                        let _ = try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
                     }
                 }
             }
         }
 
         let clip_dir = clip_cache_dir()
-        let clip_idx_state = inspect_clip_index(clip_dir)
-        let clip_trusted = (clip_idx_state is .Valid || clip_idx_state is .EmptyNew)
-        let clip_idx = load_clip_index(clip_dir)
+        let clip_load = load_clip_index_checked(clip_dir, true)
+        let clip_trusted = (clip_load.state is .Valid || clip_load.state is .EmptyNew)
+        let clip_idx = move clip_load.index
         let gif_dir = gif_vault_dir()
         let gif_cache_d = gif_cache_dir()
-        let gif_idx_state = inspect_gif_index(gif_dir)
-        let gif_trusted = (gif_idx_state is .Valid || gif_idx_state is .EmptyNew)
-        let gif_idx = load_gif_index(gif_dir)
+        let gif_load = load_gif_index_checked(gif_dir, true)
+        let gif_trusted = (gif_load.state is .Valid || gif_load.state is .EmptyNew)
+        let gif_idx = move gif_load.index
         let undo_st = UndoState {
             config_read_only: cfg_read_only,
             config_recovery_reason: cfg_recovery_reason.clone(),
             gif_index_trusted: gif_trusted,
             clip_index_trusted: clip_trusted,
+            gif_cache_dir: gif_cache_d.clone(),
         }
         if !cfg_read_only && clip_trusted && cfg.clipboard_clear_on_startup {
             let clr_r = clear_clip_history_checked(clip_dir, mut clip_idx)
@@ -1278,9 +1368,9 @@ pub fn main() -> u8 {
                         ""
                     }
                     if raw == "MAINT" {
-                        let _ = prune_gif_cache(gif_cache_dir(), MAX_GIF_CACHE_THUMBS, MAX_GIF_CACHE_BYTES, 60)
+                        let _ = prune_gif_cache(gif_cache_d, MAX_GIF_CACHE_THUMBS, MAX_GIF_CACHE_BYTES, 60)
                     } else if !raw.is_empty() {
-                        dispatch_host_cmd(handle, cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, raw)
+                        dispatch_host_cmd(handle, cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, exe_dir, raw)
                     }
                     need = EmoconHost.next_cmd_len(handle)
                 }
@@ -1288,7 +1378,7 @@ pub fn main() -> u8 {
             EmoconHost.close(handle)
         }
         let _ = prune_clip_edit_files(clip_dir, "", false)
-        let _ = prune_gif_cache(gif_cache_dir(), MAX_GIF_CACHE_THUMBS, MAX_GIF_CACHE_BYTES, 60)
+        let _ = prune_gif_cache(gif_cache_d, MAX_GIF_CACHE_THUMBS, MAX_GIF_CACHE_BYTES, 60)
         if holds_lock {
             provide { EmoconHost } { EmoconHost.release_instance_lock() }
         }

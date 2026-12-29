@@ -5630,11 +5630,17 @@ void emocon_host_apply_response(
             *t1 = '\0';
             *t2 = '\0';
             *t3 = '\0';
+            char *t4 = strchr(t3 + 1, '\t');
+            bool pending = false;
+            if (t4) {
+                *t4 = '\0';
+                pending = (t4[1] == '1');
+            }
             snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "%s", buf);
             snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "%s", buf);
             ctx->klipy_key_saved = (t1[1] == '1');
             ctx->giphy_key_saved = (t2[1] == '1');
-            ctx->legacy_gif_key_pending = false;
+            ctx->legacy_gif_key_pending = pending;
             ctx->gif_api_editing = false;
             ctx->view_needs_reload = true;
             /* Cancel any in-flight online search from the previous provider immediately */

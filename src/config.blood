@@ -53,6 +53,8 @@ pub struct Config {
     pub gif_api_key: str = ""
     pub klipy_api_key: str = ""
     pub giphy_api_key: str = ""
+    pub klipy_key_confirmed: bool = false
+    pub giphy_key_confirmed: bool = false
     pub gif_keys_confirmed: bool = false
     pub gif_content_filter: str = "medium"
     pub window_x: Option<i64> = .None
@@ -131,23 +133,33 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     cfg.klipy_api_key = cfg.klipy_api_key.trim()
     cfg.giphy_api_key = cfg.giphy_api_key.trim()
     cfg.gif_api_key = cfg.gif_api_key.trim()
-    // Never auto-activate an ambiguous legacy `gif_api_key` into an active provider slot!
-    // Also detect intermediate pre-confirmation auto-migrations (where `gif_keys_confirmed`
-    // is false and `gif_api_key` duplicates a populated slot) and pause them for one-time
-    // explicit user confirmation. Unrecognized legacy providers discard the key outright.
+    // Never auto-activate an ambiguous legacy `gif_api_key` OR an unconfirmed pre-confirmation
+    // provider slot (including intermediate `32d4656` or `fbdb201` configs) into an active key!
+    // Per-provider confirmation flags (`klipy_key_confirmed` / `giphy_key_confirmed`) are the
+    // sole authorization to send credentials over the network, and dual-provider configs NEVER
+    // lose either confirmed or pending keys across save/reload cycles.
+    if cfg.gif_keys_confirmed {
+        // One-time upgrade from single-boolean confirmation (`a07c03b`) to per-provider flags
+        if !cfg.klipy_api_key.is_empty() { cfg.klipy_key_confirmed = true }
+        if !cfg.giphy_api_key.is_empty() { cfg.giphy_key_confirmed = true }
+        cfg.gif_keys_confirmed = false
+    }
     if !prov_recognized {
         cfg.gif_api_key = ""
-    } else if !cfg.gif_keys_confirmed && !cfg.gif_api_key.is_empty() {
-        let dup_k = !cfg.klipy_api_key.is_empty() && cfg.klipy_api_key == cfg.gif_api_key
-        let dup_g = !cfg.giphy_api_key.is_empty() && cfg.giphy_api_key == cfg.gif_api_key
-        if dup_k || dup_g {
-            if dup_k { cfg.klipy_api_key = "" }
-            if dup_g { cfg.giphy_api_key = "" }
-        } else if !cfg.klipy_api_key.is_empty() || !cfg.giphy_api_key.is_empty() {
-            cfg.gif_api_key = ""
+    } else if !cfg.gif_api_key.is_empty() {
+        // Deduplicate intermediate `32d4656` unconfirmed mirror back into dormant `gif_api_key`
+        if !cfg.klipy_key_confirmed && cfg.klipy_api_key == cfg.gif_api_key {
+            cfg.klipy_api_key = ""
         }
-    } else if !cfg.klipy_api_key.is_empty() || !cfg.giphy_api_key.is_empty() {
-        cfg.gif_api_key = ""
+        if !cfg.giphy_key_confirmed && cfg.giphy_api_key == cfg.gif_api_key {
+            cfg.giphy_api_key = ""
+        }
+    }
+    if cfg.klipy_api_key.is_empty() {
+        cfg.klipy_key_confirmed = false
+    }
+    if cfg.giphy_api_key.is_empty() {
+        cfg.giphy_key_confirmed = false
     }
     if cfg.window_w is .Some(w) {
         cfg.window_w = .Some(std.num.clamp(w, 320, 1200))
@@ -402,23 +414,142 @@ pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { std.sy
 }
 
 pub fn active_gif_api_key(cfg: Config) -> str {
-    // Only return explicitly confirmed provider-scoped credentials; NEVER auto-send dormant legacy `gif_api_key`!
+    // Only return explicitly confirmed provider-scoped credentials; NEVER auto-send dormant or
+    // unconfirmed legacy/intermediate keys!
     if cfg.gif_provider == "giphy" {
-        return cfg.giphy_api_key.trim()
+        return if cfg.giphy_key_confirmed { cfg.giphy_api_key.trim() } else { "" }
     }
-    cfg.klipy_api_key.trim()
+    if cfg.klipy_key_confirmed { cfg.klipy_api_key.trim() } else { "" }
 }
 
 pub fn has_pending_legacy_gif_key(cfg: Config) -> bool {
-    !cfg.gif_api_key.trim().is_empty() && cfg.klipy_api_key.trim().is_empty() && cfg.giphy_api_key.trim().is_empty()
+    !cfg.gif_api_key.trim().is_empty()
+        || (!cfg.klipy_api_key.trim().is_empty() && !cfg.klipy_key_confirmed)
+        || (!cfg.giphy_api_key.trim().is_empty() && !cfg.giphy_key_confirmed)
+}
+
+pub fn is_hex16(s: str) -> bool {
+    if s.len() != 16 {
+        return false
+    }
+    for i in 0..16 {
+        let c = s.byte(i)
+        let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Outcome of a staged durable atomic file write distinguishing pre-rename failures from a
+/// post-rename parent-directory sync failure (`SyncDir` = new file IS already published!).
+@derive(Copy, Eq)
+pub enum AtomicWriteOutcome {
+    Committed,
+    FailedBeforePublish,
+    PublishedSyncDirFailed,
+}
+
+pub fn write_atomic_text_staged(path: str, content: str) -> AtomicWriteOutcome needs { std.sys.Fs } {
+    let af = try { std.sys.AtomicFile.create(path, 0o600u32)? } catch {
+        std.sys.IoError { .. } => return .FailedBeforePublish,
+    }
+    let write_ok = try {
+        std.sys.AtomicFile.write_all(af, std.bytes.of_str(content))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !write_ok {
+        std.sys.AtomicFile.abort(move af)
+        return .FailedBeforePublish
+    }
+    try {
+        std.sys.AtomicFile.commit_durable_staged(move af, std.os.SyncMode.Stable)?
+        .Committed
+    } catch {
+        e => if std.sys.AtomicCommitError.is_published(e) {
+            .PublishedSyncDirFailed
+        } else {
+            .FailedBeforePublish
+        },
+    }
+}
+
+/// True when `a` and `b` refer to the same destination file via exact path, canonical path,
+/// OS filesystem identity (`Stat.file_id`, covering symlinks, hard links, NTFS/APFS aliases),
+/// or case-folded leaf inside the same parent directory (protecting not-yet-created files on
+/// case-insensitive volumes too).
+pub fn paths_refer_to_same_target(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a.is_empty() || b.is_empty() {
+        return false
+    }
+    if a == b {
+        return true
+    }
+    let a_canon = try { std.path.resolve(a)? } catch { std.sys.IoError { .. } => a.clone() }
+    let b_canon = try { std.path.resolve(b)? } catch { std.sys.IoError { .. } => b.clone() }
+    if a_canon == b_canon {
+        return true
+    }
+    let sa_opt = try { Option.Some(std.sys.Fs.stat(a)?) } catch { std.sys.IoError { .. } => .None }
+    let sb_opt = try { Option.Some(std.sys.Fs.stat(b)?) } catch { std.sys.IoError { .. } => .None }
+    if sa_opt is .Some(sa) && sb_opt is .Some(sb) {
+        if std.sys.Stat.file_id(sa) is .Some(fa) && std.sys.Stat.file_id(sb) is .Some(fb) {
+            if fa == fb {
+                return true
+            }
+        }
+    }
+    let la = try { std.path.file_name(a_canon)? } catch { std.NotFound { .. } => "" }
+    let lb = try { std.path.file_name(b_canon)? } catch { std.NotFound { .. } => "" }
+    if la.is_empty() || lb.is_empty() || ascii_lower(la) != ascii_lower(lb) {
+        return false
+    }
+    let pa = try { std.path.parent(a_canon)? } catch { std.NotFound { .. } => "" }
+    let pb = try { std.path.parent(b_canon)? } catch { std.NotFound { .. } => "" }
+    if pa.is_empty() || pb.is_empty() {
+        return false
+    }
+    let pa_c = try { std.path.resolve(pa)? } catch { std.sys.IoError { .. } => pa.clone() }
+    let pb_c = try { std.path.resolve(pb)? } catch { std.sys.IoError { .. } => pb.clone() }
+    if pa_c == pb_c || ascii_lower(pa_c) == ascii_lower(pb_c) {
+        return true
+    }
+    let spa_opt = try { Option.Some(std.sys.Fs.stat(pa_c)?) } catch { std.sys.IoError { .. } => .None }
+    let spb_opt = try { Option.Some(std.sys.Fs.stat(pb_c)?) } catch { std.sys.IoError { .. } => .None }
+    if spa_opt is .Some(spa) && spb_opt is .Some(spb) {
+        if std.sys.Stat.file_id(spa) is .Some(fpa) && std.sys.Stat.file_id(spb) is .Some(fpb) {
+            return fpa == fpb
+        }
+    }
+    false
+}
+
+/// Standard IEEE 802.3 CRC-32 used by PNG chunks (`type + data`).
+pub fn png_crc32(raw: [u8], start: u64, len: u64) -> u64 {
+    let crc: u64 = 0xFFFFFFFFu64
+    for i in 0..len {
+        crc = crc ^ raw[start + i].to_u64()
+        for _ in 0..8 {
+            if (crc & 1u64) != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320u64
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 0xFFFFFFFFu64
 }
 
 /// Strict structural PNG validator: checks 8-byte PNG signature, mandatory leading `IHDR`
-/// (13 bytes, valid 1..=16384 dimensions, valid bit depth & color type), exact bounded chunk
-/// framing across the entire buffer, at least one `IDAT` chunk, and terminating `IEND` (len 0).
+/// (13 bytes, valid 1..=16384 dimensions, exact PNG-spec bit-depth/color-type combinations),
+/// IEEE CRC-32 on EVERY chunk, mandatory `PLTE` for indexed color (`ct == 3`), non-empty `IDAT`
+/// (>= 6 bytes with valid RFC 1950 zlib header), and terminating `IEND` (len 0) at exact EOF.
 pub fn is_valid_png_structure(raw: [u8]) -> bool {
-    // Minimal valid PNG is 8 sig + 25 IHDR + 12 IDAT + 12 IEND = 57 bytes
-    if raw.len() < 57 {
+    // Minimal valid PNG is 8 sig + 25 IHDR + 18 IDAT(>=6B zlib) + 12 IEND = 63 bytes
+    if raw.len() < 63 {
         return false
     }
     if !(raw[0] == 0x89u8 && raw[1] == 0x50u8 && raw[2] == 0x4eu8 && raw[3] == 0x47u8
@@ -427,8 +558,14 @@ pub fn is_valid_png_structure(raw: [u8]) -> bool {
     }
     let pos: u64 = 8
     let saw_ihdr = false
+    let saw_plte = false
+    let need_plte = false
     let saw_idat = false
     let saw_iend = false
+    let idat_total: u64 = 0
+    let z_b0: u8 = 0u8
+    let z_b1: u8 = 0u8
+    let z_have: u64 = 0
     let chunks: u64 = 0
     while pos < raw.len() {
         if pos + 12 > raw.len() || chunks > 4096 {
@@ -453,6 +590,15 @@ pub fn is_valid_png_structure(raw: [u8]) -> bool {
             return false
         }
         let data_off = pos + 8
+        let crc_off = data_off + clen
+        let stored_crc = (raw[crc_off].to_u64() << 24)
+            | (raw[crc_off + 1].to_u64() << 16)
+            | (raw[crc_off + 2].to_u64() << 8)
+            | raw[crc_off + 3].to_u64()
+        let calc_crc = png_crc32(raw, pos + 4, 4 + clen)
+        if stored_crc != calc_crc {
+            return false
+        }
         if chunks == 0 {
             // First chunk MUST be IHDR (73, 72, 68, 82) with length 13
             if !(t0 == 73 && t1 == 72 && t2 == 68 && t3 == 82 && clen == 13) {
@@ -472,12 +618,30 @@ pub fn is_valid_png_structure(raw: [u8]) -> bool {
             let filt = raw[data_off + 11]
             let inter = raw[data_off + 12]
             if w == 0 || w > 16384 || h == 0 || h > 16384 { return false }
-            let bd_ok = (bd == 1 || bd == 2 || bd == 4 || bd == 8 || bd == 16)
-            let ct_ok = (ct == 0 || ct == 2 || ct == 3 || ct == 4 || ct == 6)
-            if !bd_ok || !ct_ok || comp != 0 || filt != 0 || inter > 1 { return false }
+            let combo_ok = if ct == 0 {
+                bd == 1 || bd == 2 || bd == 4 || bd == 8 || bd == 16
+            } else if ct == 2 || ct == 4 || ct == 6 {
+                bd == 8 || bd == 16
+            } else if ct == 3 {
+                bd == 1 || bd == 2 || bd == 4 || bd == 8
+            } else {
+                false
+            }
+            if !combo_ok || comp != 0 || filt != 0 || inter > 1 { return false }
+            if ct == 3 { need_plte = true }
             saw_ihdr = true
+        } else if t0 == 80 && t1 == 76 && t2 == 84 && t3 == 69 { // PLTE
+            if clen == 0 || (clen % 3) != 0 || clen > 768 || saw_idat { return false }
+            saw_plte = true
         } else if t0 == 73 && t1 == 68 && t2 == 65 && t3 == 84 { // IDAT
             saw_idat = true
+            idat_total += clen
+            if z_have < 2 {
+                for zi in 0..clen {
+                    if z_have == 0 { z_b0 = raw[data_off + zi]; z_have = 1 }
+                    else if z_have == 1 { z_b1 = raw[data_off + zi]; z_have = 2; break }
+                }
+            }
         } else if t0 == 73 && t1 == 69 && t2 == 78 && t3 == 68 { // IEND
             if clen != 0 { return false }
             saw_iend = true
@@ -487,7 +651,20 @@ pub fn is_valid_png_structure(raw: [u8]) -> bool {
         pos = pos + 12 + clen
         chunks += 1
     }
-    saw_ihdr && saw_idat && saw_iend && pos == raw.len()
+    if !(saw_ihdr && saw_idat && saw_iend && pos == raw.len()) {
+        return false
+    }
+    if need_plte && !saw_plte {
+        return false
+    }
+    // Require non-empty RFC 1950 zlib stream (>= 6 bytes: 2B header + >=0B deflate + 4B adler32)
+    if idat_total < 6 || z_have < 2 {
+        return false
+    }
+    let cm = z_b0 & 0x0fu8
+    let cinfo = z_b0 >> 4
+    let fcheck = ((z_b0.to_u64() << 8) | z_b1.to_u64()) % 31
+    cm == 8u8 && cinfo <= 7u8 && fcheck == 0
 }
 
 pub fn backup_corrupt_file_checked(path: str) -> Option<str> needs { std.sys.Fs } {
@@ -532,6 +709,9 @@ pub fn export_backup(cfg: Config, path: str) needs { std.sys.Fs } fails { std.sy
     safe.gif_api_key = ""
     safe.klipy_api_key = ""
     safe.giphy_api_key = ""
+    safe.klipy_key_confirmed = false
+    safe.giphy_key_confirmed = false
+    safe.gif_keys_confirmed = false
     save_config_to(safe, path)?
 }
 
@@ -543,6 +723,8 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
     decoded.gif_api_key = ""
     decoded.klipy_api_key = ""
     decoded.giphy_api_key = ""
+    decoded.klipy_key_confirmed = false
+    decoded.giphy_key_confirmed = false
     decoded.gif_keys_confirmed = false
     let clean = sanitize_config(move decoded)
     // Preserve existing locally configured provider slots separately (if existing config is valid)
@@ -550,6 +732,8 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
         clean.klipy_api_key = existing.klipy_api_key.clone()
         clean.giphy_api_key = existing.giphy_api_key.clone()
         clean.gif_api_key = existing.gif_api_key.clone()
+        clean.klipy_key_confirmed = existing.klipy_key_confirmed
+        clean.giphy_key_confirmed = existing.giphy_key_confirmed
         clean.gif_keys_confirmed = existing.gif_keys_confirmed
         if active_gif_api_key(clean).is_empty() && !active_gif_api_key(existing).is_empty() {
             clean.gif_provider = existing.gif_provider.clone()

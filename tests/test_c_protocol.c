@@ -254,12 +254,19 @@ int main(void) {
     assert(ctx->gif_cache_dir && strcmp(ctx->gif_cache_dir, "/tmp/my\ncache") == 0);
     assert(ctx->clip_index_damaged == false && ctx->gif_index_damaged == false);
 
+    /* 14. GIF_PROVIDER_STATE preserves pending-legacy-key flag from optional 5th tab field (P1-C) */
+    send_resp(ctx, "GIF_PROVIDER_STATE", "klipy\t0\t1\tSelected KLIPY\t1");
+    assert(strcmp(ctx->gif_provider, "klipy") == 0);
+    assert(ctx->klipy_key_saved == false && ctx->giphy_key_saved == true && ctx->legacy_gif_key_pending == true);
+    send_resp(ctx, "GIF_PROVIDER_STATE", "giphy\t0\t1\tConfirmed GIPHY\t0");
+    assert(strcmp(ctx->gif_provider, "giphy") == 0 && ctx->legacy_gif_key_pending == false);
+
     g_free(ctx->clip_dir);
     g_free(ctx->gif_dir);
     g_free(ctx->gif_cache_dir);
     g_hash_table_destroy(ctx->gif_dl_targets);
     g_queue_clear_full(&ctx->cmd_queue, g_free);
     g_free(ctx);
-    printf("ok: all 13 production-C tracked-response, queue, KV dir, and TSV transport cases passed!\n");
+    printf("ok: all 14 production-C tracked-response, queue, KV dir, provider-pending, and TSV transport cases passed!\n");
     return 0;
 }

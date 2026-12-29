@@ -466,9 +466,12 @@ pub fn check_gnome_hotkey_bound() -> bool needs { std.sys.Process } {
     gnome_main_shortcut_status() != "unbound"
 }
 
-pub fn gnome_tray_has_super_v() -> bool needs { std.sys.Process } {
+pub fn gnome_tray_super_v_status() -> str needs { std.sys.Process } {
     let r = run_prog_checked3("gsettings", "get", GNOME_SHELL_KB, "toggle-message-tray")
-    r.ok && gsettings_list_contains(r.out, "<Super>v", true)
+    if !r.ok {
+        return "unknown"
+    }
+    if gsettings_list_contains(r.out, "<Super>v", true) { "bound" } else { "unbound" }
 }
 
 /// Single authoritative GNOME bridge capability classifier shared by `--doctor`, `--doctor --json`,

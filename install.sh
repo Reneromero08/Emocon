@@ -58,15 +58,14 @@ _emocon_restore_desktop_item() {
                 elif [ -L "$dst" ] && [ "$(readlink "$dst" 2>/dev/null || true)" = "$want_link" ]; then
                     return 0
                 else
-                    local sdir rb_link=""
+                    local sdir rb_stage=""
                     sdir="$(dirname "$dst")"
                     if mkdir -p "$sdir" 2>/dev/null && [ -d "$sdir" ] && [ ! -L "$sdir" ]; then
-                        rb_link="${dst}.emocon-rblink.$$"
-                        rm -f "$rb_link" 2>/dev/null || true
-                        if ln -s "$want_link" "$rb_link" 2>/dev/null && mv -Tf -- "$rb_link" "$dst" 2>/dev/null; then
-                            :
+                        rb_stage="$(mktemp -d "${sdir}/.emocon-rblink.XXXXXX" 2>/dev/null || true)"
+                        if [ -n "$rb_stage" ] && ln -sT -- "$want_link" "${rb_stage}/link" 2>/dev/null && mv -Tf -- "${rb_stage}/link" "$dst" 2>/dev/null; then
+                            rmdir "$rb_stage" 2>/dev/null || true
                         else
-                            rm -f "$rb_link" 2>/dev/null || true
+                            [ -n "$rb_stage" ] && rm -rf "$rb_stage" 2>/dev/null || true
                             rb_ok=0
                         fi
                     else
