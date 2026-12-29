@@ -2690,6 +2690,35 @@ test "onboarding_path_resolution_and_setup_guards" {
         // Missing-state uninstall must NEVER manufacture integration.json!
         assert !(try { std.sys.Fs.exists(integration_state_path(cust_cfg))? } catch { std.sys.IoError { .. } => true })
 
+        // 5c. Symlinked GNOME bridge directory MUST be rejected by BOTH install and uninstall so linked repo sources are NEVER deleted!
+        let sym_data = std.path.join(tmp, "sym_bridge_data")
+        let sym_cfg = std.path.join(tmp, "sym_bridge_cfg")
+        let sym_home = std.path.join(tmp, "sym_bridge_home")
+        let sym_target = std.path.join(tmp, "sym_bridge_repo_target")
+        let sym_ext_parent = std.path.join(std.path.join(sym_data, "gnome-shell"), "extensions")
+        let sym_ext = std.path.join(sym_ext_parent, BRIDGE_UUID)
+        let _ = try { std.sys.Fs.make_dir_all(sym_target)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(sym_ext_parent)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(sym_target, "metadata.json"), "{\"uuid\":\"emocon-bridge@emocon\"}")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(sym_target, "extension.js"), "export default class {}")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(sym_target, "bridge_impl.js"), "export class EmoconBridgeImpl {}")? } catch { std.sys.IoError { .. } => () }
+        let ln_cmd = std.sys.command("ln")
+        std.sys.arg(mut ln_cmd, "-s")
+        std.sys.arg(mut ln_cmd, sym_target)
+        std.sys.arg(mut ln_cmd, sym_ext)
+        let ln_ok = try {
+            let ln_out = std.sys.Process.run_status(ln_cmd)?
+            ln_out.status is std.sys.Exit.Code { code: 0 }
+        } catch { std.sys.IoError { .. } => false }
+        if ln_ok {
+            assert !is_strictly_emocon_bridge_dir(sym_ext)
+            let sym_inst = install_gnome_bridge_checked(sym_data, sym_cfg, ok_ext, false)
+            assert !sym_inst.ok && sym_inst.msg.contains("Refusing to overwrite")
+            let sym_un = uninstall_user_setup_checked(sym_home, sym_data, sym_cfg, false)
+            assert sym_un.ok
+            assert (try { std.sys.Fs.exists(std.path.join(sym_target, "bridge_impl.js"))? } catch { std.sys.IoError { .. } => false })
+        }
+
         // 6. Package-mode setup does NOT write shadowing user launcher/.desktop; user-mode setup & uninstall clean up cleanly
         let pkg_home = std.path.join(tmp, "pkg_home")
         let pkg_data = std.path.join(tmp, "pkg_data")

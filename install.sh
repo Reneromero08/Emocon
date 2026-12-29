@@ -276,13 +276,13 @@ EOF
         fi
         list_raw="$(sed -n 's/.*"owned_versions":\[\([^]]*\)\].*/\1/p' "$mf" | head -n1 || true)"
         if [ -n "$list_raw" ]; then
-            while IFS= read -r tok; do
+            while IFS= read -r tok || [ -n "${tok:-}" ]; do
                 tok="${tok#\"}"
                 tok="${tok%\"}"
                 if is_valid_slug "$tok"; then
                     printf '%s\n' "$tok"
                 fi
-            done < <(printf '%s' "$list_raw" | tr ',' '\n')
+            done < <(printf '%s\n' "$list_raw" | tr ',' '\n')
         fi
     }
 
@@ -491,7 +491,11 @@ EOF
             rmdir "$d/clip" 2>/dev/null || true
         fi
         if [ -d "$d/gif-cache" ] && [ ! -L "$d/gif-cache" ] && [ ! -e "$d/gif-cache/.git" ]; then
-            purge_known_glob_files "$d/gif-cache" "index.json" "*.gif" "*.png" "*.webp" "*.tmp"
+            purge_known_glob_files "$d/gif-cache" "index.json" ".search-*.json" "*.gif" "*.png" "*.webp" "*.tmp"
+            if [ -d "$d/gif-cache/thumbs" ] && [ ! -L "$d/gif-cache/thumbs" ] && [ ! -e "$d/gif-cache/thumbs/.git" ]; then
+                purge_known_glob_files "$d/gif-cache/thumbs" "*.gif" "*.png" "*.webp" "*.tmp" "*.part"
+                rmdir "$d/gif-cache/thumbs" 2>/dev/null || true
+            fi
             rmdir "$d/gif-cache" 2>/dev/null || true
         fi
         if ! rmdir "$d" 2>/dev/null; then

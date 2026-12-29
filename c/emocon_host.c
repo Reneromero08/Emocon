@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #elif defined(_WIN32)
 #include <process.h>
@@ -4025,10 +4026,24 @@ uint64_t emocon_host_check_profile_conflicts(
         int fd = open(lp, O_RDWR | O_CLOEXEC);
         g_free(lp);
         if (fd >= 0) {
-            if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-                int saved = errno;
-                close(fd);
-                if (saved == EWOULDBLOCK || saved == EAGAIN) return 1;
+            /* Skip when legacy_lock_path resolves to the EXACT SAME inode as our already-held
+             * g_inst_lock_fd (e.g. XDG_CONFIG_HOME == XDG_CACHE_HOME or symlinked roots)! */
+            bool same_inode = false;
+            if (g_inst_lock_fd >= 0) {
+                struct stat st_cur, st_leg;
+                if (fstat(g_inst_lock_fd, &st_cur) == 0 && fstat(fd, &st_leg) == 0
+                    && st_cur.st_dev == st_leg.st_dev && st_cur.st_ino == st_leg.st_ino) {
+                    same_inode = true;
+                }
+            }
+            if (!same_inode) {
+                if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+                    int saved = errno;
+                    close(fd);
+                    if (saved == EWOULDBLOCK || saved == EAGAIN) return 1;
+                } else {
+                    close(fd);
+                }
             } else {
                 close(fd);
             }

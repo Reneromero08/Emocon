@@ -446,9 +446,13 @@ pub fn is_emocon_slot_command(cmd_unquoted: str, recorded_cmd: str, is_snips: bo
     c.ends_with("/emocon-toggle") || c.ends_with("/emocon-toggle\"")
 }
 
-/// True ONLY when a directory contains exclusively Emocon's 3 allowlisted regular bridge files
-/// (no `.git`, no symlinks, no subdirectories, no extra user files) and valid bridge metadata.
-pub fn is_strictly_emocon_bridge_dir(dir: str) -> bool needs { std.sys.Fs } {
+/// True ONLY when `dir` itself is a real directory (NEVER a symlink to a repo/external dir)
+/// containing exclusively Emocon's 3 allowlisted regular bridge files and valid bridge metadata.
+pub fn is_strictly_emocon_bridge_dir(dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    // Reject symlinks at the bridge root BEFORE listing or deleting children!
+    if run_prog_checked2("test", "-L", dir).ok {
+        return false
+    }
     let has_git = try { std.sys.Fs.exists(std.path.join(dir, ".git"))? } catch { std.sys.IoError { .. } => true }
     if has_git {
         return false
