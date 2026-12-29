@@ -322,15 +322,33 @@ pub fn write_next_pos_hint(x: i64, y: i64) needs { std.sys.Env, std.sys.Fs } {
     write_next_pos_hint_to(next_pos_hint_path(), x, y)
 }
 
-pub fn load_config_from(p: str) -> Config needs { std.sys.Fs } {
+pub enum ConfigLoadStatus {
+    Absent,
+    Valid(Config),
+    Unreadable,
+    Malformed,
+}
+
+pub fn inspect_config_from(p: str) -> ConfigLoadStatus needs { std.sys.Fs } {
+    let exists = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => return .Unreadable }
+    if !exists {
+        return .Absent
+    }
     let raw = try { std.sys.Fs.read_text(p)? } catch {
-        std.sys.IoError { .. } => return sanitize_config(Config {}),
-        std.Malformed { .. } => return sanitize_config(Config {}),
+        std.sys.IoError { .. } => return .Unreadable,
+        std.Malformed { .. } => return .Malformed,
     }
     let decoded = try { std.json.decode<Config>(raw)? } catch {
-        std.json.Bad { .. } => return sanitize_config(Config {}),
+        std.json.Bad { .. } => return .Malformed,
     }
-    sanitize_config(move decoded)
+    .Valid(sanitize_config(move decoded))
+}
+
+pub fn load_config_from(p: str) -> Config needs { std.sys.Fs } {
+    match inspect_config_from(p) {
+        .Valid(cfg) => cfg,
+        _ => sanitize_config(Config {}),
+    }
 }
 
 pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } {

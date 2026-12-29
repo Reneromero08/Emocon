@@ -100,7 +100,7 @@ Terminal=false
 Categories=Utility;
 Keywords=emoji;kaomoji;symbol;gif;snippet;clipboard;emoticon;picker;
 StartupNotify=false
-StartupWMClass=Emocon
+StartupWMClass=io.github.reneromero08.Emocon
 EOF
 
 # Normalize permissions explicitly so generated files (e.g. data/emoji.json written 0600)

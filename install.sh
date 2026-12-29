@@ -25,6 +25,7 @@ _EMOCON_DESKTOP_TOGGLE=""
 _EMOCON_DESKTOP_ENTRY=""
 _EMOCON_DESKTOP_ICON=""
 _EMOCON_DESKTOP_STATE=""
+_EMOCON_DESKTOP_CFG=""
 _EMOCON_ROLLBACK_NEEDED=0
 
 _emocon_snapshot_desktop_item() {
@@ -47,7 +48,7 @@ _emocon_snapshot_desktop_item() {
 }
 
 _emocon_restore_desktop_item() {
-    local base="$1" dst="$2" default_mode="${3:-}" kind="" want_link="" cur_link="" mode=""
+    local base="$1" dst="$2" default_mode="${3:-}" kind="" want_link="" cur_link="" mode="" cur_mode="" rb_ok=1
     [ -n "$dst" ] && [ -f "${base}.kind" ] || return 0
     IFS= read -r kind < "${base}.kind" || return 0
     case "$kind" in
@@ -58,23 +59,25 @@ _emocon_restore_desktop_item() {
                     cur_link="$(readlink "$dst" 2>/dev/null || true)"
                     [ "$cur_link" = "$want_link" ] && return 0
                 fi
-                mkdir -p "$(dirname "$dst")" 2>/dev/null || true
-                ln -sfn "$want_link" "$dst" 2>/dev/null || true
+                mkdir -p "$(dirname "$dst")" 2>/dev/null || rb_ok=0
+                ln -sfn "$want_link" "$dst" 2>/dev/null || rb_ok=0
             fi
             ;;
         file)
             if [ -f "${base}.data" ]; then
-                if [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "${base}.data" "$dst"; then
-                    return 0
+                if ! { [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "${base}.data" "$dst"; }; then
+                    mkdir -p "$(dirname "$dst")" 2>/dev/null || rb_ok=0
+                    cp -p "${base}.data" "$dst" 2>/dev/null || rb_ok=0
                 fi
-                mkdir -p "$(dirname "$dst")" 2>/dev/null || true
-                cp -p "${base}.data" "$dst" 2>/dev/null || true
                 if [ -f "${base}.mode" ]; then
                     IFS= read -r mode < "${base}.mode" 2>/dev/null || true
                 fi
                 [ -n "$mode" ] || mode="$default_mode"
                 if [ -n "$mode" ]; then
-                    chmod "$mode" "$dst" 2>/dev/null || true
+                    cur_mode="$(stat -c '%a' "$dst" 2>/dev/null || true)"
+                    if [ "$cur_mode" != "$mode" ]; then
+                        chmod "$mode" "$dst" 2>/dev/null || rb_ok=0
+                    fi
                 fi
             fi
             ;;
@@ -83,10 +86,15 @@ _emocon_restore_desktop_item() {
             ;;
         absent)
             if [ -e "$dst" ] || [ -L "$dst" ]; then
-                rm -f "$dst" 2>/dev/null || true
+                rm -f "$dst" 2>/dev/null || rb_ok=0
             fi
             ;;
     esac
+    if [ "$rb_ok" -eq 0 ]; then
+        printf '[ warn ] Failed to fully restore "%s" during rollback.\n' "$dst" >&2
+        return 1
+    fi
+    return 0
 }
 
 _emocon_cleanup() {
@@ -94,11 +102,12 @@ _emocon_cleanup() {
         if [ "${_EMOCON_ROLLBACK_SETUP:-0}" -eq 1 ] && [ -n "${_EMOCON_PREV_DESKTOP_DIR:-}" ] && [ -d "${_EMOCON_PREV_DESKTOP_DIR}" ]; then
             # emocon-blood --setup already rolled back GNOME settings atomically inside its
             # exclusive profile lock; NEVER invoke --uninstall-user outside the lock (which could
-            # clear pre-existing v2.1.1 shortcuts). Restore only our exact file/symlink snapshots!
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon-toggle" "${_EMOCON_DESKTOP_TOGGLE:-}" 0755
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.desktop" "${_EMOCON_DESKTOP_ENTRY:-}"
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.svg" "${_EMOCON_DESKTOP_ICON:-}"
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/integration.json" "${_EMOCON_DESKTOP_STATE:-}"
+            # clear pre-existing v2.1.1 shortcuts). Restore only our exact file/symlink/mode snapshots!
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon-toggle" "${_EMOCON_DESKTOP_TOGGLE:-}" 0755 || true
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.desktop" "${_EMOCON_DESKTOP_ENTRY:-}" || true
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.svg" "${_EMOCON_DESKTOP_ICON:-}" || true
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/integration.json" "${_EMOCON_DESKTOP_STATE:-}" || true
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/config.json" "${_EMOCON_DESKTOP_CFG:-}" || true
         fi
         # Restore each artifact independently (so pre-versioned upgrades without `current` still restore `install.sh`!)
         if [ -n "${_EMOCON_PREV_TARGET:-}" ]; then
@@ -2036,6 +2045,7 @@ EOF
     _EMOCON_DESKTOP_ENTRY="${XDG_DATA_ROOT%/}/applications/emocon.desktop"
     _EMOCON_DESKTOP_ICON="${XDG_DATA_ROOT%/}/icons/hicolor/scalable/apps/emocon.svg"
     _EMOCON_DESKTOP_STATE="${XDG_CFG_ROOT%/}/emocon/integration.json"
+    _EMOCON_DESKTOP_CFG="${XDG_CFG_ROOT%/}/emocon/config.json"
     if [ -n "${_EMOCON_PREV_TARGET:-}" ] || [ "$HAD_LEGACY_LAYOUT" -eq 1 ]; then
         _EMOCON_HAD_PRE_DESKTOP=1
     fi
@@ -2043,6 +2053,7 @@ EOF
     _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_ENTRY" "$_EMOCON_PREV_DESKTOP_DIR/emocon.desktop"
     _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_ICON" "$_EMOCON_PREV_DESKTOP_DIR/emocon.svg"
     _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_STATE" "$_EMOCON_PREV_DESKTOP_DIR/integration.json"
+    _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_CFG" "$_EMOCON_PREV_DESKTOP_DIR/config.json"
 
     mkdir -p "$APP_DIR/versions" "$BIN_DIR"
     local APP_DIR_CANON

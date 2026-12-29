@@ -1938,6 +1938,11 @@ pub fn handle_host_cmd(
             }
             return reply_str("GIF_DELIVER_FILE", resp)
         }
+        if !dl_req_id.is_empty() {
+            let fmsg = dl_req_id.clone()
+            fmsg.push("\tNot a valid GIF file (must be GIF87a/89a <= 25 MB)")
+            return reply_str("GIF_IMPORT_FAIL", fmsg)
+        }
         return reply_str("STATUS", "Not a valid GIF file (must be GIF87a/89a <= 25 MB)")
     } else if op == "GIF_PICK" && parts.len() >= 3 {
         let gid = parts[1]

@@ -747,7 +747,7 @@ bool emocon_bridge_focus_last(void) {
 }
 
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
-    if (target_token == EMOCON_TARGET_INVALID) return false;
+    if (target_token == 0 || target_token == EMOCON_TARGET_INVALID) return false;
     if (!getenv("WAYLAND_DISPLAY")) return false;
     GDBusConnection *conn = get_session_bus();
     if (!conn) return false;

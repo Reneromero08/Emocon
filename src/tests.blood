@@ -2123,7 +2123,7 @@ test "blood_placement_formatting_system_and_repo_checks" {
         assert tog_txt.contains("exec ./emocon-blood")
         let desk_p = std.path.join(std.path.join(std.path.join(std.path.join(fake_home, ".local"), "share"), "applications"), "emocon.desktop")
         let desk_txt = try { std.sys.Fs.read_text(desk_p)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-        assert desk_txt.contains("StartupWMClass=Emocon")
+        assert desk_txt.contains("StartupWMClass=io.github.reneromero08.Emocon")
         let res_off = install_launcher_and_shortcut_checked(fake_home, fake_data_r, fake_cfg_d, "/tmp", "", false, false, false)
         assert res_off.ok && res_off.msg.contains("disabled")
         let bres = install_gnome_bridge_checked(fake_data_r, fake_cfg_d, "gnome-extension/emocon-bridge@emocon", false)
@@ -2879,6 +2879,15 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert (match inspect_integration_state_from(st_chk) { .Malformed => true, _ => false })
         assert save_integration_state_to(IntegrationState { install_kind: "user" }, st_chk)
         assert (match inspect_integration_state_from(st_chk) { .Valid(_) => true, _ => false })
+
+        // 9. inspect_config_from distinguishes Absent, Malformed, and Valid config.json!
+        let cfg_chk = std.path.join(tmp, "cfg_state_check.json")
+        assert (match inspect_config_from(cfg_chk) { .Absent => true, _ => false })
+        let _ = try { std.sys.write_text(cfg_chk, "{malformed config")? } catch { std.sys.IoError { .. } => () }
+        assert (match inspect_config_from(cfg_chk) { .Malformed => true, _ => false })
+        let saved_ok = try { save_config_to(Config {}, cfg_chk)?; true } catch { std.sys.IoError { .. } => false }
+        assert saved_ok
+        assert (match inspect_config_from(cfg_chk) { .Valid(_) => true, _ => false })
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }

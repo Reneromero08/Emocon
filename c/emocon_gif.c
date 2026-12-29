@@ -748,7 +748,7 @@ static void gif_deliver_now(
     bool has_saved = restore_clipboard && (ctx->saved_clip_text != NULL || ctx->saved_clip_tex != NULL);
     /* Defer auto-close when we plan to restore the prior clipboard so we finish restoring BEFORE quitting! */
     bool auto_pasted = emocon_finish_clipboard_paste_delivery_for_target(
-        ctx, had_focus, has_saved ? false : should_close, target_token,
+        ctx, had_focus, has_saved ? false : should_close, true, target_token,
         has_saved ? "GIF placed ✓ (clipboard preserved)" : "GIF pasted ✓",
         "GIF copied · press " EMOCON_PASTE_KEY " to paste");
 
@@ -786,7 +786,7 @@ static void finish_snapshot_and_deliver(GifDeliverReq *req, char *txt, GdkTextur
                 g_free(req->path);
                 g_free(req);
                 /* Take a fresh clipboard snapshot for the new picker cycle's pending selection! */
-                emocon_deliver_gif_file_for_target(ctx, next_path, next_close, next_restore, next_tok);
+                emocon_deliver_gif_file_for_target(ctx, next_path, next_close, next_restore, true, next_tok);
                 g_free(next_path);
                 return;
             }
@@ -868,13 +868,14 @@ static void on_saved_clip_tex_ready(GObject *src, GAsyncResult *res, gpointer da
 }
 
 void emocon_deliver_gif_file_for_target(
-    AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard, uint64_t preset_token)
+    AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard,
+    bool has_preset_token, uint64_t preset_token)
 {
     if (!ctx || !path || !*path || getenv("EMOCON_SELFTEST")) return;
     if (!ctx->win || !gtk_widget_get_visible(ctx->win)) return;
 
-    /* Use the pick-time target token when captured before an async online download, otherwise capture now. */
-    uint64_t target_token = (preset_token != 0) ? preset_token : emocon_bridge_peek_target();
+    /* Preserve an explicitly captured pick-time token (even 0 or INVALID) without reacquiring a new target! */
+    uint64_t target_token = has_preset_token ? preset_token : emocon_bridge_peek_target();
     uint64_t show_gen = ctx->show_generation;
 
     if (!restore_clipboard) {
@@ -948,7 +949,7 @@ void emocon_deliver_gif_file_for_target(
 }
 
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard) {
-    emocon_deliver_gif_file_for_target(ctx, path, should_close, restore_clipboard, 0);
+    emocon_deliver_gif_file_for_target(ctx, path, should_close, restore_clipboard, false, 0);
 }
 
 /* ---- Native Local GIF Multi-File Chooser ---- */
@@ -1082,10 +1083,20 @@ typedef struct {
     uint64_t show_gen;
 } GifDlTarget;
 
+static gboolean prune_stale_gif_dl_target_cb(gpointer key, gpointer value, gpointer user_data) {
+    (void)key;
+    GifDlTarget *v = (GifDlTarget *)value;
+    uint64_t cur_gen = *(uint64_t *)user_data;
+    return (!v || v->show_gen != cur_gen) ? TRUE : FALSE;
+}
+
 static uint64_t stash_gif_dl_target(AppCtx *ctx, uint64_t target_token, uint64_t show_gen) {
     if (!ctx) return 0;
     if (!ctx->gif_dl_targets) {
         ctx->gif_dl_targets = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+    } else if (g_hash_table_size(ctx->gif_dl_targets) > 32) {
+        uint64_t cur_gen = ctx->show_generation;
+        g_hash_table_foreach_remove(ctx->gif_dl_targets, prune_stale_gif_dl_target_cb, &cur_gen);
     }
     uint64_t id = ++ctx->gif_dl_seq;
     guint64 *k = g_new(guint64, 1);
@@ -1287,8 +1298,18 @@ static void gif_download_start(
     job->should_close = should_close;
     job->pin_on_save = pin_on_save;
     job->deliver_gen = ctx->show_generation;
-    /* Capture immutable destination RIGHT when the user picks an online GIF (BEFORE network download!). */
-    job->target_token = auto_deliver ? emocon_bridge_peek_target() : 0;
+    /* Capture immutable destination RIGHT when the user picks an online GIF (BEFORE network download!).
+     * On Wayland, an unavailable/untracked pick-time destination (0) becomes EMOCON_TARGET_INVALID so
+     * delayed online completion falls back to manual clipboard instead of blindly pasting/typing later. */
+    if (auto_deliver) {
+        uint64_t tok = emocon_bridge_peek_target();
+        if (tok == 0 && getenv("WAYLAND_DISPLAY") != NULL) {
+            tok = EMOCON_TARGET_INVALID;
+        }
+        job->target_token = tok;
+    } else {
+        job->target_token = 0;
+    }
     if (ctx->footer_label) {
         gtk_label_set_text(GTK_LABEL(ctx->footer_label),
             auto_deliver ? "Saving to vault & placing GIF…"

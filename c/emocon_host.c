@@ -434,7 +434,7 @@ typedef struct {
 } QuitAfterIbus;
 
 static bool hide_window_to_bg(AppCtx *ctx);
-static bool hide_window_to_bg_capturing_target(AppCtx *ctx, uint64_t *out_token);
+static bool hide_window_to_bg_capturing_target(AppCtx *ctx, bool has_preset_token, uint64_t *io_token);
 static void finish_close_after_deliver(AppCtx *ctx, bool direct_ok);
 
 static void send_desktop_notification(const char *summary, const char *body) {
@@ -750,14 +750,16 @@ static gboolean commit_after_bridge_focus_cb(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
-void emocon_deliver_text_for_target(AppCtx *ctx, const char *chars, bool should_close, uint64_t preset_token) {
+void emocon_deliver_text_for_target(
+    AppCtx *ctx, const char *chars, bool should_close, bool has_preset_token, uint64_t preset_token)
+{
     if (!chars || !*chars || getenv("EMOCON_SELFTEST")) return;
     if (should_close) {
         /* Capture the immutable target identity BEFORE hiding the picker so a disappeared
          * target or focus switch during the 45-75ms handoff delay never redirects private text. */
         if (ctx->keep_in_background) {
             uint64_t tok = preset_token;
-            bool focused = hide_window_to_bg_capturing_target(ctx, &tok);
+            bool focused = hide_window_to_bg_capturing_target(ctx, has_preset_token, &tok);
             if (tok == EMOCON_TARGET_INVALID) {
                 copy_text_fallback(ctx, chars);
                 return;
@@ -765,7 +767,7 @@ void emocon_deliver_text_for_target(AppCtx *ctx, const char *chars, bool should_
             schedule_deliver_job(ctx, chars, false, focused ? 45 : 75, tok, commit_after_bridge_focus_cb);
             return;
         }
-        uint64_t tok = (preset_token != 0) ? preset_token : emocon_bridge_capture_target();
+        uint64_t tok = has_preset_token ? preset_token : emocon_bridge_capture_target();
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
@@ -780,7 +782,7 @@ void emocon_deliver_text_for_target(AppCtx *ctx, const char *chars, bool should_
         return;
     }
     if (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win))) {
-        uint64_t tok = (preset_token != 0) ? preset_token : emocon_bridge_capture_target();
+        uint64_t tok = has_preset_token ? preset_token : emocon_bridge_capture_target();
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
@@ -804,12 +806,12 @@ void emocon_deliver_text_for_target(AppCtx *ctx, const char *chars, bool should_
             return;
         }
     }
-    uint64_t tok = (preset_token != 0) ? preset_token : emocon_bridge_capture_target();
+    uint64_t tok = has_preset_token ? preset_token : emocon_bridge_capture_target();
     deliver_text_with_fallback_for_target(ctx, chars, tok);
 }
 
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
-    emocon_deliver_text_for_target(ctx, chars, should_close, 0);
+    emocon_deliver_text_for_target(ctx, chars, should_close, false, 0);
 }
 
 /* ---- Grid cells & section builder ---- */
@@ -1259,10 +1261,10 @@ static void schedule_post_paste_close(AppCtx *ctx) {
 }
 
 bool emocon_finish_clipboard_paste_delivery_for_target(
-    AppCtx *ctx, bool had_focus, bool should_close, uint64_t target_token,
+    AppCtx *ctx, bool had_focus, bool should_close, bool has_preset_token, uint64_t target_token,
     const char *pasted_msg, const char *copied_msg)
 {
-    uint64_t tok = (target_token != 0) ? target_token : emocon_bridge_capture_target();
+    uint64_t tok = has_preset_token ? target_token : emocon_bridge_capture_target();
     if (tok != EMOCON_TARGET_INVALID && emocon_bridge_paste_clipboard_for_target(tok)) {
         if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
         if (should_close) schedule_post_paste_close(ctx);
@@ -1296,7 +1298,7 @@ bool emocon_finish_clipboard_paste_delivery(
     const char *pasted_msg, const char *copied_msg)
 {
     return emocon_finish_clipboard_paste_delivery_for_target(
-        ctx, had_focus, should_close, 0, pasted_msg, copied_msg);
+        ctx, had_focus, should_close, false, 0, pasted_msg, copied_msg);
 }
 
 static void deliver_clip_image(AppCtx *ctx, const char *path, bool should_close) {
@@ -3357,7 +3359,7 @@ static void reset_to_default_on_hide(AppCtx *ctx) {
     emocon_request_view(ctx, false);
 }
 
-static bool hide_window_to_bg_capturing_target(AppCtx *ctx, uint64_t *out_token) {
+static bool hide_window_to_bg_capturing_target(AppCtx *ctx, bool has_preset_token, uint64_t *io_token) {
     if (!ctx || !ctx->running) return false;
     ctx->pending_enter_pick = false;
     ctx->show_generation++;
@@ -3397,9 +3399,9 @@ static bool hide_window_to_bg_capturing_target(AppCtx *ctx, uint64_t *out_token)
     emocon_dismiss_action_sheet(ctx);
     /* Capture and focus the intended target BEFORE hiding Emocon so Mutter cannot auto-focus
      * an unrelated background window when the original target disappeared. When caller already
-     * captured a pick-time token (e.g. async online GIF download), preserve it without retargeting! */
-    uint64_t tok = (out_token && *out_token != 0) ? *out_token : emocon_bridge_capture_target();
-    if (out_token) *out_token = tok;
+     * captured a pick-time token (e.g. async online GIF download), preserve it (even 0 or INVALID)! */
+    uint64_t tok = (has_preset_token && io_token) ? *io_token : emocon_bridge_capture_target();
+    if (io_token) *io_token = tok;
     gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
     ctx->search_active = false;
     ctx->esc_cleared_search = false;
@@ -3420,7 +3422,7 @@ static bool hide_window_to_bg_capturing_target(AppCtx *ctx, uint64_t *out_token)
 }
 
 static bool hide_window_to_bg(AppCtx *ctx) {
-    return hide_window_to_bg_capturing_target(ctx, NULL);
+    return hide_window_to_bg_capturing_target(ctx, false, NULL);
 }
 
 void emocon_hide_or_quit(AppCtx *ctx) {
@@ -4670,6 +4672,10 @@ uint64_t emocon_host_open(
         unsetenv("EGL_PLATFORM");
     }
 #endif
+    /* Establish verified GTK application / Wayland app_id / X11 WM_CLASS identity BEFORE adw_init()
+     * so GNOME Shell recognizes Emocon strictly by app identity rather than window title. */
+    g_set_prgname("io.github.reneromero08.Emocon");
+    g_set_application_name("Emocon");
     adw_init();
 
     AppCtx *ctx = g_new0(AppCtx, 1);
@@ -5034,6 +5040,7 @@ void emocon_host_apply_response(
                 bool rest = (t1[1] == '1');
                 char *path_s = t2 + 1;
                 char *t3 = strchr(path_s, '\t');
+                bool has_preset = false;
                 uint64_t preset_tok = 0;
                 if (t3) {
                     *t3 = '\0';
@@ -5046,33 +5053,53 @@ void emocon_host_apply_response(
                             g_free(buf);
                             return;
                         }
+                        has_preset = true;
                         preset_tok = dl_tok;
                     }
                 }
-                emocon_deliver_gif_file_for_target(ctx, path_s, should_close, rest, preset_tok);
+                emocon_deliver_gif_file_for_target(ctx, path_s, should_close, rest, has_preset, preset_tok);
             }
         }
     }
     else if (strcmp(kind, "GIF_DELIVER_URL") == 0) {
         char *t1 = strchr(buf, '\t');
-        if (t1 && ctx->win && gtk_widget_get_visible(ctx->win)) {
+        if (t1) {
             char *url_s = t1 + 1;
             char *t2 = strchr(url_s, '\t');
+            bool has_preset = false;
             uint64_t preset_tok = 0;
             if (t2) {
                 *t2 = '\0';
                 uint64_t req_id = (uint64_t)strtoull(t2 + 1, NULL, 10);
                 uint64_t dl_tok = 0, dl_gen = 0;
                 if (req_id > 0) {
+                    /* Always consume req_id even if picker is now hidden so map entries never leak. */
                     if (!emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen)
-                        || dl_gen != ctx->show_generation) {
+                        || dl_gen != ctx->show_generation
+                        || !ctx->win || !gtk_widget_get_visible(ctx->win)) {
                         g_free(buf);
                         return;
                     }
+                    has_preset = true;
                     preset_tok = dl_tok;
                 }
             }
-            emocon_deliver_text_for_target(ctx, url_s, buf[0] == '1', preset_tok);
+            if (ctx->win && gtk_widget_get_visible(ctx->win)) {
+                emocon_deliver_text_for_target(ctx, url_s, buf[0] == '1', has_preset, preset_tok);
+            }
+        }
+    }
+    else if (strcmp(kind, "GIF_IMPORT_FAIL") == 0) {
+        char *t1 = strchr(buf, '\t');
+        if (t1) {
+            *t1 = '\0';
+            uint64_t req_id = (uint64_t)strtoull(buf, NULL, 10);
+            if (req_id > 0) {
+                emocon_gif_take_dl_target(ctx, req_id, NULL, NULL);
+            }
+            if (ctx->footer_label) {
+                gtk_label_set_text(GTK_LABEL(ctx->footer_label), t1 + 1);
+            }
         }
     }
     else if (strcmp(kind, "GIF_HTTP_SEARCH") == 0) {

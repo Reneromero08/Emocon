@@ -497,7 +497,31 @@ jobs:
             res = null; impl.PasteClipboardForTargetAsync(tokOnlineA, { return_value: (v) => { res = v.val[0]; } });
             flush();
             assert.equal(res, false); assert.equal(keys.length, 4); assert.equal(focusWin.n, 'B');
+            // 4c. Third-party app titled 'Emocon' MUST NEVER be classified as picker (neither with GTK appId nor non-GTK wm_class)!
+            const spoofGtk = { n: 'OtherApp', destroyed: false, get_title: () => 'Emocon', get_gtk_application_id: () => 'org.example.OtherApp', get_wm_class: () => 'OtherApp', get_wm_class_instance: () => 'otherapp', get_client_type: () => 0, get_compositor_private: () => ({}), activate: () => { focusWin = spoofGtk; } };
+            const spoofWeb = { n: 'Firefox', destroyed: false, get_title: () => 'Emocon', get_gtk_application_id: () => null, get_wm_class: () => 'firefox', get_wm_class_instance: () => 'Navigator', get_client_type: () => 0, get_compositor_private: () => ({}), activate: () => { focusWin = spoofWeb; } };
+            setF(a, true);
+            setF(spoofGtk, true);
+            setF(picker, true);
+            const tokSpoof = impl.CaptureAndFocusTarget();
+            assert.ok(tokSpoof > 0 && tokSpoof !== tokA);
+            assert.equal(impl.InsertTextForTarget('to-other-app', tokSpoof), 1);
+            assert.equal(commits[commits.length - 1].w, 'OtherApp');
+            // Switching to an unrelated 'Emocon'-titled window during pending paste for A MUST abort with 0 key events!
+            setF(a, true);
+            setF(picker, true);
+            const tokA2 = impl.CaptureTarget();
+            setF(spoofWeb, true);
+            res = null; impl.PasteClipboardForTargetAsync(tokA2, { return_value: (v) => { res = v.val[0]; } });
+            flush();
+            assert.equal(res, false); assert.equal(keys.length, 4); assert.equal(focusWin.n, 'Firefox');
+            // 4d. Token 0 MUST fail closed for both InsertTextForTarget and PasteClipboardForTargetAsync!
+            assert.equal(impl.InsertTextForTarget('no-token', 0), -1);
+            res = null; impl.PasteClipboardForTargetAsync(0, { return_value: (v) => { res = v.val[0]; } });
+            flush();
+            assert.equal(res, false); assert.equal(keys.length, 4);
             // 5. Disappeared target A NEVER redirects paste OR text commit to B (even when B is in get_tab_list!)
+            setF(a, true);
             a.destroyed = true;
             setF(picker, true);
             assert.equal(impl.CaptureAndFocusTarget(), 0);
@@ -508,7 +532,7 @@ jobs:
             flush();
             assert.equal(res, false); assert.equal(keys.length, 4);
             assert.equal(impl.InsertTextForTarget('no-leak', tokA), -1);
-            assert.equal(commits.length, 1);
+            assert.equal(commits.length, 2);
             // 6. Reloaded EmoconBridgeImpl with B focused MUST reject A's stale token (0 commits, 0 paste)!
             const impl2 = new Cls(2);
             setF(b, true);
@@ -517,7 +541,7 @@ jobs:
             assert.equal(impl2.VerifyTargetActive(tokA), false);
             assert.equal(impl2.VerifyTargetActive(tokB2), true);
             assert.equal(impl2.InsertTextForTarget('stale-after-reload', tokA), -1);
-            assert.equal(commits.length, 1);
+            assert.equal(commits.length, 2);
             res = null; impl2.PasteClipboardForTargetAsync(tokA, { return_value: (v) => { res = v.val[0]; } });
             flush();
             assert.equal(res, false); assert.equal(keys.length, 4);

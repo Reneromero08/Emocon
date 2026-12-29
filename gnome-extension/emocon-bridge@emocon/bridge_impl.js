@@ -138,10 +138,29 @@ export class EmoconBridgeImpl {
     _isEmoconWindow(win) {
         if (!win)
             return false;
-        const appId = win.get_gtk_application_id();
-        return win.get_title() === 'Emocon'
-            || appId === 'io.github.reneromero08.Emocon'
-            || appId === 'io.github.reneromero08.Emocon.Blood';
+        /* Never trust window titles for picker identity — an unrelated browser tab, editor,
+         * or terminal titled "Emocon" must NEVER be classified as Emocon or redirect text! */
+        const appId = (typeof win.get_gtk_application_id === 'function')
+            ? (win.get_gtk_application_id() || '')
+            : '';
+        if (appId) {
+            return appId === 'io.github.reneromero08.Emocon'
+                || appId === 'io.github.reneromero08.Emocon.Blood';
+        }
+        const wmClass = (typeof win.get_wm_class === 'function')
+            ? (win.get_wm_class() || '')
+            : '';
+        const wmInst = (typeof win.get_wm_class_instance === 'function')
+            ? (win.get_wm_class_instance() || '')
+            : '';
+        const cls = wmClass.toLowerCase();
+        const inst = wmInst.toLowerCase();
+        return cls === 'io.github.reneromero08.emocon'
+            || cls === 'io.github.reneromero08.emocon.blood'
+            || inst === 'io.github.reneromero08.emocon'
+            || inst === 'io.github.reneromero08.emocon.blood'
+            || cls === 'emocon-blood'
+            || inst === 'emocon-blood';
     }
 
     _onFocusWindowChanged() {
@@ -374,27 +393,24 @@ export class EmoconBridgeImpl {
         this._cancelPendingPaste();
         try {
             let targetWin = null;
-            if (Number(targetToken) > 0) {
-                targetWin = this._resolveToken(targetToken);
-                if (!targetWin) {
-                    onDone(false);
-                    return;
-                }
-                const cur = global.display.get_focus_window();
-                if (cur && !this._isEmoconWindow(cur) && cur !== targetWin) {
-                    /* User switched foreground to another application while delivery was pending; abort! */
-                    onDone(false);
-                    return;
-                }
-                if (!cur || this._isEmoconWindow(cur)) {
-                    if (!this._activateVerifiedWindow(targetWin)) {
-                        onDone(false);
-                        return;
-                    }
-                }
-            } else {
-                targetWin = this._focusTarget();
-                if (!targetWin) {
+            if (!(Number(targetToken) > 0)) {
+                /* Target-unaware token 0 is prohibited: caller must hold an immutable token from this bridge! */
+                onDone(false);
+                return;
+            }
+            targetWin = this._resolveToken(targetToken);
+            if (!targetWin) {
+                onDone(false);
+                return;
+            }
+            const cur = global.display.get_focus_window();
+            if (cur && !this._isEmoconWindow(cur) && cur !== targetWin) {
+                /* User switched foreground to another application while delivery was pending; abort! */
+                onDone(false);
+                return;
+            }
+            if (!cur || this._isEmoconWindow(cur)) {
+                if (!this._activateVerifiedWindow(targetWin)) {
                     onDone(false);
                     return;
                 }
@@ -484,36 +500,21 @@ export class EmoconBridgeImpl {
         this._cancelPendingPaste();
 
         let expected = null;
-        if (Number(targetToken) > 0) {
-            expected = this._resolveToken(targetToken);
-            if (!expected)
-                return -1;
-            try {
-                const cur = global.display.get_focus_window();
-                if (!cur || this._isEmoconWindow(cur)) {
-                    if (!this._activateVerifiedWindow(expected))
-                        return -1;
-                }
-            } catch (_e) {
-                return -1;
+        if (!(Number(targetToken) > 0)) {
+            /* Target-unaware token 0 is prohibited: caller must hold an immutable token from this bridge! */
+            return -1;
+        }
+        expected = this._resolveToken(targetToken);
+        if (!expected)
+            return -1;
+        try {
+            const cur = global.display.get_focus_window();
+            if (!cur || this._isEmoconWindow(cur)) {
+                if (!this._activateVerifiedWindow(expected))
+                    return -1;
             }
-        } else {
-            expected = this._lastTargetWindow;
-            if (!expected && this._hadTrackedTarget)
-                return -1;
-            try {
-                const cur = global.display.get_focus_window();
-                if (!cur || this._isEmoconWindow(cur)) {
-                    const focused = this._focusTarget();
-                    if (!focused)
-                        return -1;
-                    expected = focused;
-                } else if (!expected) {
-                    expected = cur;
-                }
-            } catch (_e) {
-                return -1;
-            }
+        } catch (_e) {
+            return -1;
         }
 
         // Zero-clipboard atomic commit via Mutter's Clutter.InputMethod (text-input-v3).
