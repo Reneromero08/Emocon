@@ -227,6 +227,26 @@ pub fn is_gnome_desktop_env(xdg_cur: str, desk_sess: str) -> bool {
         || sess == "ubuntu" || sess == "ubuntu-wayland" || sess == "ubuntu-xorg"
 }
 
+pub fn build_desktop_entry_v200(toggle_path: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(toggle_path.len() + 256)
+    b.push_str("[Desktop Entry]\nType=Application\nName=Emocon\n")
+    b.push_str("Comment=Fast, non-focus-stealing emoji, kaomoji, and symbol picker\n")
+    b.push_str("Exec=")
+    b.push_str(toggle_path)
+    b.push_str("\nIcon=emocon\nTerminal=false\nCategories=Utility;\nStartupWMClass=Emocon\n")
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn build_desktop_entry_v210(toggle_path: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(toggle_path.len() + 256)
+    b.push_str("[Desktop Entry]\nType=Application\nName=Emocon\n")
+    b.push_str("Comment=Fast, non-focus-stealing emoji, kaomoji, and symbol picker\n")
+    b.push_str("Exec=")
+    b.push_str(format_desktop_exec(toggle_path))
+    b.push_str("\nIcon=emocon\nTerminal=false\nCategories=Utility;\nStartupWMClass=Emocon\n")
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
 pub fn build_desktop_entry(toggle_path: str) -> str {
     let b = std.bytes.Bytes.with_capacity(toggle_path.len() + 256)
     b.push_str("[Desktop Entry]\nType=Application\nName=Emocon\n")
@@ -234,6 +254,68 @@ pub fn build_desktop_entry(toggle_path: str) -> str {
     b.push_str("Exec=")
     b.push_str(format_desktop_exec(toggle_path))
     b.push_str("\nIcon=emocon\nTerminal=false\nCategories=Utility;\nStartupWMClass=io.github.reneromero08.Emocon\n")
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn build_toggle_script_v200(cwd: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 192)
+    b.push_str("#!/usr/bin/env bash\nset -e\n")
+    b.push_str("if pgrep -x emocon-blood >/dev/null 2>&1; then\n")
+    b.push_str("    pkill -USR1 -x emocon-blood\n    exit 0\nfi\n")
+    b.push_str("cd \"")
+    b.push_str(cwd)
+    b.push_str("\"\nexec ./emocon-blood \"$@\"\n")
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn build_toggle_script_v210(cwd: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 192)
+    b.push_str("#!/usr/bin/env bash\nset -e\n")
+    b.push_str("if pgrep -x emocon-blood >/dev/null 2>&1; then\n")
+    b.push_str("    pkill -USR1 -x emocon-blood\n    exit 0\nfi\n")
+    b.push_str("cd ")
+    b.push_str(shell_single_quote(cwd))
+    b.push_str("\nexec ./emocon-blood \"$@\"\n")
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn build_toggle_script_v211(cwd: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 256)
+    b.push_str("#!/usr/bin/env bash\nset -e\n")
+    b.push_str("if pgrep -x emocon-blood >/dev/null 2>&1; then\n")
+    b.push_str("    if [ \"$1\" = \"--snips\" ]; then\n")
+    b.push_str("        pkill -USR2 -x emocon-blood\n")
+    b.push_str("    else\n")
+    b.push_str("        pkill -USR1 -x emocon-blood\n")
+    b.push_str("    fi\n")
+    b.push_str("    exit 0\nfi\n")
+    b.push_str("cd ")
+    b.push_str(shell_single_quote(cwd))
+    b.push_str("\nexec ./emocon-blood \"$@\"\n")
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn build_toggle_script_v212_prev(cwd: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(cwd.len() + 640)
+    b.push_str("#!/usr/bin/env bash\nset -e\n")
+    b.push_str("FAST_IPC=0\nACT_ARG=\"\"\n")
+    b.push_str("if [ \"$#\" -eq 0 ]; then\n    FAST_IPC=1\nelif [ \"$#\" -eq 1 ] && [ \"$1\" = \"--snips\" ]; then\n    FAST_IPC=1\n    ACT_ARG=\"snippets\"\nelif [ \"$#\" -eq 2 ] && [ \"$1\" = \"--page\" ]; then\n    FAST_IPC=1\n    ACT_ARG=\"page:$2\"\nfi\n")
+    b.push_str("if [ \"$$FAST_IPC\" -eq 1 ] && [ -n \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && command -v gdbus >/dev/null 2>&1; then\n")
+    b.push_str("    if gdbus call --session --timeout 1 --dest io.github.reneromero08.Emocon.Instance --object-path /io/github/reneromero08/Emocon/Instance --method io.github.reneromero08.Emocon.Instance.Activate \"$$ACT_ARG\" >/dev/null 2>&1; then\n")
+    b.push_str("        exit 0\n")
+    b.push_str("    fi\n")
+    b.push_str("fi\n")
+    b.push_str("UID_NOW=\"$(id -u)\"\n")
+    b.push_str("if [ -z \"$${DBUS_SESSION_BUS_ADDRESS:-}\" ] && { [ \"$#\" -eq 0 ] || { [ \"$#\" -eq 1 ] && [ \"$1\" = \"--snips\" ]; }; } && pgrep -u \"$$UID_NOW\" -x emocon-blood >/dev/null 2>&1; then\n")
+    b.push_str("    if [ \"$1\" = \"--snips\" ]; then\n")
+    b.push_str("        pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood\n")
+    b.push_str("    else\n")
+    b.push_str("        pkill -u \"$$UID_NOW\" -USR1 -x emocon-blood\n")
+    b.push_str("    fi\n")
+    b.push_str("    exit 0\nfi\n")
+    b.push_str("cd ")
+    b.push_str(shell_single_quote(cwd))
+    b.push_str("\nexec ./emocon-blood \"$@\"\n")
     try { b.to_str()? } catch { std.Malformed { .. } => "" }
 }
 
@@ -381,16 +463,8 @@ pub fn is_package_install_in(exe_dir: str, sys_toggle: str, sys_share: str) -> b
 }
 
 pub fn check_gnome_hotkey_bound() -> bool needs { std.sys.Process } {
-    let list_res = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
-    if !list_res.ok || !list_res.out.contains(GNOME_KB_PERIOD) {
-        return false
-    }
-    let schema = GNOME_KB_SCHEMA.clone()
-    schema.push(":")
-    schema.push(GNOME_KB_PERIOD)
-    let out = run_prog3("gsettings", "get", schema, "command")
-    let bind = ascii_lower(run_prog3("gsettings", "get", schema, "binding"))
-    out.contains("emocon-toggle") && bind.contains("<super>period")
+    let st = gnome_main_shortcut_status()
+    st == "bound" || st == "period_only"
 }
 
 pub fn gnome_main_shortcut_status() -> str needs { std.sys.Process } {
@@ -398,40 +472,49 @@ pub fn gnome_main_shortcut_status() -> str needs { std.sys.Process } {
     if !list_res.ok {
         return "unbound"
     }
-    let has_per = list_res.out.contains(GNOME_KB_PERIOD)
-    let has_semi = list_res.out.contains(GNOME_KB_SEMICOLON)
+    let has_per = gsettings_list_contains(list_res.out, GNOME_KB_PERIOD, false)
+    let has_semi = gsettings_list_contains(list_res.out, GNOME_KB_SEMICOLON, false)
     let per_ok = false
     if has_per {
         let s = GNOME_KB_SCHEMA.clone(); s.push(":"); s.push(GNOME_KB_PERIOD)
-        let cmd = run_prog3("gsettings", "get", s, "command")
-        let bind = ascii_lower(run_prog3("gsettings", "get", s, "binding"))
-        per_ok = cmd.contains("emocon-toggle") && bind.contains("<super>period")
+        let cmd = gsettings_unquote_str(run_prog3("gsettings", "get", s, "command"))
+        let bind = ascii_lower(gsettings_unquote_str(run_prog3("gsettings", "get", s, "binding")))
+        per_ok = is_emocon_slot_command(cmd, "", false) && bind == "<super>period"
     }
     let semi_ok = false
     if has_semi {
         let s = GNOME_KB_SCHEMA.clone(); s.push(":"); s.push(GNOME_KB_SEMICOLON)
-        let cmd = run_prog3("gsettings", "get", s, "command")
-        let bind = ascii_lower(run_prog3("gsettings", "get", s, "binding"))
-        semi_ok = cmd.contains("emocon-toggle") && bind.contains("<super>semicolon")
+        let cmd = gsettings_unquote_str(run_prog3("gsettings", "get", s, "command"))
+        let bind = ascii_lower(gsettings_unquote_str(run_prog3("gsettings", "get", s, "binding")))
+        semi_ok = is_emocon_slot_command(cmd, "", false) && bind == "<super>semicolon"
     }
-    if per_ok && semi_ok { "bound" } else if per_ok || semi_ok { "partial" } else { "unbound" }
+    if per_ok && semi_ok {
+        "bound"
+    } else if per_ok {
+        "period_only"
+    } else if semi_ok {
+        "semicolon_only"
+    } else {
+        "unbound"
+    }
 }
 
 pub fn check_gnome_snips_hotkey_bound() -> bool needs { std.sys.Process } {
     let list_res = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
-    if !list_res.ok || !list_res.out.contains(GNOME_KB_SNIPS) {
+    if !list_res.ok || !gsettings_list_contains(list_res.out, GNOME_KB_SNIPS, false) {
         return false
     }
     let schema = GNOME_KB_SCHEMA.clone()
     schema.push(":")
     schema.push(GNOME_KB_SNIPS)
-    let cmd_out = run_prog3("gsettings", "get", schema, "command")
-    let bind_out = ascii_lower(run_prog3("gsettings", "get", schema, "binding"))
-    cmd_out.contains("emocon-toggle") && cmd_out.contains("--snips") && bind_out.contains("<super>v")
+    let cmd_out = gsettings_unquote_str(run_prog3("gsettings", "get", schema, "command"))
+    let bind_out = ascii_lower(gsettings_unquote_str(run_prog3("gsettings", "get", schema, "binding")))
+    is_emocon_slot_command(cmd_out, "", true) && bind_out == "<super>v"
 }
 
-/// Inspects on-disk GNOME extension files and GNOME Shell's `disabled-extensions` setting without mutating anything.
-/// Returns: "not_installed" | "disabled" | "installed"
+/// Inspects on-disk GNOME extension files and GNOME Shell's `disabled-extensions` /
+/// `disable-user-extensions` settings without mutating anything.
+/// Returns: "not_installed" | "disabled" | "user_extensions_disabled" | "installed"
 pub fn gnome_bridge_disk_state() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let ext_dir = std.path.join(std.path.join(std.path.join(xdg_data_root(), "gnome-shell"), "extensions"), BRIDGE_UUID)
     let has_meta = try { std.sys.Fs.exists(std.path.join(ext_dir, "metadata.json"))? } catch { std.sys.IoError { .. } => false }
@@ -440,8 +523,12 @@ pub fn gnome_bridge_disk_state() -> str needs { std.sys.Env, std.sys.Fs, std.sys
     }
     if std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None {
         let dis = run_prog_checked3("gsettings", "get", "org.gnome.shell", "disabled-extensions")
-        if dis.ok && dis.out.contains(BRIDGE_UUID) {
+        if dis.ok && gsettings_list_contains(dis.out, BRIDGE_UUID, false) {
             return "disabled"
+        }
+        let dis_all = run_prog_checked3("gsettings", "get", "org.gnome.shell", "disable-user-extensions")
+        if dis_all.ok && ascii_lower(gsettings_unquote_str(dis_all.out)) == "true" {
+            return "user_extensions_disabled"
         }
     }
     "installed"
@@ -474,7 +561,7 @@ fn is_safe_version_slug(s: str) -> bool {
     true
 }
 
-fn is_valid_portable_manifest_json(raw: str) -> bool {
+fn is_valid_portable_manifest_for_root(raw: str, app_root: str, cur_dir: str, exe_dir: str) -> bool needs { std.sys.Fs } {
     let parsed = try { std.json.decode<PortableManifest>(raw)? } catch {
         std.json.Bad { .. } => return false,
     }
@@ -499,7 +586,19 @@ fn is_valid_portable_manifest_json(raw: str) -> bool {
             return false
         }
     }
-    true
+    let root_canon = try { std.path.resolve(app_root)? } catch { std.sys.IoError { .. } => return false }
+    let mf_canon = try { std.path.resolve(parsed.app_dir)? } catch { std.sys.IoError { .. } => return false }
+    if root_canon != mf_canon {
+        return false
+    }
+    let cur_canon = try { std.path.resolve(cur_dir)? } catch { std.sys.IoError { .. } => return false }
+    let active_dir = std.path.join(std.path.join(root_canon, "versions"), parsed.active)
+    let active_canon = try { std.path.resolve(active_dir)? } catch { std.sys.IoError { .. } => return false }
+    if cur_canon != active_canon {
+        return false
+    }
+    let exe_canon = try { std.path.resolve(exe_dir)? } catch { std.sys.IoError { .. } => return false }
+    exe_canon == cur_canon
 }
 
 fn is_valid_bridge_meta_json(raw: str) -> bool {
@@ -571,28 +670,109 @@ fn is_known_shipped_icon_digest(d: str) -> bool {
     d == "878:ca0b463ecacdd47b"
 }
 
-fn is_stock_emocon_toggle_text(raw: str) -> bool {
-    if !raw.starts_with("#!/usr/bin/env bash\nset -e\n") || !raw.ends_with("\nexec ./emocon-blood \"$@\"\n") {
-        return false
+fn parse_single_quoted_shell_arg(raw: str) -> Option<str> {
+    if raw.len() < 2 || raw.byte(0) != 39 || raw.byte(raw.len() - 1) != 39 {
+        return .None
     }
-    // Accept only exact stock v2.1.2 D-Bus/signal templates or stock v2.1.1 pgrep template
-    let is_v212_cur = raw.contains("FAST_IPC=0\nACT_ARG=\"\"\n")
-        && raw.contains("io.github.reneromero08.Emocon.Instance.Activate")
-        && raw.contains("\"(true,)\"")
-        && raw.contains("kill -USR2 \"$$P\"")
-    let is_v212_prev = raw.contains("FAST_IPC=0\nACT_ARG=\"\"\n")
-        && raw.contains("io.github.reneromero08.Emocon.Instance.Activate")
-        && raw.contains("pkill -u \"$$UID_NOW\" -USR2 -x emocon-blood")
-    let is_v211 = raw.starts_with("#!/usr/bin/env bash\nset -e\nif pgrep -x emocon-blood >/dev/null 2>&1; then\n    if [ \"$1\" = \"--snips\" ]; then\n        pkill -USR2 -x emocon-blood\n    else\n        pkill -USR1 -x emocon-blood\n    fi\n    exit 0\nfi\ncd '")
-    is_v212_cur || is_v212_prev || is_v211
+    let b = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 1
+    let end = raw.len() - 1
+    while i < end {
+        let c = raw.byte(i)
+        if c == 10 || c == 13 || c == 0 {
+            return .None
+        }
+        if c == 39 {
+            // Only valid escape inside shell_single_quote is '\'' (4 bytes: ' \ ' ')
+            if i + 3 < end && raw.byte(i + 1) == 92 && raw.byte(i + 2) == 39 && raw.byte(i + 3) == 39 {
+                b.push_byte(39)
+                i += 4
+            } else {
+                return .None
+            }
+        } else {
+            b.push_byte(c)
+            i += 1
+        }
+    }
+    let out = try { b.to_str()? } catch { std.Malformed { .. } => return .None }
+    if out.is_empty() || shell_single_quote(out) != raw {
+        return .None
+    }
+    .Some(move out)
 }
 
-fn is_stock_emocon_desktop_text(raw: str) -> bool {
-    if !raw.starts_with("[Desktop Entry]\nType=Application\nName=Emocon\nComment=Instant Emoji, GIFs, Snippets & Clipboard Picker\nExec=") {
+fn extract_toggle_cd_arg(raw: str) -> Option<str> {
+    let tail = "\nexec ./emocon-blood \"$@\"\n"
+    if !raw.ends_with(tail) || raw.len() <= tail.len() {
+        return .None
+    }
+    let body_end = raw.len() - tail.len()
+    // Find the last newline before body_end so we inspect strictly the final `cd ...` line
+    let line_start: u64 = 0
+    let j = body_end
+    while j > 0 {
+        j -= 1
+        if raw.byte(j) == 10 {
+            line_start = j + 1
+            break
+        }
+    }
+    if body_end <= line_start + 3 {
+        return .None
+    }
+    if raw.byte(line_start) != 99 || raw.byte(line_start + 1) != 100 || raw.byte(line_start + 2) != 32 {
+        return .None
+    }
+    let arg_b = std.bytes.Bytes.with_capacity(body_end - line_start - 3)
+    for k in (line_start + 3)..body_end {
+        arg_b.push_byte(raw.byte(k))
+    }
+    let arg = try { arg_b.to_str()? } catch { std.Malformed { .. } => return .None }
+    if arg.starts_with("'") && arg.ends_with("'") {
+        return parse_single_quoted_shell_arg(arg)
+    }
+    if arg.len() >= 3 && arg.byte(0) == 34 && arg.byte(arg.len() - 1) == 34 {
+        let inner = std.bytes.Bytes.with_capacity(arg.len() - 2)
+        for k in 1..(arg.len() - 1) {
+            let ch = arg.byte(k)
+            if ch == 10 || ch == 13 || ch == 0 || ch == 34 || ch == 36 || ch == 96 || ch == 92 {
+                return .None
+            }
+            inner.push_byte(ch)
+        }
+        let s = try { inner.to_str()? } catch { std.Malformed { .. } => return .None }
+        if !s.is_empty() {
+            return .Some(move s)
+        }
+    }
+    .None
+}
+
+/// Exact canonical full-file verification against stock Emocon toggle templates
+/// (`v2.0.0`, `v2.1.0`, `v2.1.1`, `96076b5`, and current `HEAD`). Any added comment,
+/// changed argument, or altered flag is rejected so user customizations are preserved!
+pub fn is_stock_emocon_toggle_text(raw: str) -> bool {
+    let maybe_cwd = extract_toggle_cd_arg(raw)
+    if maybe_cwd is .Some(cwd) {
+        return raw == build_toggle_script(cwd)
+            || raw == build_toggle_script_v212_prev(cwd)
+            || raw == build_toggle_script_v211(cwd)
+            || raw == build_toggle_script_v210(cwd)
+            || raw == build_toggle_script_v200(cwd)
+    }
+    false
+}
+
+/// Exact canonical full-file verification against stock Emocon desktop entries
+/// (`v2.0.0`, `v2.1.0`/`v2.1.1`, and `96076b5`/current `HEAD`) for the expected launcher path.
+pub fn is_stock_emocon_desktop_text(raw: str, toggle_path: str) -> bool {
+    if toggle_path.is_empty() {
         return false
     }
-    raw.ends_with("\nIcon=emocon\nTerminal=false\nCategories=Utility;\nStartupWMClass=io.github.reneromero08.Emocon\n")
-        || raw.ends_with("\nIcon=emocon\nTerminal=false\nCategories=Utility;\nStartupWMClass=Emocon\n")
+    raw == build_desktop_entry(toggle_path)
+        || raw == build_desktop_entry_v210(toggle_path)
+        || raw == build_desktop_entry_v200(toggle_path)
 }
 
 fn is_owned_toggle_file(path: str, recorded_hash: str) -> bool needs { std.sys.Fs, std.sys.Process } {
@@ -606,7 +786,7 @@ fn is_owned_toggle_file(path: str, recorded_hash: str) -> bool needs { std.sys.F
     is_stock_emocon_toggle_text(raw)
 }
 
-fn is_owned_desktop_file(path: str, recorded_hash: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+fn is_owned_desktop_file(path: str, toggle_path: str, recorded_hash: str) -> bool needs { std.sys.Fs, std.sys.Process } {
     if !is_regular_non_symlink(path) {
         return false
     }
@@ -614,7 +794,7 @@ fn is_owned_desktop_file(path: str, recorded_hash: str) -> bool needs { std.sys.
         return file_digest_path(path) is .Some(d) && d == recorded_hash
     }
     let raw = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
-    is_stock_emocon_desktop_text(raw)
+    is_stock_emocon_desktop_text(raw, toggle_path)
 }
 
 fn is_owned_icon_file(path: str, recorded_hash: str, src_logo_path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
@@ -660,7 +840,7 @@ pub fn preflight_user_launchers_checked(
         m.push(user_toggle)
         return SysResult { ok: false, msg: m }
     }
-    if path_exists_or_symlink(desk_path) && !is_owned_desktop_file(desk_path, st.desktop_hash) {
+    if path_exists_or_symlink(desk_path) && !is_owned_desktop_file(desk_path, user_toggle, st.desktop_hash) {
         let m = "Refusing to overwrite customized or non-Emocon desktop entry at "
         m.push(desk_path)
         return SysResult { ok: false, msg: m }
@@ -1307,7 +1487,7 @@ pub fn resolve_app_dir_in(cwd: str, exe_dir: str) -> str needs { std.sys.Fs } {
                         std.sys.IoError { .. } => "",
                         std.Malformed { .. } => "",
                     }
-                    if has_bin && is_valid_portable_manifest_json(mf_raw) {
+                    if has_bin && is_valid_portable_manifest_for_root(mf_raw, app_root, cur_dir, exe_dir) {
                         return cur_dir
                     }
                 }
@@ -1528,7 +1708,7 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
     let desk_present = path_exists_or_symlink(desk_path)
     let icon_present = path_exists_or_symlink(icon_path)
     let rm_toggle = toggle_present && (!has_state || st.created_toggle) && is_owned_toggle_file(toggle_path, st.toggle_hash)
-    let rm_desk = desk_present && (!has_state || st.created_desktop) && is_owned_desktop_file(desk_path, st.desktop_hash)
+    let rm_desk = desk_present && (!has_state || st.created_desktop) && is_owned_desktop_file(desk_path, toggle_path, st.desktop_hash)
     let rm_icon = icon_present && (!has_state || st.created_icon) && is_owned_icon_file(icon_path, st.icon_hash, "")
     let preserved_paths: Vec<str> = []
     if toggle_present && !rm_toggle { preserved_paths.push(toggle_path.clone()) }

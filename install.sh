@@ -2,8 +2,8 @@
 # Emocon Linux Installer — zero sudo, SHA-256 verified, atomic versioned swap,
 # transactional rollback, kernel flock serialization, and manifest-scoped uninstall.
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/Reneromero08/Emocon/main/install.sh -o /tmp/emocon-install.sh && bash /tmp/emocon-install.sh
-#   ./install.sh [--local] [--version vX.Y.Z] [--no-shortcuts] [--uninstall [--purge]]
+#   (tmp="$(mktemp)" && trap 'rm -f "$tmp"' EXIT && curl -fsSL https://github.com/Reneromero08/Emocon/releases/latest/download/install.sh -o "$tmp" && bash "$tmp")
+#   ./install.sh [--local] [--version vX.Y.Z] [--no-shortcuts] [--no-snips-shortcut] [--uninstall [--purge]]
 set -euo pipefail
 
 # Script-level globals for EXIT cleanup (must outlive main() local scope under set -u).
@@ -63,15 +63,31 @@ _emocon_restore_desktop_item() {
             ;;
         file)
             if [ -f "${base}.data" ]; then
-                if ! { [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "${base}.data" "$dst"; }; then
-                    mkdir -p "$(dirname "$dst")" 2>/dev/null || rb_ok=0
-                    cp -p "${base}.data" "$dst" 2>/dev/null || rb_ok=0
-                fi
                 if [ -f "${base}.mode" ]; then
                     IFS= read -r mode < "${base}.mode" 2>/dev/null || true
                 fi
                 [ -n "$mode" ] || mode="$default_mode"
-                if [ -n "$mode" ]; then
+                if ! { [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "${base}.data" "$dst"; }; then
+                    local dst_dir rb_tmp=""
+                    dst_dir="$(dirname "$dst")"
+                    if mkdir -p "$dst_dir" 2>/dev/null && [ -d "$dst_dir" ] && [ ! -L "$dst_dir" ]; then
+                        rb_tmp="$(mktemp "${dst}.emocon-rb.XXXXXX" 2>/dev/null || true)"
+                        if [ -n "$rb_tmp" ] && cp -p "${base}.data" "$rb_tmp" 2>/dev/null; then
+                            if [ -n "$mode" ]; then
+                                chmod "$mode" "$rb_tmp" 2>/dev/null || rb_ok=0
+                            fi
+                            if ! mv -f "$rb_tmp" "$dst" 2>/dev/null; then
+                                rm -f "$rb_tmp" 2>/dev/null || true
+                                rb_ok=0
+                            fi
+                        else
+                            [ -n "$rb_tmp" ] && rm -f "$rb_tmp" 2>/dev/null || true
+                            rb_ok=0
+                        fi
+                    else
+                        rb_ok=0
+                    fi
+                elif [ -n "$mode" ]; then
                     cur_mode="$(stat -c '%a' "$dst" 2>/dev/null || true)"
                     if [ "$cur_mode" != "$mode" ]; then
                         chmod "$mode" "$dst" 2>/dev/null || rb_ok=0
@@ -215,6 +231,7 @@ main() {
     local VERSION=""
     local FORCE_LOCAL=0
     local NO_SHORTCUTS=0
+    local NO_SNIPS_SHORTCUT=0
     local DO_UNINSTALL=0
     local DO_PURGE=0
 
@@ -238,16 +255,17 @@ main() {
 Emocon Linux Installer
 
 Usage:
-  tmp="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/Reneromero08/Emocon/main/install.sh -o "$tmp" && bash "$tmp"; rm -f "$tmp"
+  (tmp="$(mktemp)" && trap 'rm -f "$tmp"' EXIT && curl -fsSL https://github.com/Reneromero08/Emocon/releases/latest/download/install.sh -o "$tmp" && bash "$tmp")
   ./install.sh [OPTIONS]
 
 Options:
-  --version <tag>   Install a specific release tag (e.g. v2.1.2; default: latest)
-  --local           Install from the local checkout/tarball directory (required for offline installs)
-  --no-shortcuts    Skip desktop launcher, GNOME Super+./Super+V, and Shell bridge setup
-  --uninstall       Stop Emocon and remove app, launcher, shortcuts & GNOME bridge (keeps Snips/GIFs)
-  --purge           With --uninstall, also delete Emocon config, cache, and GIF/snippet data
-  -h, --help        Show this help
+  --version <tag>       Install a specific release tag (e.g. v2.1.2; default: latest)
+  --local               Install from the local checkout/tarball directory (required for offline installs)
+  --no-shortcuts        Skip desktop launcher, GNOME Super+./Super+V, and Shell bridge setup
+  --no-snips-shortcut   Keep GNOME's default Super+V notification-tray binding during setup
+  --uninstall           Stop Emocon and remove app, launcher, shortcuts & GNOME bridge (keeps Snips/GIFs)
+  --purge               With --uninstall, also delete Emocon config, cache, and GIF/snippet data
+  -h, --help            Show this help
 EOF
     }
 
@@ -258,12 +276,13 @@ EOF
                 VERSION="$2"
                 shift 2
                 ;;
-            --local)        FORCE_LOCAL=1; shift ;;
-            --no-shortcuts) NO_SHORTCUTS=1; shift ;;
-            --uninstall)    DO_UNINSTALL=1; shift ;;
-            --purge)        DO_PURGE=1; shift ;;
-            -h|--help)      usage; exit 0 ;;
-            *)              die "Unknown option: $1 (try --help)" ;;
+            --local)             FORCE_LOCAL=1; shift ;;
+            --no-shortcuts)      NO_SHORTCUTS=1; shift ;;
+            --no-snips-shortcut) NO_SNIPS_SHORTCUT=1; shift ;;
+            --uninstall)         DO_UNINSTALL=1; shift ;;
+            --purge)             DO_PURGE=1; shift ;;
+            -h|--help)           usage; exit 0 ;;
+            *)                   die "Unknown option: $1 (try --help)" ;;
         esac
     done
 
@@ -689,6 +708,11 @@ EOF
             ulic:52628a63ba16da848503b8b1d2463064cb1a88f1d50c5cd840efda0d8ff2ed4d|\
             readme:a85c1a5ecc0abd7ea8ea1207f9843718c736bbc6d9bfc93ba375955d6bbe4d83|\
             readme:ba283fe2581844d9783963e65e475f5c615d579e2fc512cd77bb6125f91b2256|\
+            readme:c1eba6cee0e4cb69e5dc55c3d8d5e6ee47afc1b6ff5124e081dadf2f05122c5c|\
+            etest:8f3735cda1f92a779d78af67cf86066bb1f07143dc22f2ac29394d9bc57ab21a|\
+            wpan:bd7a40d745342eca17faa3a6f76d07c379fa2775cc34fd20128aeff65c8a6c62|\
+            cldr:6e892103b3cdb02404e4b55e67a4e1442287b91eeff4b552233dd87cfaa801b8|\
+            ejson:938220dbe65fa4be9ff6150d6a57587f883b76e71f39a7593475aa2b9ac33f4e|\
             meta:31b8df4f6dbabdb977293e44829c34cb19185ee35048f277a5bc4fb87da0285e|\
             ext:2d07903871664810d50ee86da9b3950ee50032d7e50e4e5ae6176a3d3bb5e48f|\
             ext:a12846bf64d7c4c55320267c21e38e4e917208dac1b83daa831fa82184e5a5b8|\
@@ -717,11 +741,25 @@ EOF
             rmdir "$d/assets" 2>/dev/null || true
         fi
         if [ -d "$d/data" ] && [ ! -L "$d/data" ] && [ -f "$d/data/emoji.json" ] && [ ! -e "$d/data/.git" ]; then
-            for f in emoji.json emoji-test.txt windows_panels.json cldr-emoji-en.tsv; do
-                if [ -f "$d/data/$f" ] && [ ! -L "$d/data/$f" ]; then
-                    rm -f "$d/data/$f" 2>/dev/null || true
+            local pair kind_k fn_k
+            for pair in "etest:emoji-test.txt" "wpan:windows_panels.json" "cldr:cldr-emoji-en.tsv"; do
+                kind_k="${pair%%:*}"
+                fn_k="${pair#*:}"
+                if [ -f "$d/data/$fn_k" ] && [ ! -L "$d/data/$fn_k" ]; then
+                    h="$(file_sha256 "$d/data/$fn_k" || true)"
+                    if is_known_shipped_legacy_sha256 "$kind_k" "$h"; then
+                        rm -f "$d/data/$fn_k" 2>/dev/null || true
+                    fi
                 fi
             done
+            if [ -f "$d/data/emoji.json" ] && [ ! -L "$d/data/emoji.json" ]; then
+                h="$(file_sha256 "$d/data/emoji.json" || true)"
+                if is_known_shipped_legacy_sha256 ejson "$h" \
+                    || { [ "$(stat -c '%s' "$d/data/emoji.json" 2>/dev/null || echo 0)" -gt 500000 ] \
+                        && head -c 96 "$d/data/emoji.json" 2>/dev/null | grep -Fq '[{"hexcode":"1F600","chars":"😀","name":"grinning face","group":"Smileys & Emotion"'; }; then
+                    rm -f "$d/data/emoji.json" 2>/dev/null || true
+                fi
+            fi
             if [ -f "$d/data/README.md" ] && [ ! -L "$d/data/README.md" ]; then
                 h="$(file_sha256 "$d/data/README.md" || true)"
                 if is_known_shipped_legacy_sha256 readme "$h"; then
@@ -1618,6 +1656,16 @@ EOF
             purge_emocon_cfg_dir_payloads "$cfg_dir" || partial_purge=1
             purge_emocon_cache_dir_payloads "$cache_dir" "$cfg_cache_snip_pngs" "$purge_list_tmp" || partial_purge=1
             purge_emocon_data_dir_payloads "$data_dir" "$cfg_data_snip_pngs" "$purge_list_tmp" || partial_purge=1
+            # Explicitly enumerate preserved recovery backups (*.corrupt*.bak) because they may contain settings, keys, or history!
+            local bak_f bak_dir
+            for bak_dir in "$cfg_dir" "$cache_dir/clip" "$data_dir/gifs"; do
+                if [ -d "$bak_dir" ] && [ ! -L "$bak_dir" ]; then
+                    while IFS= read -r -d '' bak_f; do
+                        warn "Preserved recovery backup '${bak_f}' during --purge (may contain settings, API keys, or history; remove manually if no longer needed)."
+                        partial_purge=1
+                    done < <(find "$bak_dir" -maxdepth 1 -mindepth 1 -name '*.corrupt*.bak*' -print0 2>/dev/null)
+                fi
+            done
 
             # ONLY AFTER ALL 3 PAYLOAD PURGES COMPLETE: unlink lock pathnames, rmdir empty dirs, close fds!
             if [ "$held_cache_lock" -eq 1 ]; then
@@ -1964,7 +2012,11 @@ EOF
     if [ "$NO_SHORTCUTS" -eq 0 ]; then
         _EMOCON_ROLLBACK_SETUP=1
         local setup_rc=0
-        (cd "$APP_DIR/current" && "$APP_DIR/current/emocon-blood" --setup) >"$TMP_DIR/setup.log" 2>&1 || setup_rc=$?
+        local -a setup_args=(--setup)
+        if [ "$NO_SNIPS_SHORTCUT" -eq 1 ]; then
+            setup_args+=(--no-snips-shortcut)
+        fi
+        (cd "$APP_DIR/current" && "$APP_DIR/current/emocon-blood" "${setup_args[@]}") >"$TMP_DIR/setup.log" 2>&1 || setup_rc=$?
         if [ -s "$TMP_DIR/setup.log" ]; then
             sed 's/^/  /' "$TMP_DIR/setup.log"
         fi
@@ -2024,12 +2076,22 @@ EOF
 
     local DOC_JSON=""
     DOC_JSON="$("$APP_DIR/current/emocon-blood" --doctor --json 2>/dev/null || true)"
-    local DOC_BRIDGE_READY=0 DOC_IBUS_READY=0 DOC_MAIN_BOUND=0 DOC_SNIPS_BOUND=0 DOC_CLIP_ON=0
+    local DOC_BRIDGE_READY=0 DOC_BRIDGE_TEXT=0 DOC_BRIDGE_PASTE=0 DOC_IBUS_READY=0 DOC_MAIN_BOUND=0 DOC_PERIOD_BOUND=0 DOC_SEMI_BOUND=0 DOC_SNIPS_BOUND=0 DOC_CLIP_ON=0
+    local DOC_BRIDGE_ST=""
     grep -q '"bridge_ready":true' <<< "$DOC_JSON" && DOC_BRIDGE_READY=1 || true
+    grep -q '"bridge_text_ready":true' <<< "$DOC_JSON" && DOC_BRIDGE_TEXT=1 || true
+    grep -q '"bridge_paste_ready":true' <<< "$DOC_JSON" && DOC_BRIDGE_PASTE=1 || true
     grep -q '"ibus_ready":true' <<< "$DOC_JSON" && DOC_IBUS_READY=1 || true
     grep -q '"main_shortcut_bound":true' <<< "$DOC_JSON" && DOC_MAIN_BOUND=1 || true
+    grep -q '"shortcut_period_bound":true' <<< "$DOC_JSON" && DOC_PERIOD_BOUND=1 || true
+    grep -q '"shortcut_semicolon_bound":true' <<< "$DOC_JSON" && DOC_SEMI_BOUND=1 || true
     grep -q '"snips_shortcut_bound":true' <<< "$DOC_JSON" && DOC_SNIPS_BOUND=1 || true
     grep -q '"clipboard_enabled":true' <<< "$DOC_JSON" && DOC_CLIP_ON=1 || true
+    DOC_BRIDGE_ST="$(printf '%s' "$DOC_JSON" | sed -n 's/.*"bridge_status":"\([^"]*\)".*/\1/p' | head -n1)"
+    local MAIN_KEY_LABEL="Super+."
+    if [ "$DOC_PERIOD_BOUND" -eq 0 ] && [ "$DOC_SEMI_BOUND" -eq 1 ]; then
+        MAIN_KEY_LABEL="Super+;"
+    fi
 
     if [ "$NO_SHORTCUTS" -eq 1 ]; then
         printf '\n%s✓ Emocon installed%s\n' "${BOLD}" "${RESET}"
@@ -2043,22 +2105,43 @@ EOF
         elif [ "${XDG_SESSION_TYPE:-}" = "wayland" ] && [ "$DOC_BRIDGE_READY" -eq 0 ]; then
             printf '\n%s✓ Emocon is ready to use%s\n' "${BOLD}" "${RESET}"
             printf '  1. Click inside a message or document.\n'
-            printf '  2. Press %sSuper+.%s, type %slaugh%s, and press %sEnter%s.\n\n' "${BOLD}" "${RESET}" "${BOLD}" "${RESET}" "${BOLD}" "${RESET}"
-            if [ "$DOC_IBUS_READY" -eq 1 ]; then
+            printf '  2. Press %s%s%s, type %slaugh%s, and press %sEnter%s.\n\n' "${BOLD}" "$MAIN_KEY_LABEL" "${RESET}" "${BOLD}" "${RESET}" "${BOLD}" "${RESET}"
+            if [ "$DOC_BRIDGE_TEXT" -eq 1 ]; then
+                printf '  Text insertion:   Direct (GNOME Wayland bridge v2)\n'
+            elif [ "$DOC_IBUS_READY" -eq 1 ]; then
                 printf '  Text insertion:   IBus available\n'
             else
                 printf '  Text insertion:   Copy, then Ctrl+V\n'
             fi
-            printf '  GIFs and images:  Copy, then Ctrl+V\n'
+            if [ "$DOC_BRIDGE_PASTE" -eq 1 ]; then
+                printf '  GIFs and images:  Automated paste + drag-and-drop\n'
+            else
+                printf '  GIFs and images:  Copy, then Ctrl+V\n'
+            fi
             if [ "$DOC_SNIPS_BOUND" -eq 1 ]; then
                 printf '  Snips shortcut:   %sSuper+V%s (GNOME notification tray stays on Super+M)\n' "${BOLD}" "${RESET}"
             fi
-            printf '\n  %sLog out and back in once to activate GNOME integration.%s\n' "${YELLOW}${BOLD}" "${RESET}"
-            printf '  You can keep using Emocon in the meantime.\n'
+            case "$DOC_BRIDGE_ST" in
+                disabled)
+                    printf '\n  %sGNOME bridge extension is currently disabled in GNOME Shell.%s\n' "${YELLOW}${BOLD}" "${RESET}"
+                    printf '  Re-enable it anytime in the Extensions app or with %sgnome-extensions enable emocon-bridge@emocon%s.\n' "${BOLD}" "${RESET}"
+                    ;;
+                user_extensions_disabled)
+                    printf '\n  %sGNOME user extensions are globally disabled.%s\n' "${YELLOW}${BOLD}" "${RESET}"
+                    printf '  Emocon works via IBus/clipboard; enable user extensions in GNOME Extensions for Wayland auto-paste.\n'
+                    ;;
+                partial)
+                    printf '\n  %sGNOME integration is partially active%s — run %s%s/emocon --doctor%s for details.\n' "${YELLOW}${BOLD}" "${RESET}" "${BOLD}" "$BIN_DIR" "${RESET}"
+                    ;;
+                *)
+                    printf '\n  %sLog out and back in once to activate GNOME integration.%s\n' "${YELLOW}${BOLD}" "${RESET}"
+                    printf '  You can keep using Emocon in the meantime.\n'
+                    ;;
+            esac
         else
             printf '\n%s✓ Emocon is ready%s\n' "${BOLD}" "${RESET}"
             printf '  1. Click inside a message or document.\n'
-            printf '  2. Press %sSuper+.%s\n' "${BOLD}" "${RESET}"
+            printf '  2. Press %s%s%s\n' "${BOLD}" "$MAIN_KEY_LABEL" "${RESET}"
             printf '  3. Type %slaugh%s and press %sEnter%s.\n\n' "${BOLD}" "${RESET}" "${BOLD}" "${RESET}"
             if [ "$DOC_SNIPS_BOUND" -eq 1 ]; then
                 printf '  %sSuper+V%s opens Snips & Clipboard.\n' "${BOLD}" "${RESET}"
@@ -2092,7 +2175,7 @@ EOF
     if [ -x "$APP_DIR/install.sh" ]; then
         printf '  • Uninstall anytime: %s%s/install.sh --uninstall%s\n' "${DIM}" "$APP_DIR" "${RESET}"
     else
-        printf '  • Uninstall anytime: %stmp="$(mktemp)" && curl -fsSL https://github.com/%s/releases/latest/download/install.sh -o "$tmp" && bash "$tmp" --uninstall; rm -f "$tmp"%s\n' "${DIM}" "$REPO" "${RESET}"
+        printf '  • Uninstall anytime: %s(tmp="$(mktemp)" && trap '\''rm -f "$tmp"'\'' EXIT && curl -fsSL https://github.com/%s/releases/latest/download/install.sh -o "$tmp" && bash "$tmp" --uninstall)%s\n' "${DIM}" "$REPO" "${RESET}"
     fi
 }
 

@@ -3924,12 +3924,16 @@ static void on_css_changed(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEven
 static void tighten_config_dir_perms(void) {
 #ifndef _WIN32
     char *dir = host_storage_subdir("XDG_CONFIG_HOME", NULL, ".config", NULL, NULL);
-    if (!g_file_test(dir, G_FILE_TEST_IS_SYMLINK)) {
-        g_mkdir_with_parents(dir, 0700);
-        if (g_file_test(dir, G_FILE_TEST_IS_DIR) && !g_file_test(dir, G_FILE_TEST_IS_SYMLINK)) {
-            g_chmod(dir, 0700);
-        }
+    if (g_file_test(dir, G_FILE_TEST_IS_SYMLINK)) {
+        g_free(dir);
+        return;
     }
+    g_mkdir_with_parents(dir, 0700);
+    if (g_file_test(dir, G_FILE_TEST_IS_SYMLINK) || !g_file_test(dir, G_FILE_TEST_IS_DIR)) {
+        g_free(dir);
+        return;
+    }
+    g_chmod(dir, 0700);
     char *cfg = g_build_filename(dir, "config.json", NULL);
     if (g_file_test(cfg, G_FILE_TEST_IS_REGULAR) && !g_file_test(cfg, G_FILE_TEST_IS_SYMLINK)) {
         g_chmod(cfg, 0600);

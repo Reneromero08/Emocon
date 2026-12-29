@@ -35,14 +35,16 @@ No compiler or build tools needed — grab a prebuilt release (`~1 MB` on Linux,
 Downloads the `.deb`, verifies its SHA-256 checksum, installs system dependencies via `apt`, and sets up your per-user shortcuts and GNOME bridge:
 
 ```bash
-tmp="$(mktemp -d)" && (
+(
+  tmp="$(mktemp -d)" &&
+  trap 'rm -rf "$tmp"' EXIT &&
   cd "$tmp" &&
   curl -fsSLO https://github.com/Reneromero08/Emocon/releases/latest/download/emocon-linux-x86_64.deb &&
   curl -fsSLO https://github.com/Reneromero08/Emocon/releases/latest/download/SHA256SUMS.txt &&
   grep '  emocon-linux-x86_64.deb$' SHA256SUMS.txt | sha256sum -c - &&
   sudo apt install -y ./emocon-linux-x86_64.deb &&
   /usr/bin/emocon --setup
-); rm -rf "$tmp"
+)
 ```
 
 <sub>Pass `--no-snips-shortcut` to `/usr/bin/emocon --setup` if you prefer to keep GNOME's default `Super+V` notification-tray shortcut (otherwise `Super+M` remains bound for GNOME notifications).</sub>
@@ -52,8 +54,15 @@ tmp="$(mktemp -d)" && (
 Downloads the release-matched installer to a private temporary file, verifies the release archive against `SHA256SUMS.txt`, and installs atomically into `~/.local/share/emocon-app`:
 
 ```bash
-tmp="$(mktemp)" && curl -fsSL https://github.com/Reneromero08/Emocon/releases/latest/download/install.sh -o "$tmp" && bash "$tmp"; rm -f "$tmp"
+(
+  tmp="$(mktemp)" &&
+  trap 'rm -f "$tmp"' EXIT &&
+  curl -fsSL https://github.com/Reneromero08/Emocon/releases/latest/download/install.sh -o "$tmp" &&
+  bash "$tmp"
+)
 ```
+
+<sub>Pass `--no-snips-shortcut` to `bash "$tmp" --no-snips-shortcut` to keep GNOME's default `Super+V` notification-tray shortcut.</sub>
 
 > **First launch on GNOME Wayland:** Emocon is usable right away — press **`Super+.`** (or **`Super+V`** for Snips & Clipboard), type `laugh`, and press Enter (inserts directly via IBus when available, or copies to clipboard for `Ctrl+V`). Log out and back in **once** so GNOME Shell activates the bundled target-aware bridge extension for direct Wayland typing and automated image/GIF paste. Run **`emocon --doctor`** anytime to inspect setup health (or **`emocon --doctor --fix --dry-run`** to preview safe repairs).
 >

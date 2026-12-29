@@ -2673,9 +2673,12 @@ test "onboarding_path_resolution_and_setup_guards" {
         let ver_slug = std.path.join(std.path.join(ver_app, "versions"), "v2.1.2-1")
         let cur_dir = std.path.join(ver_app, "current")
         let _ = try { std.sys.Fs.make_dir_all(ver_slug)? } catch { std.sys.IoError { .. } => () }
-        let _ = try { std.sys.Fs.make_dir_all(cur_dir)? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(ver_slug, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
-        let _ = try { std.sys.write_text(std.path.join(cur_dir, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
+        let ln_cur = std.sys.command("ln")
+        std.sys.arg(mut ln_cur, "-sfn")
+        std.sys.arg(mut ln_cur, "versions/v2.1.2-1")
+        std.sys.arg(mut ln_cur, cur_dir)
+        let _ = try { let _ = std.sys.Process.run(ln_cur)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
         // Without a valid schema/portable/app_dir install.json, a random directory named 'versions' is NOT normalized
         assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
         let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), "{\"app\":\"emocon\"}")? } catch { std.sys.IoError { .. } => () }
@@ -3347,6 +3350,115 @@ test "seeded_snippet_copy_and_doctor_index_status_helpers" {
         let kv1 = try { encode_config_kv(fresh).to_str()? } catch { std.Malformed { .. } => "" }
         assert kv1.contains("clipboard_notice_seen=1\n")
         assert kv1.contains("gnome_login_tip_seen=1\n")
+    }
+}
+
+test "historical_launcher_ownership_and_manifest_validation" {
+    provide { std.sys.Host } {
+        let (tp, ts) = std.sys.Fs.temp_seed("hist-launch")
+        let base = "/tmp/emocon-test-hist-launch-"
+        base.push(std.json.encode(tp))
+        base.push("-")
+        base.push(std.json.encode(ts))
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        let home = std.path.join(base, "home")
+        let data_r = std.path.join(home, ".local/share")
+        let cfg_d = std.path.join(home, ".config/emocon")
+        let bin_d = std.path.join(home, ".local/bin")
+        let desk_d = std.path.join(data_r, "applications")
+        let tog_p = std.path.join(bin_d, "emocon-toggle")
+        let desk_p = std.path.join(desk_d, "emocon.desktop")
+        let _ = try { std.sys.Fs.make_dir_all(bin_d)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(desk_d)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(cfg_d)? } catch { std.sys.IoError { .. } => () }
+
+        // 1. ALL stock historical desktop entries (v2.0.0, v2.1.0/v2.1.1, 96076b5/HEAD) MUST pass preflight!
+        let old_cwd = "/home/tester/Downloads/Emocon 2.1.1"
+        let stock_desks: Vec<str> = [
+            build_desktop_entry_v200(tog_p),
+            build_desktop_entry_v210(tog_p),
+            build_desktop_entry(tog_p),
+        ]
+        let stock_togs: Vec<str> = [
+            build_toggle_script_v200(old_cwd),
+            build_toggle_script_v210(old_cwd),
+            build_toggle_script_v211(old_cwd),
+            build_toggle_script_v212_prev(old_cwd),
+            build_toggle_script(old_cwd),
+        ]
+        for dtxt in stock_desks {
+            let _ = try { std.sys.write_text(desk_p, dtxt)? } catch { std.sys.IoError { .. } => () }
+            for ttxt in stock_togs {
+                let _ = try { std.sys.write_text(tog_p, ttxt)? } catch { std.sys.IoError { .. } => () }
+                let pre = preflight_user_launchers_checked(home, data_r, cfg_d, "", false)
+                assert pre.ok
+            }
+        }
+
+        // 2. ANY customization (added comment, altered Exec, altered Icon, altered arg) MUST fail preflight!
+        let _ = try { std.sys.write_text(tog_p, build_toggle_script_v211(old_cwd))? } catch { std.sys.IoError { .. } => () }
+        let d1 = build_desktop_entry_v210(tog_p); d1.push("# user comment\n")
+        let d2 = build_desktop_entry_v210("/usr/local/bin/my-custom-toggle")
+        let d3 = build_desktop_entry(tog_p).replace("Icon=emocon", "Icon=my-custom-icon")
+        let d4 = build_desktop_entry(tog_p).replace("Terminal=false", "Terminal=true")
+        let custom_desks: Vec<str> = [move d1, move d2, move d3, move d4]
+        for bad_d in custom_desks {
+            let _ = try { std.sys.write_text(desk_p, bad_d)? } catch { std.sys.IoError { .. } => () }
+            assert !preflight_user_launchers_checked(home, data_r, cfg_d, "", false).ok
+        }
+
+        // Restore stock desktop entry, then test customized toggle scripts!
+        let _ = try { std.sys.write_text(desk_p, build_desktop_entry(tog_p))? } catch { std.sys.IoError { .. } => () }
+        let t1 = build_toggle_script(old_cwd).replace("set -e\n", "set -e\n# user edit\n")
+        let t2 = build_toggle_script_v211(old_cwd).replace("exec ./emocon-blood \"$@\"", "exec ./emocon-blood --page gifs \"$@\"")
+        let t3 = build_toggle_script_v212_prev(old_cwd).replace("FAST_IPC=0", "FAST_IPC=0\necho custom")
+        let t4 = build_toggle_script_v200(old_cwd).replace("cd \"", "cd \"$(id)/")
+        let custom_togs: Vec<str> = [move t1, move t2, move t3, move t4]
+        for bad_t in custom_togs {
+            let _ = try { std.sys.write_text(tog_p, bad_t)? } catch { std.sys.IoError { .. } => () }
+            assert !preflight_user_launchers_checked(home, data_r, cfg_d, "", false).ok
+        }
+
+        // 3. Real stock v2.1.1 -> HEAD upgrade succeeds and records exact digests!
+        let _ = try { std.sys.write_text(tog_p, build_toggle_script_v211(old_cwd))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(desk_p, build_desktop_entry_v210(tog_p))? } catch { std.sys.IoError { .. } => () }
+        let app_d = std.path.join(base, "app/current")
+        let up = install_launcher_and_shortcut_checked(home, data_r, cfg_d, app_d, "", false, true, false)
+        assert up.ok
+        let st_opt = load_integration_state_from(integration_state_path(cfg_d))
+        assert st_opt is .Some(_)
+
+        // 4. Portable manifest MUST match canonical app_dir AND active/current target!
+        let p_root = std.path.join(base, "portable")
+        let v1_dir = std.path.join(p_root, "versions/v1")
+        let v2_dir = std.path.join(p_root, "versions/v2")
+        let _ = try { std.sys.Fs.make_dir_all(v1_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(v2_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(v1_dir, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(v2_dir, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
+        let cur_link = std.path.join(p_root, "current")
+        let ln_cmd = std.sys.command("ln")
+        std.sys.arg(mut ln_cmd, "-sfn")
+        std.sys.arg(mut ln_cmd, "versions/v1")
+        std.sys.arg(mut ln_cmd, cur_link)
+        let _ = try { let _ = std.sys.Process.run(ln_cmd)? } catch { std.sys.IoError { .. } => (), std.sys.Nonzero { .. } => () }
+        let root_canon = try { std.path.resolve(p_root)? } catch { std.sys.IoError { .. } => p_root.clone() }
+        // Wrong app_dir in manifest -> MUST NOT resolve to current
+        let mf_bad_dir = "{\"schema\":2,\"app\":\"emocon\",\"install_mode\":\"portable\",\"app_dir\":\"/tmp/wrong-dir\",\"active\":\"v1\",\"owned_versions\":[\"v1\"]}\n"
+        let _ = try { std.sys.write_text(std.path.join(p_root, "install.json"), mf_bad_dir)? } catch { std.sys.IoError { .. } => () }
+        assert resolve_app_dir_in(base, v1_dir) == v1_dir
+        // Mismatched active slug (active=v2 while current -> v1) -> MUST NOT resolve to current
+        let mf_bad_act = "{\"schema\":2,\"app\":\"emocon\",\"install_mode\":\"portable\",\"app_dir\":\""
+        mf_bad_act.push(root_canon); mf_bad_act.push("\",\"active\":\"v2\",\"owned_versions\":[\"v1\",\"v2\"]}\n")
+        let _ = try { std.sys.write_text(std.path.join(p_root, "install.json"), mf_bad_act)? } catch { std.sys.IoError { .. } => () }
+        assert resolve_app_dir_in(base, v1_dir) == v1_dir
+        // Valid canonical app_dir + active==current -> resolves to <p_root>/current!
+        let mf_ok = "{\"schema\":2,\"app\":\"emocon\",\"install_mode\":\"portable\",\"app_dir\":\""
+        mf_ok.push(root_canon); mf_ok.push("\",\"active\":\"v1\",\"owned_versions\":[\"v1\"]}\n")
+        let _ = try { std.sys.write_text(std.path.join(p_root, "install.json"), mf_ok)? } catch { std.sys.IoError { .. } => () }
+        assert resolve_app_dir_in(base, v1_dir) == cur_link
+
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
     }
 }
 
