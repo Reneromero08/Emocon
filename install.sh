@@ -83,21 +83,56 @@ detect_pkg_hint() {
     fi
 }
 
+stop_running_emocon() {
+    if [ -n "${EMOCON_NO_KILL:-}" ]; then
+        return 0
+    fi
+    if ! command -v pgrep >/dev/null 2>&1 || ! command -v pkill >/dev/null 2>&1; then
+        return 0
+    fi
+    local uid
+    uid="$(id -u)"
+    if pgrep -u "$uid" -x emocon-blood >/dev/null 2>&1; then
+        info "Stopping running Emocon process..."
+        pkill -TERM -u "$uid" -x emocon-blood >/dev/null 2>&1 || true
+        local tries=0
+        while [ "$tries" -lt 25 ]; do
+            pgrep -u "$uid" -x emocon-blood >/dev/null 2>&1 || break
+            sleep 0.1
+            tries=$((tries + 1))
+        done
+        if pgrep -u "$uid" -x emocon-blood >/dev/null 2>&1; then
+            pkill -KILL -u "$uid" -x emocon-blood >/dev/null 2>&1 || true
+            local ktries=0
+            while [ "$ktries" -lt 10 ]; do
+                pgrep -u "$uid" -x emocon-blood >/dev/null 2>&1 || break
+                sleep 0.05
+                ktries=$((ktries + 1))
+            done
+        fi
+    fi
+}
+
 do_uninstall() {
     info "Uninstalling Emocon..."
+    stop_running_emocon
     if [ -x "$APP_DIR/emocon-blood" ] && [ -z "${EMOCON_NO_GSETTINGS:-}" ]; then
-        "$APP_DIR/emocon-blood" --uninstall-shortcuts || true
+        "$APP_DIR/emocon-blood" --uninstall-user || "$APP_DIR/emocon-blood" --uninstall-shortcuts || true
     fi
     if command -v gnome-extensions >/dev/null 2>&1 && [ -z "${EMOCON_NO_GSETTINGS:-}" ]; then
         gnome-extensions disable emocon-bridge@emocon >/dev/null 2>&1 || true
     fi
     rm -rf "$APP_DIR" "$EXT_DIR"
     rm -f "$BIN_DIR/emocon" "$BIN_DIR/emocon-toggle" "$DESK_FILE" "$ICON_FILE"
+
+    local cfg_dir="${XDG_CONFIG_HOME:-$HOME/.config}/emocon"
+    local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/emocon"
+    local data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/emocon"
     if [ "$DO_PURGE" -eq 1 ]; then
-        rm -rf "$HOME/.config/emocon" "$HOME/.cache/emocon" "$HOME/.local/share/emocon"
-        ok "Emocon uninstalled and user data purged."
+        rm -rf "$cfg_dir" "$cache_dir" "$data_dir"
+        ok "Emocon uninstalled and user data purged (${cfg_dir}, ${cache_dir}, ${data_dir})."
     else
-        ok "Emocon uninstalled (your Snips & GIF Vault in ~/.config/emocon and ~/.local/share/emocon/gifs were kept; pass --purge to remove them)."
+        ok "Emocon uninstalled (your Snips & GIF Vault in ${cfg_dir} and ${data_dir}/gifs were kept; pass --purge to remove them)."
     fi
     exit 0
 }

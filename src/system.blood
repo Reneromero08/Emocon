@@ -471,18 +471,29 @@ pub fn install_gnome_bridge_in(home: str, src_dir: str, enable_ext: bool) -> str
         std.path.join(std.path.join(std.path.join(home, ".local"), "share"), "gnome-shell"),
         std.path.join("extensions", "emocon-bridge@emocon"),
     )
-    let _ = try { std.sys.Fs.make_dir_all(dst_dir)? } catch { std.sys.IoError { .. } => () }
+    let dir_ok = try { std.sys.Fs.make_dir_all(dst_dir)?; true } catch { std.sys.IoError { .. } => false }
+    if !dir_ok {
+        return "Failed to create GNOME Shell extensions directory"
+    }
     let copied: u64 = 0
+    let failed: u64 = 0
     for ent in entries {
         if ent.kind == std.sys.FileKind.File {
             let src_p = std.path.join(src_dir, ent.name)
             let dst_p = std.path.join(dst_dir, ent.name)
             let data = try { std.sys.Fs.read(src_p)? } catch { std.sys.IoError { .. } => [] }
             if !data.is_empty() {
-                let _ = try { std.sys.Fs.write(dst_p, data)? } catch { std.sys.IoError { .. } => () }
-                copied += 1
+                let wrote = try { std.sys.Fs.write(dst_p, data)?; true } catch { std.sys.IoError { .. } => false }
+                if wrote {
+                    copied += 1
+                } else {
+                    failed += 1
+                }
             }
         }
+    }
+    if failed > 0 {
+        return "Failed to copy GNOME Shell bridge files"
     }
     if copied == 0 {
         return "GNOME Shell bridge files not found"
@@ -491,6 +502,37 @@ pub fn install_gnome_bridge_in(home: str, src_dir: str, enable_ext: bool) -> str
         let _ = run_prog2("gnome-extensions", "enable", "emocon-bridge@emocon")
     }
     "GNOME Shell bridge installed ✓"
+}
+
+pub fn uninstall_user_setup_in(home: str, run_gsettings: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+    let _ = install_launcher_and_shortcut_in(home, "", "", false, run_gsettings)
+    let _ = install_snips_shortcut_in(home, "", false, run_gsettings)
+    if run_gsettings {
+        let _ = run_prog2("gnome-extensions", "disable", "emocon-bridge@emocon")
+    }
+    let local_dir = std.path.join(home, ".local")
+    let share_dir = std.path.join(local_dir, "share")
+    let toggle_path = std.path.join(std.path.join(local_dir, "bin"), "emocon-toggle")
+    let desk_path = std.path.join(std.path.join(share_dir, "applications"), "emocon.desktop")
+    let icon_path = std.path.join(
+        std.path.join(std.path.join(share_dir, "icons"), "hicolor"),
+        std.path.join("scalable", std.path.join("apps", "emocon.svg")),
+    )
+    let ext_dir = std.path.join(
+        std.path.join(share_dir, "gnome-shell"),
+        std.path.join("extensions", "emocon-bridge@emocon"),
+    )
+    let _ = try { std.sys.Fs.remove(toggle_path)? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.remove(desk_path)? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.remove(icon_path)? } catch { std.sys.IoError { .. } => () }
+    let _ = try { std.sys.Fs.remove_tree(ext_dir)? } catch { std.sys.IoError { .. } => () }
+    "Removed Emocon user launcher, shortcuts & GNOME bridge ✓"
+}
+
+pub fn uninstall_user_setup() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let run_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
+    uninstall_user_setup_in(home, run_gs)
 }
 
 pub fn install_gnome_bridge_for_exe(exe_dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {

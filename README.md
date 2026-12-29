@@ -31,7 +31,9 @@ emocon --setup
 
 > **First launch on GNOME Wayland:** Press **`Super+.`** (or **`Super+V`** for Snips & Clipboard) right away — Emocon works immediately via IBus. Log out and back in **once** so GNOME Shell activates the bundled `< 3ms` bridge extension (enabling instant zero-clipboard insertion, native image/GIF paste, and cross-monitor placement).
 >
-> **Uninstall anytime:** `~/.local/share/emocon-app/install.sh --uninstall` *(keeps your saved Snips & GIF Vault; add `--purge` to delete user data too)* or `sudo apt remove emocon`.
+> **Uninstall anytime:**
+> - **Installer:** `~/.local/share/emocon-app/install.sh --uninstall` *(stops Emocon and removes app/launcher/shortcuts while keeping your saved Snips & GIF Vault; add `--purge` to delete user data too)*
+> - **`.deb` package:** `emocon --uninstall-user && (pkill -x emocon-blood || true) && sudo apt remove emocon` *(stops Emocon and cleans up your per-user launcher, `Super+.`/`Super+V` bindings, and GNOME bridge before removing the package)*
 
 <details>
 <summary><strong>Using KDE Plasma, Hyprland, Sway, or XFCE?</strong> (2-line shortcut setup)</summary>

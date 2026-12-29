@@ -45,6 +45,7 @@ pub fn main() -> u8 {
         let check_repo = false
         let install_shortcuts = false
         let uninstall_shortcuts = false
+        let uninstall_user = false
         let install_bridge = false
         let run_setup = false
         let snap_dir = ""
@@ -66,6 +67,8 @@ pub fn main() -> u8 {
                 install_shortcuts = true
             } else if a == "--uninstall-shortcuts" {
                 uninstall_shortcuts = true
+            } else if a == "--uninstall-user" {
+                uninstall_user = true
             } else if a == "--install-bridge" {
                 install_bridge = true
             } else if a == "--setup" {
@@ -102,6 +105,7 @@ pub fn main() -> u8 {
             help.push("  --setup                 Install launcher, .desktop entry, shortcuts & GNOME bridge\n")
             help.push("  --install-shortcuts     Install emocon-toggle, .desktop entry, Super+. & Super+V\n")
             help.push("  --uninstall-shortcuts   Remove Emocon GNOME shortcuts and restore Super+V\n")
+            help.push("  --uninstall-user        Remove per-user launcher, .desktop, shortcuts & GNOME bridge\n")
             help.push("  --install-bridge        Install and enable the GNOME Shell Wayland bridge extension\n")
             help.push("  --version, -V           Print version\n")
             help.push("  --help, -h              Show this help\n")
@@ -127,6 +131,11 @@ pub fn main() -> u8 {
         }
 
         let exe_dir = provide { EmoconHost } { host_exe_dir() }
+
+        if uninstall_user {
+            write_stdout_line(uninstall_user_setup())
+            return 0
+        }
 
         if uninstall_shortcuts {
             let m1 = install_launcher_and_shortcut_for_exe(exe_dir, false, "")

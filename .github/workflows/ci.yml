@@ -111,10 +111,17 @@ jobs:
           test -f "$T_HOME/.local/share/applications/emocon.desktop"
           test -f "$T_HOME/.local/share/gnome-shell/extensions/emocon-bridge@emocon/metadata.json"
           (cd "$T_RUN" && HOME="$T_HOME" EMOCON_SELFTEST=1 "$T_HOME/.local/bin/emocon" --selftest --query laugh | grep -q '"result_count":[1-9]')
-          HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 bash "$T_HOME/.local/share/emocon-app/install.sh" --uninstall --purge
+          X_CFG="$T_RUN/custom_cfg"
+          X_CACHE="$T_RUN/custom_cache"
+          X_DATA="$T_RUN/custom_data"
+          mkdir -p "$X_CFG/emocon" "$X_CACHE/emocon" "$X_DATA/emocon"
+          HOME="$T_HOME" XDG_CONFIG_HOME="$X_CFG" XDG_CACHE_HOME="$X_CACHE" XDG_DATA_HOME="$X_DATA" EMOCON_NO_GSETTINGS=1 bash "$T_HOME/.local/share/emocon-app/install.sh" --uninstall --purge
           test ! -e "$T_HOME/.local/share/emocon-app"
           test ! -e "$T_HOME/.local/bin/emocon"
           test ! -e "$T_HOME/.local/bin/emocon-toggle"
+          test ! -e "$X_CFG/emocon"
+          test ! -e "$X_CACHE/emocon"
+          test ! -e "$X_DATA/emocon"
 
           # Verify .deb packaging succeeds with dpkg-deb
           mkdir -p "$T_DEB/DEBIAN" "$T_DEB/usr/bin" "$T_DEB/usr/share/emocon" "$T_DEB/usr/share/applications" "$T_DEB/usr/share/icons/hicolor/scalable/apps"

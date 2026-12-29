@@ -2522,6 +2522,24 @@ test "onboarding_path_resolution_and_setup_guards" {
         )
         assert (try { std.sys.Fs.exists(installed_meta)? } catch { std.sys.IoError { .. } => false })
 
+        // 5. install_gnome_bridge_in reports copy failure when destination write fails (dir blocking target file)
+        let bad_home = std.path.join(tmp, "bad_home")
+        let blocking_dir = std.path.join(
+            std.path.join(std.path.join(std.path.join(bad_home, ".local"), "share"), "gnome-shell"),
+            std.path.join("extensions", std.path.join("emocon-bridge@emocon", "metadata.json")),
+        )
+        let _ = try { std.sys.Fs.make_dir_all(blocking_dir)? } catch { std.sys.IoError { .. } => () }
+        let fail_msg = install_gnome_bridge_in(bad_home, ok_ext, false)
+        assert fail_msg.contains("Failed to copy")
+
+        // 6. uninstall_user_setup_in cleans up launcher, .desktop, icon, and GNOME bridge extension
+        let _ = install_launcher_and_shortcut_in(fake_home, fake_exe, std.path.join(fake_exe, "assets/only_exe.css"), true, false)
+        let umsg = uninstall_user_setup_in(fake_home, false)
+        assert umsg.contains("Removed")
+        assert !(try { std.sys.Fs.exists(std.path.join(std.path.join(std.path.join(fake_home, ".local"), "bin"), "emocon-toggle"))? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(std.path.join(std.path.join(std.path.join(fake_home, ".local"), "share"), std.path.join("applications", "emocon.desktop")))? } catch { std.sys.IoError { .. } => true })
+        assert !(try { std.sys.Fs.exists(installed_meta)? } catch { std.sys.IoError { .. } => true })
+
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
 }
