@@ -1464,10 +1464,12 @@ static void on_gif_search_copied(bool ok, bool oversize, gsize written, gpointer
         && job->ctx && job->ctx->running
         && job->search_seq == job->ctx->gif_search_seq;
     if (alive && ok && written > 0) {
+        char *ep = emocon_escape_tsv(job->json_path ? job->json_path : "");
         char *eq = emocon_escape_tsv(job->query ? job->query : "");
         char *ec = emocon_escape_tsv(job->cursor ? job->cursor : "");
         emocon_queue_cmdf(job->ctx, "GIF_ONLINE_PARSE\t%s\t%s\t%" PRIu64 "\t%d\t%s\t%s\t%" PRIu64,
-            job->provider, job->json_path, job->search_seq, job->append ? 1 : 0, eq, ec, job->cache_gen);
+            job->provider, ep, job->search_seq, job->append ? 1 : 0, eq, ec, job->cache_gen);
+        g_free(ep);
         g_free(eq);
         g_free(ec);
     } else {

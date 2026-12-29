@@ -1271,13 +1271,19 @@ test "gif_vault_parser_protocol_and_online_parsers" {
         let rest_cmd = "GIF_TRASH_RESTORE\t"; rest_cmd.push(gid3)
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, rest_cmd)
 
-        // GIF_ONLINE_PARSE deletes staged json and emits 9-col R\t records
-        let jtmp = std.path.join(tmp, "mock.json")
+        // GIF_ONLINE_PARSE deletes managed .search-<pid>-<seq>.json and emits 9-col R\t records,
+        // while preserving any non-managed filename!
+        let jtmp = std.path.join(tmp, ".search-9-1.json")
         let _ = try { std.sys.write_text(jtmp, klipy_mock)? } catch { std.sys.IoError { .. } => () }
-        let parse_cmd = "GIF_ONLINE_PARSE\tklipy\t"; parse_cmd.push(jtmp)
+        let parse_cmd = "GIF_ONLINE_PARSE\tklipy\t"; parse_cmd.push(escape_tsv(jtmp))
         let (ok_k, ok_p) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, parse_cmd))
         assert ok_k == "GIF_ONLINE_RESULTS" && ok_p.contains("R\tk1\tHappy Cat\t")
         assert !(try { std.sys.Fs.exists(jtmp)? } catch { std.sys.IoError { .. } => true })
+        let keep_j = std.path.join(tmp, "user_keep.json")
+        let _ = try { std.sys.write_text(keep_j, klipy_mock)? } catch { std.sys.IoError { .. } => () }
+        let parse_keep = "GIF_ONLINE_PARSE\tklipy\t"; parse_keep.push(escape_tsv(keep_j))
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut idx, mut undo_st, cfg_path, clip_dir, gif_dir, parse_keep)
+        assert (try { std.sys.Fs.exists(keep_j)? } catch { std.sys.IoError { .. } => false })
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
@@ -1727,9 +1733,9 @@ test "online_gif_pagination_and_protocol" {
         assert qp.starts_with("giphy\t7\t1\thttps://api.giphy.com/v1/gifs/search?")
         assert qp.contains("limit=40&offset=40")
 
-        let jtmp = std.path.join(tmp, "giphy_p2.json")
+        let jtmp = std.path.join(tmp, ".search-1-1.json")
         let _ = try { std.sys.write_text(jtmp, g_mid)? } catch { std.sys.IoError { .. } => () }
-        let pcmd = "GIF_ONLINE_PARSE\tgiphy\t"; pcmd.push(jtmp); pcmd.push("\t7\t1")
+        let pcmd = "GIF_ONLINE_PARSE\tgiphy\t"; pcmd.push(escape_tsv(jtmp)); pcmd.push("\t7\t1")
         let (pk, pp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut cidx, mut gidx, mut undo_st, cfg_path, clip_dir, gif_dir, pcmd))
         assert pk == "GIF_ONLINE_RESULTS"
         assert pp.starts_with("M\t7\t1\t80\nR\tg1\tCat\t")
@@ -3285,7 +3291,9 @@ test "transactional_snippet_persistence_and_tab_backup_paths" {
         assert !has_snippet_title(cfg, "ShouldFail")
         assert undo_st.undo.len() == undo_len_before
 
-        // 4. Export & import backup paths containing literal tabs roundtrip cleanly via escape_tsv / unescape_tsv!
+        // 4. Export & import backup paths containing literal tabs AND carriage returns roundtrip cleanly!
+        let cr_str = "line1\r\nline2\t\\end"
+        assert unescape_tsv(escape_tsv(cr_str)) == cr_str
         let tab_backup = std.path.join(tmp, "my\tbackup\\file.json")
         let ecmd = "EXPORT\t"; ecmd.push(escape_tsv(tab_backup))
         let (exk, exp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, ecmd))
@@ -3297,6 +3305,24 @@ test "transactional_snippet_persistence_and_tab_backup_paths" {
         let (imk, _) = reply_to_str(handle_host_cmd(cat, mut cfg_imp, mut clip_idx, mut gif_idx, mut undo_st, cfg_imp_path, clip_dir, gif_dir, icmd))
         assert imk == "CONFIG"
         assert has_snippet_title(cfg_imp, "Prompt")
+
+        // 5. Privacy-setting persistence failure reverts state & reports failure; clear_clipboard failure reports error!
+        let (cpk, cpp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, bad_cfg_dir, clip_dir, gif_dir, "SET\tclipboard_enabled\t0"))
+        assert cpk == "CONFIG" && cpp.contains("Couldn't save clipboard setting") && cfg.clipboard_enabled
+        let bad_clip_dir = std.path.join(tmp, "bad_clip_idx_dir")
+        let _ = try { std.sys.Fs.make_dir_all(clip_index_path(bad_clip_dir))? } catch { std.sys.IoError { .. } => () }
+        let (clk, clp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, bad_clip_dir, gif_dir, "CLIP_CLEAR"))
+        assert clk == "STATUS" && clp.contains("Couldn't clear")
+
+        // 6. Valid GIF with damaged gifs/index.json reports storage/index error (NEVER "Not a valid GIF")!
+        let bad_gif_dir = std.path.join(tmp, "bad_gif_idx_dir")
+        let _ = try { std.sys.Fs.make_dir_all(bad_gif_dir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(gif_index_path(bad_gif_dir), "{corrupt")? } catch { std.sys.IoError { .. } => () }
+        let good_gif = std.path.join(tmp, "valid_demo.gif")
+        let _ = try { std.sys.Fs.write(good_gif, make_minimal_gif(80, 60, 42u8))? } catch { std.sys.IoError { .. } => () }
+        let gimp = "GIF_IMPORT\t"; gimp.push(escape_tsv(good_gif)); gimp.push("\tValid\tReactions\ttest\t\t0")
+        let (gik, gip) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, bad_gif_dir, gimp))
+        assert gik == "STATUS" && gip.contains("index.json") && !gip.contains("Not a valid GIF")
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }

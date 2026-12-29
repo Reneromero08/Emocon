@@ -579,11 +579,24 @@ pub fn ingest_clip_text(dir: str, mut idx: ClipIndex, text: str, limit: u64) -> 
     ingest_clip_text_with_budget(dir, mut idx, text, limit, MAX_CLIP_CACHE_BYTES)
 }
 
+fn is_managed_clip_temp_path(dir: str, p: str) -> bool needs { std.sys.Fs } {
+    let fname = try { std.path.file_name(p)? } catch { std.NotFound { .. } => return false }
+    if !is_managed_incoming_filename(fname) {
+        return false
+    }
+    let par = try { std.path.parent(p)? } catch { std.NotFound { .. } => return false }
+    let d_canon = try { std.path.resolve(dir)? } catch { std.sys.IoError { .. } => dir.clone() }
+    let p_canon = try { std.path.resolve(par)? } catch { std.sys.IoError { .. } => par.clone() }
+    d_canon == p_canon
+}
+
 pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width: u64, height: u64, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs } {
     let raw = try { std.sys.Fs.read(tmp_png)? } catch {
         std.sys.IoError { .. } => return false,
     }
-    let _ = try { std.sys.Fs.remove(tmp_png)? } catch { std.sys.IoError { .. } => () }
+    if is_managed_clip_temp_path(dir, tmp_png) {
+        let _ = try { std.sys.Fs.remove(tmp_png)? } catch { std.sys.IoError { .. } => () }
+    }
     if raw.is_empty() {
         return false
     }
@@ -659,11 +672,15 @@ pub fn ingest_clip_file(dir: str, mut idx: ClipIndex, tmp_path: str, limit: u64)
     let text = try { std.sys.Fs.read_text(tmp_path)? } catch {
         std.sys.IoError { .. } => return false,
         std.Malformed { .. } => {
-            let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+            if is_managed_clip_temp_path(dir, tmp_path) {
+                let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+            }
             return false
         },
     }
-    let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+    if is_managed_clip_temp_path(dir, tmp_path) {
+        let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+    }
     ingest_clip_text(dir, mut idx, text, limit)
 }
 
@@ -910,7 +927,7 @@ pub fn refresh_clip_from_edit_file(
     .Some(new_id)
 }
 
-pub fn clear_clip_history(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
+pub fn clear_clip_history(dir: str, mut idx: ClipIndex) -> bool needs { std.sys.Fs } {
     let prev_items = idx.items.clone()
     let kept: Vec<ClipItem> = []
     let to_remove: Vec<str> = []
@@ -924,11 +941,12 @@ pub fn clear_clip_history(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
     idx.items = move kept
     if !save_clip_index(dir, idx) {
         idx.items = move prev_items
-        return
+        return false
     }
     for p in to_remove {
         let _ = try { std.sys.Fs.remove(p)? } catch { std.sys.IoError { .. } => () }
     }
+    true
 }
 
 pub fn search_clip_items(idx: ClipIndex, query: str) -> Vec<u64> {

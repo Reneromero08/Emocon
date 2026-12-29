@@ -133,7 +133,7 @@ pub fn escape_tsv(s: str) -> str {
         } else if ch == 10 { // '\n'
             b.push_str("\\n")
         } else if ch == 13 { // '\r'
-            ()
+            b.push_str("\\r")
         } else if ch == 9 { // '\t'
             b.push_str("\\t")
         } else {
@@ -154,6 +154,10 @@ pub fn unescape_tsv(s: str) -> str {
                 b.push_byte(10)
                 i += 2
                 continue
+            } else if nx == 114 { // 'r'
+                b.push_byte(13)
+                i += 2
+                continue
             } else if nx == 116 { // 't'
                 b.push_byte(9)
                 i += 2
@@ -168,6 +172,24 @@ pub fn unescape_tsv(s: str) -> str {
         i += 1
     }
     try { b.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+fn is_managed_search_temp_filename(nm: str) -> bool {
+    if !nm.starts_with(".search-") || !nm.ends_with(".json") || nm.len() <= 13 {
+        return false
+    }
+    let body_end = nm.len() - 5
+    let dash = body_end
+    for i in 8..body_end {
+        let c = nm.byte(i)
+        if c == 45 {
+            if dash != body_end { return false }
+            dash = i
+        } else if c < 48 || c > 57 {
+            return false
+        }
+    }
+    dash > 8 && dash + 1 < body_end
 }
 
 pub struct HostReply {
@@ -1328,25 +1350,45 @@ pub fn handle_host_cmd(
         return reply_str("GIF_PROVIDER_STATE", resp)
     } else if op == "SET" && parts.len() >= 3 {
         if parts[1] == "clear_clipboard" {
-            clear_clip_history(clip_dir, mut clip_idx)
-            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
+            if clear_clip_history(clip_dir, mut clip_idx) {
+                prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
+                return reply_str("STATUS", "Unpinned clipboard history cleared (pinned & Trash kept) ✓")
+            }
+            return reply_str("STATUS", "Couldn't clear clipboard history — check clip/index.json permissions")
         } else {
             if undo_st.config_read_only {
                 return reply_str("STATUS", "Read-only recovery mode: fix or reset config.json before saving settings")
             }
-            apply_setting(mut cfg, parts[1], parts[2])
-            if parts[1] == "gif_provider" || parts[1] == "gif_api_key" || parts[1] == "gif_content_filter" {
+            let prev_cfg = cfg.clone()
+            let key_s = parts[1]
+            apply_setting(mut cfg, key_s, parts[2])
+            if key_s == "gif_provider" || key_s == "gif_api_key" || key_s == "gif_content_filter" {
                 online_gif_cache_clear(mut undo_st.gif_online_cache)
                 undo_st.gif_cache_gen += 1
             }
-            let _ = persist_config_ok(cfg, cfg_path, undo_st)
-            if parts[1] == "placement_mode" {
+            if !persist_config_ok(cfg, cfg_path, undo_st) {
+                cfg = move prev_cfg
+                if key_s == "clipboard_enabled" || key_s == "clipboard_clear_on_startup" || key_s == "clipboard_auto_gif_url" {
+                    let kv = encode_config_kv(cfg)
+                    let gd = inspect_gif_index(gif_dir)
+                    let cd = inspect_clip_index(clip_dir)
+                    kv.push_str("gif_index_damaged="); kv.push_str(if gd is .Valid || gd is .EmptyNew { "0\n" } else { "1\n" })
+                    kv.push_str("clip_index_damaged="); kv.push_str(if cd is .Valid || cd is .EmptyNew { "0\n" } else { "1\n" })
+                    kv.push_str("config_status_msg=Couldn't save clipboard setting — previous setting kept\n")
+                    return reply_bytes("CONFIG", move kv)
+                }
+                return reply_str("STATUS", "Couldn't save setting — check config.json permissions")
+            }
+            if key_s == "placement_mode" {
                 return reply_str("PLACE_DESC", placement_description(cfg.placement_mode))
+            }
+            if key_s == "clipboard_enabled" {
+                return reply_str("STATUS", if cfg.clipboard_enabled { "Clipboard history enabled ✓" } else { "Clipboard history turned off ✓" })
             }
         }
     } else if op == "CLIP_INGEST" && parts.len() >= 2 {
         if !undo_st.config_read_only && cfg.clipboard_enabled {
-            let ok = ingest_clip_file(clip_dir, mut clip_idx, parts[1], cfg.clipboard_limit)
+            let ok = ingest_clip_file(clip_dir, mut clip_idx, unescape_tsv(parts[1]), cfg.clipboard_limit)
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
             if ok && cfg.clipboard_auto_gif_url && !clip_idx.items.is_empty() && !clip_idx.items[0].is_image && clip_idx.items[0].bytes <= 2048 {
                 let prev = clip_idx.items[0].preview
@@ -1380,7 +1422,7 @@ pub fn handle_host_cmd(
         if !undo_st.config_read_only && cfg.clipboard_enabled {
             let w = try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
             let h = try { std.num.parse_u64(parts[3])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
-            let _ = ingest_clip_image_file(clip_dir, mut clip_idx, parts[1], w, h, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
+            let _ = ingest_clip_image_file(clip_dir, mut clip_idx, unescape_tsv(parts[1]), w, h, cfg.clipboard_limit, MAX_CLIP_CACHE_BYTES)
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         }
     } else if op == "CLIP_PICK" && parts.len() >= 3 {
@@ -1405,8 +1447,11 @@ pub fn handle_host_cmd(
             undo_st.redo = []
         }
     } else if op == "CLIP_CLEAR" {
-        clear_clip_history(clip_dir, mut clip_idx)
-        prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
+        if clear_clip_history(clip_dir, mut clip_idx) {
+            prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
+            return reply_str("STATUS", "Unpinned clipboard history cleared (pinned & Trash kept) ✓")
+        }
+        return reply_str("STATUS", "Couldn't clear clipboard history — check clip/index.json permissions")
     } else if op == "CLIP_SAVE_SNIP" && parts.len() >= 2 {
         let clip_id = resolve_clip_id(clip_idx, undo_st, parts[1])
         let is_img = false
@@ -2082,7 +2127,8 @@ pub fn handle_host_cmd(
             let t = ascii_lower(p.trim())
             if !t.is_empty() { tags.push(move t) }
         }
-        if ingest_gif_file(gif_dir, mut gif_idx, src_p, unescape_tsv(parts[2]), cat_s, tags, unescape_tsv(parts[5]), remove_src) is .Some(res) {
+        let res = ingest_gif_file_checked(gif_dir, mut gif_idx, src_p, unescape_tsv(parts[2]), cat_s, tags, unescape_tsv(parts[5]), remove_src)
+        if res.ok {
             let msg = if res.added_new {
                 undo_st.undo.push(UndoOp { action: "add", kind: "gif", id: res.id })
                 undo_st.redo = []
@@ -2101,7 +2147,7 @@ pub fn handle_host_cmd(
         if !fb_seq.is_empty() {
             return reply_str("CLIP_FALLBACK_IMG", fb_seq)
         }
-        return reply_str("STATUS", "Not a valid GIF file (must be GIF87a/89a <= 25 MB)")
+        return reply_str("STATUS", res.err_msg)
     } else if op == "GIF_IMPORT_PIN" && parts.len() >= 7 {
         let tags: Vec<str> = []
         for p in unescape_tsv(parts[4]).split(",") {
@@ -2109,7 +2155,8 @@ pub fn handle_host_cmd(
             if !t.is_empty() { tags.push(move t) }
         }
         let remove_src = (parts[6] == "1")
-        if ingest_gif_file(gif_dir, mut gif_idx, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags, unescape_tsv(parts[5]), remove_src) is .Some(res) {
+        let res = ingest_gif_file_checked(gif_dir, mut gif_idx, unescape_tsv(parts[1]), unescape_tsv(parts[2]), unescape_tsv(parts[3]), tags, unescape_tsv(parts[5]), remove_src)
+        if res.ok {
             if res.added_new {
                 undo_st.undo.push(UndoOp { action: "add", kind: "gif", id: res.id.clone() })
                 undo_st.redo = []
@@ -2124,7 +2171,7 @@ pub fn handle_host_cmd(
             }
             return reply_str("STATUS", "GIF saved & pinned to Favorites ★")
         }
-        return reply_str("STATUS", "Not a valid GIF file (must be GIF87a/89a <= 25 MB)")
+        return reply_str("STATUS", res.err_msg)
     } else if op == "GIF_IMPORT_AND_PICK" && parts.len() == 9 {
         let dl_req_id = parts[1]
         let dl_req_num = try { std.num.parse_u64(dl_req_id)? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
@@ -2139,7 +2186,8 @@ pub fn handle_host_cmd(
             if !t.is_empty() { tags.push(move t) }
         }
         let src_url = unescape_tsv(parts[8])
-        if ingest_gif_file(gif_dir, mut gif_idx, unescape_tsv(parts[4]), unescape_tsv(parts[5]), unescape_tsv(parts[6]), tags, src_url, remove_src) is .Some(res) {
+        let res = ingest_gif_file_checked(gif_dir, mut gif_idx, unescape_tsv(parts[4]), unescape_tsv(parts[5]), unescape_tsv(parts[6]), tags, src_url, remove_src)
+        if res.ok {
             if res.added_new {
                 undo_st.undo.push(UndoOp { action: "add", kind: "gif", id: res.id.clone() })
                 undo_st.redo = []
@@ -2162,7 +2210,8 @@ pub fn handle_host_cmd(
             return reply_str("GIF_DELIVER_FILE_TRACKED", resp)
         }
         let fmsg = dl_req_id.clone()
-        fmsg.push("\tNot a valid GIF file (must be GIF87a/89a <= 25 MB)")
+        fmsg.push("\t")
+        fmsg.push(res.err_msg)
         return reply_str("GIF_IMPORT_FAIL", fmsg)
     } else if op == "GIF_PICK" && parts.len() >= 3 {
         let gid = parts[1]
@@ -2255,14 +2304,17 @@ pub fn handle_host_cmd(
         return reply_str("GIF_HTTP_SEARCH", resp)
     } else if op == "GIF_ONLINE_PARSE" && parts.len() >= 3 {
         let prov = parts[1]
-        let jpath = parts[2]
+        let jpath = unescape_tsv(parts[2])
         let seq = if parts.len() >= 4 { parts[3].clone() } else { "0" }
         let app = if parts.len() >= 5 { parts[4].clone() } else { "0" }
         let raw_json = try { std.sys.Fs.read_text(jpath)? } catch {
             std.sys.IoError { .. } => "",
             std.Malformed { .. } => "",
         }
-        let _ = try { std.sys.Fs.remove(jpath)? } catch { std.sys.IoError { .. } => () }
+        let jfname = try { std.path.file_name(jpath)? } catch { std.NotFound { .. } => "" }
+        if is_managed_search_temp_filename(jfname) {
+            let _ = try { std.sys.Fs.remove(jpath)? } catch { std.sys.IoError { .. } => () }
+        }
         let req_gen: u64 = if parts.len() >= 8 {
             try { std.num.parse_u64(parts[7])? } catch {
                 std.Malformed { .. } => 0,

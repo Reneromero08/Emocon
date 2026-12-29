@@ -102,7 +102,7 @@ char *emocon_escape_tsv(const char *s) {
         for (const char *p = s; *p; p++) {
             if (*p == '\\') g_string_append(out, "\\\\");
             else if (*p == '\n') g_string_append(out, "\\n");
-            else if (*p == '\r') continue;
+            else if (*p == '\r') g_string_append(out, "\\r");
             else if (*p == '\t') g_string_append(out, "\\t");
             else g_string_append_c(out, *p);
         }
@@ -116,6 +116,7 @@ char *emocon_unescape_tsv(const char *s) {
         for (const char *p = s; *p; p++) {
             if (*p == '\\' && p[1]) {
                 if (p[1] == 'n') { g_string_append_c(out, '\n'); p++; continue; }
+                if (p[1] == 'r') { g_string_append_c(out, '\r'); p++; continue; }
                 if (p[1] == 't') { g_string_append_c(out, '\t'); p++; continue; }
                 if (p[1] == '\\') { g_string_append_c(out, '\\'); p++; continue; }
             }
@@ -919,7 +920,9 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
     snprintf(fname, sizeof(fname), ".incoming-%lu-%lu.tmp", host_current_pid(), (unsigned long)ctx->clip_seq);
     char *tmp_path = g_build_filename(dir, fname, NULL);
     if (g_file_set_contents(tmp_path, text, -1, NULL)) {
-        emocon_queue_cmdf(ctx, "CLIP_INGEST\t%s", tmp_path);
+        char *ep = emocon_escape_tsv(tmp_path);
+        emocon_queue_cmdf(ctx, "CLIP_INGEST\t%s", ep);
+        g_free(ep);
         if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
             emocon_request_view(ctx, true);
         }
@@ -940,7 +943,9 @@ void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex) {
     snprintf(fname, sizeof(fname), ".incoming-%lu-%lu.png", host_current_pid(), (unsigned long)ctx->clip_seq);
     char *tmp_path = g_build_filename(dir, fname, NULL);
     if (gdk_texture_save_to_png(tex, tmp_path)) {
-        emocon_queue_cmdf(ctx, "CLIP_INGEST_IMG\t%s\t%d\t%d", tmp_path, w, h);
+        char *ep = emocon_escape_tsv(tmp_path);
+        emocon_queue_cmdf(ctx, "CLIP_INGEST_IMG\t%s\t%d\t%d", ep, w, h);
+        g_free(ep);
         if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
             emocon_request_view(ctx, true);
         }
@@ -1789,13 +1794,13 @@ static void on_clip_notice_dismiss(GtkButton *btn, gpointer data) {
 static void on_clip_notice_turn_off(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || ctx->config_read_only) return;
     ctx->clipboard_enabled = false;
     ctx->clipboard_notice_seen = true;
-    emocon_set_setting(ctx, "clipboard_enabled", "0");
     emocon_set_setting(ctx, "clipboard_notice_seen", "1");
+    emocon_set_setting(ctx, "clipboard_enabled", "0");
     emocon_sync_settings_ui(ctx);
     emocon_request_view(ctx, false);
-    if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard history turned off");
 }
 
 static void on_clip_notice_manage(GtkButton *btn, gpointer data) {
@@ -3406,6 +3411,7 @@ static void on_search_changed(GtkEditable *ed, gpointer data) {
     gtk_entry_set_icon_from_icon_name(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, has ? "edit-clear-symbolic" : NULL);
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, has);
     snprintf(ctx->query, sizeof(ctx->query), "%s", t ? t : "");
+    emocon_utf8_truncate(ctx->query, sizeof(ctx->query) - 1);
     if (ctx->search_debounce_id) {
         g_source_remove(ctx->search_debounce_id);
         ctx->search_debounce_id = 0;
@@ -5271,43 +5277,43 @@ uint64_t emocon_host_next_cmd_len(uint64_t handle) {
 
 uint64_t emocon_host_take_cmd(uint64_t handle, uint8_t *out, size_t cap) {
     AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
-    while (ctx && !g_queue_is_empty(&ctx->cmd_queue)) {
-        char *s = (char *)g_queue_pop_head(&ctx->cmd_queue);
-        if (!s) continue;
-        size_t len = strlen(s);
-        if (len > cap || len > EMOCON_MAX_CMD_BYTES) {
-            /* NEVER silently truncate any command (especially persistence or tracked GIF commands)! */
-            if (g_str_has_prefix(s, "GIF_IMPORT_AND_PICK\t")) {
-                const char *p = s + strlen("GIF_IMPORT_AND_PICK\t");
-                const char *tab = strchr(p, '\t');
-                char *id_s = tab ? g_strndup(p, (gsize)(tab - p)) : g_strdup(p);
-                uint64_t req_id = 0;
-                if (id_s && id_s[0] >= '1' && id_s[0] <= '9') {
-                    errno = 0;
-                    char *ep = NULL;
-                    unsigned long long v = strtoull(id_s, &ep, 10);
-                    if (errno == 0 && ep && *ep == '\0' && v > 0) req_id = (uint64_t)v;
-                }
-                g_free(id_s);
-                if (req_id > 0) emocon_gif_take_dl_target(ctx, req_id, NULL, NULL);
-                if (ctx->footer_label) {
-                    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "GIF command exceeded transport limit and was canceled");
-                }
-            } else if (g_str_has_prefix(s, "ADDSNIP\t") || g_str_has_prefix(s, "ADD\t")) {
-                if (ctx->footer_label) {
-                    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet is too large to save (max 1 MB). Your draft is still here.");
-                }
-            } else if (ctx->footer_label) {
-                gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Command exceeded transport limit and was rejected");
+    /* Consume AT MOST ONE queued entry per invocation so rejecting an oversized command
+     * never drains or mis-sizes subsequent legitimate commands queued behind it! */
+    if (!ctx || g_queue_is_empty(&ctx->cmd_queue)) return 0;
+    char *s = (char *)g_queue_pop_head(&ctx->cmd_queue);
+    if (!s) return 0;
+    size_t len = strlen(s);
+    if (len > cap || len > EMOCON_MAX_CMD_BYTES) {
+        /* NEVER silently truncate any command (especially persistence or tracked GIF commands)! */
+        if (g_str_has_prefix(s, "GIF_IMPORT_AND_PICK\t")) {
+            const char *p = s + strlen("GIF_IMPORT_AND_PICK\t");
+            const char *tab = strchr(p, '\t');
+            char *id_s = tab ? g_strndup(p, (gsize)(tab - p)) : g_strdup(p);
+            uint64_t req_id = 0;
+            if (id_s && id_s[0] >= '1' && id_s[0] <= '9') {
+                errno = 0;
+                char *ep = NULL;
+                unsigned long long v = strtoull(id_s, &ep, 10);
+                if (errno == 0 && ep && *ep == '\0' && v > 0) req_id = (uint64_t)v;
             }
-            g_free(s);
-            continue;
+            g_free(id_s);
+            if (req_id > 0) emocon_gif_take_dl_target(ctx, req_id, NULL, NULL);
+            if (ctx->footer_label) {
+                gtk_label_set_text(GTK_LABEL(ctx->footer_label), "GIF command exceeded transport limit and was canceled");
+            }
+        } else if (g_str_has_prefix(s, "ADDSNIP\t") || g_str_has_prefix(s, "ADD\t")) {
+            if (ctx->footer_label) {
+                gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet is too large to save (max 1 MB). Your draft is still here.");
+            }
+        } else if (ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Command exceeded transport limit and was rejected");
         }
-        memcpy(out, s, len);
         g_free(s);
-        return (uint64_t)len;
+        return 0;
     }
-    return 0;
+    memcpy(out, s, len);
+    g_free(s);
+    return (uint64_t)len;
 }
 
 static uint64_t parse_strict_req_id(const char *s) {

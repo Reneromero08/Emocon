@@ -325,7 +325,6 @@ static void on_clear_clipboard(GtkButton *btn, gpointer data) {
     emocon_clear_thumb_cache(ctx);
     emocon_set_setting(ctx, "clear_clipboard", "1");
     ctx->view_needs_reload = true;
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Unpinned clipboard history cleared (pinned & Trash kept)");
 }
 
 static void on_gif_paste_btn(GtkButton *btn, gpointer data) {

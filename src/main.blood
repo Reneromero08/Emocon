@@ -1158,7 +1158,7 @@ pub fn main() -> u8 {
             config_recovery_reason: cfg_recovery_reason.clone(),
         }
         if !cfg_read_only && cfg.clipboard_clear_on_startup {
-            clear_clip_history(clip_dir, mut clip_idx)
+            let _ = clear_clip_history(clip_dir, mut clip_idx)
         }
 
         provide { EmoconHost } {
