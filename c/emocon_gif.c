@@ -1747,7 +1747,7 @@ static void render_online_results(AppCtx *ctx, char *buf) {
         ctx->gif_online_col_h[best_c] += th + 8;
 
         if (sess && prev_url && (g_str_has_prefix(prev_url, "https://") || g_str_has_prefix(prev_url, "http://"))) {
-            char *clean_fn = g_strdup_printf("%s.gif", id);
+            char *clean_fn = g_strdup_printf("emocon_thumb_%s.gif", id);
             for (char *q = clean_fn; *q; q++) {
                 if (!g_ascii_isalnum(*q) && *q != '.' && *q != '-' && *q != '_') *q = '_';
             }

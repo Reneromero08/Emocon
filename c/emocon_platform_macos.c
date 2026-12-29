@@ -106,12 +106,26 @@ bool emocon_ibus_commit(const char *utf8_text) {
     return posted_all;
 }
 
+int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
+    (void)target_token;
+    return emocon_ibus_commit(utf8_text) ? 1 : 0;
+}
+
 bool emocon_ibus_has_pending(void) { return false; }
 
 void emocon_ibus_restore_sync(void) {}
 
+uint64_t emocon_bridge_capture_target(void) {
+    return 0;
+}
+
 bool emocon_bridge_focus_last(void) {
     return false;
+}
+
+bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
+    (void)target_token;
+    return emocon_bridge_paste_clipboard();
 }
 
 bool emocon_bridge_paste_clipboard(void) {

@@ -101,25 +101,46 @@ static GDBusConnection *get_session_bus(void) {
     return g_session_bus;
 }
 
-static bool bridge_insert_text_fast(const char *utf8_text) {
-    if (!getenv("WAYLAND_DISPLAY")) return false;
+/* Returns: 1 = committed via GNOME Wayland text-input-v3,
+ *          0 = bridge unavailable or confirmed non-Wayland target (safe to try IBus),
+ *         -1 = intended target changed/disappeared (PROHIBIT IBus fallthrough!). */
+static int bridge_insert_text_for_target(const char *utf8_text, uint64_t target_token) {
+    if (!getenv("WAYLAND_DISPLAY")) return 0;
     GDBusConnection *conn = get_session_bus();
-    if (!conn) return false;
+    if (!conn) return 0;
     GError *err = NULL;
     GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "InsertTextForTarget",
+        g_variant_new("(st)", utf8_text, (guint64)target_token), G_VARIANT_TYPE("(i)"),
+        G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
+    if (!err && res) {
+        gint32 rc = 0;
+        g_variant_get(res, "(i)", &rc);
+        g_variant_unref(res);
+        return (int)rc;
+    }
+    bool unknown_method = (err && g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD));
+    if (err) g_error_free(err);
+    if (!unknown_method) {
+        /* Bridge is unreachable/not running (e.g. non-GNOME Wayland); safe to fall back to IBus. */
+        return 0;
+    }
+    /* Compatibility fallback ONLY when running against a pre-reload bridge lacking InsertTextForTarget. */
+    err = NULL;
+    res = g_dbus_connection_call_sync(
         conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "InsertTextV2",
         g_variant_new("(s)", utf8_text), G_VARIANT_TYPE("(b)"),
         G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
     if (err) {
         g_error_free(err);
-        return false;
+        return 0;
     }
     gboolean ok = FALSE;
     if (res) {
         g_variant_get(res, "(b)", &ok);
         g_variant_unref(res);
     }
-    return ok ? true : false;
+    return ok ? 1 : 0;
 }
 
 static void ensure_wayland_ibus_address(bool force) {
@@ -203,11 +224,14 @@ static void flush_queue(void) {
 }
 
 static void on_engine_enable(IBusEngine *engine) {
+    /* Ignore late engine-enable signals arriving after expiry/restore cleared active state. */
+    if (!g_engine_active_or_pending) return;
     g_active_engine = engine;
     flush_queue();
 }
 
 static void on_engine_focus_in(IBusEngine *engine) {
+    if (!g_engine_active_or_pending) return;
     g_active_engine = engine;
     flush_queue();
 }
@@ -257,7 +281,8 @@ bool emocon_ibus_extract_engine_name_from_reply(GVariant *res, char *out, size_t
                         && strcmp(g_variant_get_string(type_v, NULL), "IBusEngineDesc") == 0);
         if (type_ok && name_v && g_variant_is_of_type(name_v, G_VARIANT_TYPE_STRING)) {
             const char *nm = g_variant_get_string(name_v, NULL);
-            if (nm && *nm && strcmp(nm, EMOCON_ENGINE_NAME) != 0) {
+            /* Reject empty, self-engine, or oversized (> out_cap-1) names instead of truncating! */
+            if (nm && *nm && strcmp(nm, EMOCON_ENGINE_NAME) != 0 && strlen(nm) < out_cap) {
                 snprintf(out, out_cap, "%s", nm);
                 captured = true;
             }
@@ -496,12 +521,7 @@ bool emocon_ibus_init(void) {
     return true;
 }
 
-bool emocon_ibus_commit(const char *utf8_text) {
-    if (!utf8_text || !*utf8_text) return false;
-    /* Fast path on GNOME Wayland: Mutter Clutter.InputMethod.commit (< 3ms, zero engine switch) */
-    if (bridge_insert_text_fast(utf8_text)) {
-        return true;
-    }
+static bool ibus_daemon_commit(const char *utf8_text) {
     if (!emocon_ibus_init()) return false;
     if (g_restore_id) {
         g_source_remove(g_restore_id);
@@ -533,6 +553,21 @@ bool emocon_ibus_commit(const char *utf8_text) {
     return true;
 }
 
+int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
+    if (!utf8_text || !*utf8_text) return 0;
+    if (target_token == EMOCON_TARGET_INVALID) return -1;
+    /* Fast path on GNOME Wayland: Mutter Clutter.InputMethod.commit (< 3ms, target-verified).
+     * If bridge explicitly reports TARGET_MISMATCH (-1), DO NOT fall through to IBus! */
+    int br = bridge_insert_text_for_target(utf8_text, target_token);
+    if (br == 1) return 1;
+    if (br < 0) return -1;
+    return ibus_daemon_commit(utf8_text) ? 1 : 0;
+}
+
+bool emocon_ibus_commit(const char *utf8_text) {
+    return emocon_ibus_commit_for_target(utf8_text, 0) == 1;
+}
+
 bool emocon_ibus_has_pending(void) {
     return !g_queue_is_empty(&g_queue) || g_restore_id != 0;
 }
@@ -560,6 +595,29 @@ void emocon_ibus_restore_sync(void) {
     }
 }
 
+uint64_t emocon_bridge_capture_target(void) {
+    if (!getenv("WAYLAND_DISPLAY")) return 0;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return 0;
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "CaptureAndFocusTarget",
+        NULL, G_VARIANT_TYPE("(t)"), G_DBUS_CALL_FLAGS_NONE, 150, NULL, &err);
+    if (!err && res) {
+        guint64 tok = 0;
+        g_variant_get(res, "(t)", &tok);
+        g_variant_unref(res);
+        /* Bridge is live: tok == 0 means the user's intended target disappeared/cannot be focused! */
+        return (tok != 0) ? (uint64_t)tok : EMOCON_TARGET_INVALID;
+    }
+    bool unknown_method = (err && g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD));
+    if (err) g_error_free(err);
+    if (unknown_method) {
+        return emocon_bridge_focus_last() ? 1ULL : EMOCON_TARGET_INVALID;
+    }
+    return 0;
+}
+
 bool emocon_bridge_focus_last(void) {
     if (!getenv("WAYLAND_DISPLAY")) return false;
     GDBusConnection *conn = get_session_bus();
@@ -578,6 +636,28 @@ bool emocon_bridge_focus_last(void) {
         g_variant_unref(res);
     }
     return ok ? true : false;
+}
+
+bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
+    if (target_token == EMOCON_TARGET_INVALID) return false;
+    if (!getenv("WAYLAND_DISPLAY")) return false;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return false;
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "PasteClipboardForTarget",
+        g_variant_new("(t)", (guint64)target_token), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
+    if (!err && res) {
+        gboolean ok = FALSE;
+        g_variant_get(res, "(b)", &ok);
+        g_variant_unref(res);
+        return ok ? true : false;
+    }
+    bool unknown_method = (err && g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD));
+    if (err) g_error_free(err);
+    if (!unknown_method) return false;
+    return emocon_bridge_paste_clipboard();
 }
 
 bool emocon_bridge_paste_clipboard(void) {

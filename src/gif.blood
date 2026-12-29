@@ -517,7 +517,7 @@ pub fn prune_orphan_gif_files(dir: str, idx: GifIndex) -> u64 needs { std.sys.Fs
             continue
         }
         let nm = ent.name
-        let is_managed = nm.ends_with(".gif") || nm.starts_with(".dl-") || nm.starts_with(".incoming-")
+        let is_managed = is_hex_payload_filename(nm, ".gif") || nm.starts_with(".dl-") || nm.starts_with(".incoming-")
         if is_managed && !tracked.contains(nm) {
             let full = std.path.join(dir, nm)
             let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }

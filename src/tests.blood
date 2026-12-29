@@ -485,27 +485,31 @@ test "clipboard_disk_backed_budget_unpin_trash_and_orphan_recovery" {
         assert idx.trash.len() == 25
         assert load_clip_text(dir, surv_id) == "survivor clip text"
 
-        // Create orphan files + a nested snippets/keep.png that must NOT be deleted
+        // Create orphan files + unrelated notes.txt + nested snippets/keep.png that must NOT be deleted
         let orphan_txt = std.path.join(dir, "00000000deadbeef.txt")
         let orphan_tmp = std.path.join(dir, ".incoming-999.tmp")
+        let user_notes = std.path.join(dir, "notes.txt")
         let sdir = std.path.join(dir, "snippets")
         let _ = try { std.sys.Fs.make_dir_all(sdir)? } catch { std.sys.IoError { .. } => () }
         let keep_snip = std.path.join(sdir, "keep.png")
         let _ = try { std.sys.write_text(orphan_txt, "stale")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(orphan_tmp, "stale")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(user_notes, "keep my personal notes")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.write(keep_snip, fake_png)? } catch { std.sys.IoError { .. } => () }
 
         let loaded_idx = load_clip_index(dir)
         assert loaded_idx.items.len() == idx.items.len()
         assert !(try { std.sys.Fs.exists(orphan_txt)? } catch { std.sys.IoError { .. } => true })
         assert !(try { std.sys.Fs.exists(orphan_tmp)? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.exists(user_notes)? } catch { std.sys.IoError { .. } => false })
         assert (try { std.sys.Fs.exists(keep_snip)? } catch { std.sys.IoError { .. } => false })
 
-        // Corrupt index recovery prunes all now-untracked cache files
+        // Corrupt index recovery returns empty index WITHOUT deleting existing payload files on disk!
         let _ = try { std.sys.write_text(clip_index_path(dir), "NOT JSON")? } catch { std.sys.IoError { .. } => () }
         let recov_idx = load_clip_index(dir)
         assert recov_idx.items.is_empty()
-        assert !(try { std.sys.Fs.exists(clip_file_path(dir, txt_id))? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.exists(clip_file_path(dir, txt_id))? } catch { std.sys.IoError { .. } => false })
+        assert (try { std.sys.Fs.exists(user_notes)? } catch { std.sys.IoError { .. } => false })
         assert (try { std.sys.Fs.exists(keep_snip)? } catch { std.sys.IoError { .. } => false })
 
         // Cleanup test dir
@@ -753,6 +757,19 @@ test "host_protocol_end_to_end_edge_cases" {
         let new_png_path = clip_media_path(sdir_chk, img_id3, true)
         assert !(try { std.sys.Fs.exists(new_png_path)? } catch { std.sys.IoError { .. } => true })
 
+        // Pre-existing mismatched valid PNG at destination must be rejected and NEVER deleted!
+        let _ = try { std.sys.Fs.make_dir_all(sdir_chk)? } catch { std.sys.IoError { .. } => () }
+        let other_valid_png: Vec<u8> = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8, 0x99u8, 0x99u8]
+        let _ = try { std.sys.Fs.write(new_png_path, other_valid_png)? } catch { std.sys.IoError { .. } => () }
+        let qs3_mismatch = "CLIP_SAVE_SNIP\t"; qs3_mismatch.push(img_id3); qs3_mismatch.push("\tMismatch")
+        let (fkm, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, qs3_mismatch))
+        assert fkm == "STATUS"
+        assert !has_snippet_title(cfg, "Mismatch")
+        assert (try { std.sys.Fs.exists(new_png_path)? } catch { std.sys.IoError { .. } => false })
+        let kept_bytes = try { std.sys.Fs.read(new_png_path)? } catch { std.sys.IoError { .. } => [] }
+        assert kept_bytes.len() == 10 && kept_bytes[8] == 0x99u8
+        let _ = try { std.sys.Fs.remove(new_png_path)? } catch { std.sys.IoError { .. } => () }
+
         // Failed config save on TRASH_PURGE must NOT delete the PNG and must roll back snippet_trash
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "DELSNIP\tSaved image")
         let (_, ch1) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "CHIPS\tsnippets"))
@@ -762,10 +779,47 @@ test "host_protocol_end_to_end_edge_cases" {
         assert (try { std.sys.Fs.exists(saved_png_path)? } catch { std.sys.IoError { .. } => false })
         assert !cfg.snippet_trash.is_empty()
 
-        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "TRASH_PURGE\ttrash_snip_img\tSaved image")
-        assert !(try { std.sys.Fs.exists(saved_png_path)? } catch { std.sys.IoError { .. } => true })
-        let (_, ch2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "CHIPS\tsnippets"))
-        assert !ch2.contains("Trash\n")
+        // Acceptance Test 10: Full 25-item snippet trash image eviction during UNDO and REDO
+        // followed by failed config save MUST preserve the original PNG and roll back cfg + undo_st!
+        let fill_i: u64 = 0
+        while cfg.snippet_trash.len() < 25 {
+            let fnm = "FillTrash"; fnm.push(std.json.encode(fill_i))
+            let cmd_a = "ADDSNIP\t"; cmd_a.push(fnm); cmd_a.push("\tGeneral\t\tbody")
+            let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, cmd_a)
+            let cmd_d = "DELSNIP\t"; cmd_d.push(fnm)
+            let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, cmd_d)
+            fill_i += 1
+        }
+        assert cfg.snippet_trash.len() == 25
+        assert cfg.snippet_trash[24].title == "Saved image"
+        assert (try { std.sys.Fs.exists(saved_png_path)? } catch { std.sys.IoError { .. } => false })
+        // UNDO of ADDSNIP attempts to trash "UndoEvictor" (evicting index 24 "Saved image") -> fails save!
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "ADDSNIP\tUndoEvictor\tGeneral\t\tbody")
+        let (ufk, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, bad_cfg_path, clip_dir, gif_dir, "UNDO"))
+        assert ufk == "STATUS"
+        assert (try { std.sys.Fs.exists(saved_png_path)? } catch { std.sys.IoError { .. } => false })
+        assert cfg.snippet_trash.len() == 25 && cfg.snippet_trash[24].title == "Saved image"
+        assert has_snippet_title(cfg, "UndoEvictor")
+        // Verify REDO of DELSNIP with full 25-item trash + failed config save also preserves PNG and rolls back!
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "ADDSNIP\tRedoEvictor\tGeneral\t\tbody")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "DELSNIP\tRedoEvictor")
+        // Re-seed "Saved image" at tail of 25-item trash by saving img_id3 and testing REDO failure
+        let qs3_ok = "CLIP_SAVE_SNIP\t"; qs3_ok.push(img_id3); qs3_ok.push("\tRedoImgTarget")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, qs3_ok)
+        assert (try { std.sys.Fs.exists(new_png_path)? } catch { std.sys.IoError { .. } => false })
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "DELSNIP\tRedoImgTarget")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "UNDO")
+        // Now "RedoImgTarget" is on redo stack (undo of del); push a sentinel entry so trash is full (25) with RedoImgTarget PNG at tail
+        let _ = cfg.snippet_trash.push(TextSnippet { title: "TailImg", text: new_png_path.clone(), category: "General", tags: [], is_image: true, width: 320, height: 240 })
+        while cfg.snippet_trash.len() > 25 {
+            let _ = try { cfg.snippet_trash.remove(0)?; true } catch { std.NotFound { .. } => false }
+        }
+        assert cfg.snippet_trash.len() == 25 && cfg.snippet_trash[24].text == new_png_path
+        let (rfk, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, bad_cfg_path, clip_dir, gif_dir, "REDO"))
+        assert rfk == "STATUS"
+        assert (try { std.sys.Fs.exists(new_png_path)? } catch { std.sys.IoError { .. } => false })
+        assert cfg.snippet_trash.len() == 25 && cfg.snippet_trash[24].text == new_png_path
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "TRASH_EMPTY")
 
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
     }
@@ -2623,12 +2677,26 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert !is_managed_snippet_img_path("/tmp/d/emocon/snippets/.hidden.png", g_clip, g_gif)
 
         // 3d. Exact GNOME slot ownership rejects unrelated commands containing substring 'emocon-toggle'
+        //     including shell-prefixed commands like `echo /custom/emocon-toggle`!
         assert gsettings_unquote_str("'/home/u/.local/bin/emocon-toggle'") == "/home/u/.local/bin/emocon-toggle"
         assert is_emocon_slot_command("/home/u/.local/bin/emocon-toggle", "", false)
+        assert is_emocon_slot_command("\"/home/u/my dir/emocon-toggle\"", "", false)
         assert is_emocon_slot_command("/home/u/.local/bin/emocon-toggle --snips", "", true)
+        assert !is_emocon_slot_command("echo /custom/emocon-toggle", "", false)
+        assert !is_emocon_slot_command("echo /custom/emocon-toggle --snips", "", true)
         assert !is_emocon_slot_command("/usr/local/bin/my-emocon-toggle-wrapper", "", false)
         assert !is_emocon_slot_command("/home/u/.local/bin/other", "/home/u/.local/bin/emocon-toggle", false)
         assert is_emocon_slot_command("/home/u/.local/bin/emocon-toggle", "/home/u/.local/bin/emocon-toggle", false)
+
+        // 3e. Strict 16-lowercase-hex payload filename predicate protects unrelated user files in payload dirs
+        assert is_hex_payload_filename("0123456789abcdef.txt", ".txt")
+        assert is_hex_payload_filename("deadbeef00112233.png", ".png")
+        assert is_hex_payload_filename("a0b1c2d3e4f50617.gif", ".gif")
+        assert !is_hex_payload_filename("notes.txt", ".txt")
+        assert !is_hex_payload_filename("family.png", ".png")
+        assert !is_hex_payload_filename("personal.gif", ".gif")
+        assert !is_hex_payload_filename("ABCDEF0123456789.txt", ".txt")
+        assert !is_hex_payload_filename("0123456789abcdef0.txt", ".txt")
 
         // 3b. Windows upgrade preserves legacy HOME/.local/share/emocon/gifs even when
         //     LOCALAPPDATA/emocon/catalog-v2.bin ALREADY exists (per-payload sentinel check!)
@@ -2689,6 +2757,42 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert (try { std.sys.Fs.exists(std.path.join(cust_ext, ".git"))? } catch { std.sys.IoError { .. } => false })
         // Missing-state uninstall must NEVER manufacture integration.json!
         assert !(try { std.sys.Fs.exists(integration_state_path(cust_cfg))? } catch { std.sys.IoError { .. } => true })
+
+        // 5b2. Acceptance Test 7: Modified allowlisted bridge files (extension.js / bridge_impl.js)
+        //      and missing metadata.json MUST survive BOTH setup AND uninstall!
+        let mod1_data = std.path.join(tmp, "mod_ext_data")
+        let mod1_cfg = std.path.join(tmp, "mod_ext_cfg")
+        let mod1_home = std.path.join(tmp, "mod_ext_home")
+        let mod1_ext = std.path.join(std.path.join(mod1_data, "gnome-shell"), std.path.join("extensions", BRIDGE_UUID))
+        assert install_gnome_bridge_checked(mod1_data, mod1_cfg, ok_ext, false).ok
+        let _ = try { std.sys.write_text(std.path.join(mod1_ext, "extension.js"), "export default class { /* user edit */ }")? } catch { std.sys.IoError { .. } => () }
+        let m1_inst = install_gnome_bridge_checked(mod1_data, mod1_cfg, ok_ext, false)
+        assert !m1_inst.ok && m1_inst.msg.contains("customized")
+        assert (try { std.sys.Fs.read_text(std.path.join(mod1_ext, "extension.js"))? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }).contains("user edit")
+        assert uninstall_user_setup_checked(mod1_home, mod1_data, mod1_cfg, false).ok
+        assert (try { std.sys.Fs.read_text(std.path.join(mod1_ext, "extension.js"))? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }).contains("user edit")
+
+        let mod2_data = std.path.join(tmp, "mod_impl_data")
+        let mod2_cfg = std.path.join(tmp, "mod_impl_cfg")
+        let mod2_home = std.path.join(tmp, "mod_impl_home")
+        let mod2_ext = std.path.join(std.path.join(mod2_data, "gnome-shell"), std.path.join("extensions", BRIDGE_UUID))
+        assert install_gnome_bridge_checked(mod2_data, mod2_cfg, ok_ext, false).ok
+        let _ = try { std.sys.write_text(std.path.join(mod2_ext, "bridge_impl.js"), "export class EmoconBridgeImpl { /* local patch */ }")? } catch { std.sys.IoError { .. } => () }
+        let m2_inst = install_gnome_bridge_checked(mod2_data, mod2_cfg, ok_ext, false)
+        assert !m2_inst.ok && m2_inst.msg.contains("customized")
+        assert uninstall_user_setup_checked(mod2_home, mod2_data, mod2_cfg, false).ok
+        assert (try { std.sys.Fs.read_text(std.path.join(mod2_ext, "bridge_impl.js"))? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }).contains("local patch")
+
+        let nometa_data = std.path.join(tmp, "nometa_data")
+        let nometa_cfg = std.path.join(tmp, "nometa_cfg")
+        let nometa_home = std.path.join(tmp, "nometa_home")
+        let nometa_ext = std.path.join(std.path.join(nometa_data, "gnome-shell"), std.path.join("extensions", BRIDGE_UUID))
+        let _ = try { std.sys.Fs.make_dir_all(nometa_ext)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(nometa_ext, "extension.js"), "// only extension.js, no metadata.json")? } catch { std.sys.IoError { .. } => () }
+        assert !is_strictly_emocon_bridge_dir(nometa_ext)
+        assert !install_gnome_bridge_checked(nometa_data, nometa_cfg, ok_ext, false).ok
+        assert uninstall_user_setup_checked(nometa_home, nometa_data, nometa_cfg, false).ok
+        assert (try { std.sys.Fs.exists(std.path.join(nometa_ext, "extension.js"))? } catch { std.sys.IoError { .. } => false })
 
         // 5c. Symlinked GNOME bridge directory MUST be rejected by BOTH install and uninstall so linked repo sources are NEVER deleted!
         let sym_data = std.path.join(tmp, "sym_bridge_data")

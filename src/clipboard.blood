@@ -178,6 +178,20 @@ pub fn format_byte_size(bytes: u64) -> str {
     s
 }
 
+pub fn is_hex_payload_filename(nm: str, suffix: str) -> bool {
+    if nm.len() != 16 + suffix.len() || !nm.ends_with(suffix) {
+        return false
+    }
+    for i in 0..16 {
+        let c = nm.byte(i)
+        let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
 pub fn prune_orphan_clip_files(dir: str, idx: ClipIndex) -> u64 needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return 0 }
     let tracked: Set<str> = Set.new()
@@ -198,7 +212,9 @@ pub fn prune_orphan_clip_files(dir: str, idx: ClipIndex) -> u64 needs { std.sys.
             continue
         }
         let nm = ent.name
-        let is_managed = nm.ends_with(".txt") || nm.ends_with(".png") || nm.starts_with(".incoming-")
+        let is_managed = is_hex_payload_filename(nm, ".txt")
+            || is_hex_payload_filename(nm, ".png")
+            || nm.starts_with(".incoming-")
         if is_managed && !tracked.contains(nm) {
             let full = std.path.join(dir, nm)
             let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
@@ -210,20 +226,18 @@ pub fn prune_orphan_clip_files(dir: str, idx: ClipIndex) -> u64 needs { std.sys.
 
 pub fn load_clip_index(dir: str) -> ClipIndex needs { std.sys.Fs } {
     let p = clip_index_path(dir)
+    let exists_idx = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false }
+    if !exists_idx {
+        let empty = ClipIndex {}
+        let _ = prune_orphan_clip_files(dir, empty)
+        return empty
+    }
     let raw = try { std.sys.Fs.read_text(p)? } catch {
-        std.sys.IoError { .. } => {
-            let empty = ClipIndex {}
-            let _ = prune_orphan_clip_files(dir, empty)
-            return empty
-        },
-        std.Malformed { .. } => {
-            let empty = ClipIndex {}
-            let _ = prune_orphan_clip_files(dir, empty)
-            return empty
-        },
+        std.sys.IoError { .. } => return ClipIndex {},
+        std.Malformed { .. } => return ClipIndex {},
     }
     let idx = try { std.json.decode<ClipIndex>(raw)? } catch {
-        std.json.Bad { .. } => ClipIndex {},
+        std.json.Bad { .. } => return ClipIndex {},
     }
     let _ = prune_orphan_clip_files(dir, idx)
     idx

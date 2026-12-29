@@ -13,6 +13,10 @@ export class EmoconBridgeImpl {
         this._windowListenerId = 0;
         this._focusListenerId = 0;
         this._lastTargetWindow = null;
+        this._hadTrackedTarget = false;
+        this._nextTargetToken = 1;
+        this._winToToken = new WeakMap();
+        this._tokenToWin = new Map();
         this._pendingPasteTimerId = 0;
         this._pendingPasteDone = null;
         this._pendingPasteTarget = null;
@@ -62,6 +66,51 @@ export class EmoconBridgeImpl {
             this._windowListenerId = 0;
         }
         this._lastTargetWindow = null;
+        this._tokenToWin.clear();
+    }
+
+    _isWindowAlive(win) {
+        if (!win || this._isEmoconWindow(win))
+            return false;
+        if (win.destroyed || win._destroyed)
+            return false;
+        if (typeof win.get_compositor_private === 'function') {
+            try {
+                if (!win.get_compositor_private())
+                    return false;
+            } catch (_e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    _tokenForWindow(win) {
+        if (!this._isWindowAlive(win))
+            return 0;
+        let tok = this._winToToken.get(win);
+        if (!tok) {
+            tok = this._nextTargetToken++;
+            this._winToToken.set(win, tok);
+            this._tokenToWin.set(tok, win);
+            if (this._tokenToWin.size > 64) {
+                const oldest = this._tokenToWin.keys().next().value;
+                this._tokenToWin.delete(oldest);
+            }
+        }
+        return tok;
+    }
+
+    _resolveToken(token) {
+        const key = Number(token);
+        if (!key || !this._tokenToWin.has(key))
+            return null;
+        const win = this._tokenToWin.get(key);
+        if (!this._isWindowAlive(win)) {
+            this._tokenToWin.delete(key);
+            return null;
+        }
+        return win;
     }
 
     _isEmoconWindow(win) {
@@ -78,8 +127,11 @@ export class EmoconBridgeImpl {
             const win = global.display.get_focus_window();
             if (this._pendingPasteTarget && win && win !== this._pendingPasteTarget)
                 this._cancelPendingPaste();
-            if (win && !this._isEmoconWindow(win))
+            if (win && !this._isEmoconWindow(win)) {
                 this._lastTargetWindow = win;
+                this._hadTrackedTarget = true;
+                this._tokenForWindow(win);
+            }
         } catch (_e) {
             // ignore
         }
@@ -161,28 +213,45 @@ export class EmoconBridgeImpl {
         return [hasIm, hasSeat];
     }
 
-    _focusTarget() {
+    _activateVerifiedWindow(win) {
+        if (!this._isWindowAlive(win))
+            return false;
         try {
-            if (this._lastTargetWindow && !this._isEmoconWindow(this._lastTargetWindow)) {
-                this._lastTargetWindow.activate(global.get_current_time());
-                return this._lastTargetWindow;
-            }
+            win.activate(global.get_current_time());
+            return true;
         } catch (_e) {
-            this._lastTargetWindow = null;
+            if (this._lastTargetWindow === win)
+                this._lastTargetWindow = null;
+            return false;
         }
+    }
+
+    _focusTarget() {
+        /* NEVER redirect a disappeared remembered target to an unrelated window from get_tab_list()! */
+        if (this._lastTargetWindow) {
+            if (this._activateVerifiedWindow(this._lastTargetWindow))
+                return this._lastTargetWindow;
+            this._lastTargetWindow = null;
+            return null;
+        }
+        if (this._hadTrackedTarget)
+            return null;
         try {
-            const wins = global.display.get_tab_list(Meta.TabList.NORMAL, null) || [];
-            for (const w of wins) {
-                if (w && !this._isEmoconWindow(w)) {
-                    this._lastTargetWindow = w;
-                    w.activate(global.get_current_time());
-                    return w;
-                }
+            const cur = global.display.get_focus_window();
+            if (cur && !this._isEmoconWindow(cur) && this._activateVerifiedWindow(cur)) {
+                this._lastTargetWindow = cur;
+                this._hadTrackedTarget = true;
+                return cur;
             }
         } catch (_e) {
             // ignore
         }
         return null;
+    }
+
+    CaptureAndFocusTarget() {
+        const win = this._focusTarget();
+        return win ? this._tokenForWindow(win) : 0;
     }
 
     FocusLastWindow() {
@@ -242,13 +311,22 @@ export class EmoconBridgeImpl {
         return this.InsertTextV2(text);
     }
 
-    _scheduleVerifiedPaste(onDone) {
+    _scheduleVerifiedPaste(targetToken, onDone) {
         this._cancelPendingPaste();
         try {
-            const targetWin = this._focusTarget();
-            if (!targetWin || this._isEmoconWindow(targetWin)) {
-                onDone(false);
-                return;
+            let targetWin = null;
+            if (Number(targetToken) > 0) {
+                targetWin = this._resolveToken(targetToken);
+                if (!targetWin || !this._activateVerifiedWindow(targetWin)) {
+                    onDone(false);
+                    return;
+                }
+            } else {
+                targetWin = this._focusTarget();
+                if (!targetWin) {
+                    onDone(false);
+                    return;
+                }
             }
             const backend = this._getBackend();
             const seat = backend ? backend.get_default_seat() : null;
@@ -282,7 +360,7 @@ export class EmoconBridgeImpl {
                 let ok = false;
                 try {
                     const nowFocus = global.display.get_focus_window();
-                    if (nowFocus && nowFocus === expectedWin && !this._isEmoconWindow(nowFocus)) {
+                    if (nowFocus && nowFocus === expectedWin && this._isWindowAlive(nowFocus)) {
                         const now = GLib.get_monotonic_time();
                         const KEY_LEFTCTRL = 29;
                         const KEY_V = 47;
@@ -304,8 +382,8 @@ export class EmoconBridgeImpl {
         }
     }
 
-    PasteClipboardAsync(invocation) {
-        this._scheduleVerifiedPaste(ok => {
+    PasteClipboardForTargetAsync(targetToken, invocation) {
+        this._scheduleVerifiedPaste(targetToken, ok => {
             try {
                 invocation.return_value(new GLib.Variant('(b)', [Boolean(ok)]));
             } catch (_e) {
@@ -314,51 +392,80 @@ export class EmoconBridgeImpl {
         });
     }
 
+    PasteClipboardAsync(invocation) {
+        this.PasteClipboardForTargetAsync(0, invocation);
+    }
+
     PasteClipboard() {
         // Legacy synchronous entry point kept side-effect free: callers must use PasteClipboardAsync
         // so verified 90ms focus checks report actual completion without firing stray key events.
         return false;
     }
 
-    InsertTextV2(text) {
+    /* Tri-state return:
+     *   1 = committed directly via text-input-v3 to verified intended target
+     *   0 = target verified intact, but non-Wayland (XWayland) or IM unavailable (safe for IBus)
+     *  -1 = target disappeared or foreground switched away from intended target (PROHIBIT IBus!) */
+    InsertTextForTarget(text, targetToken) {
         if (!text)
-            return false;
+            return 0;
 
         this._cancelPendingPaste();
 
-        // Capture and verify an immutable intended target window before committing text.
-        let expected = this._lastTargetWindow;
-        try {
-            const cur = global.display.get_focus_window();
-            if (!cur || this._isEmoconWindow(cur)) {
-                const focused = this._focusTarget();
-                if (!focused)
-                    return false;
-                expected = focused;
-            } else if (!expected) {
-                expected = cur;
+        let expected = null;
+        if (Number(targetToken) > 0) {
+            expected = this._resolveToken(targetToken);
+            if (!expected)
+                return -1;
+            try {
+                const cur = global.display.get_focus_window();
+                if (!cur || this._isEmoconWindow(cur)) {
+                    if (!this._activateVerifiedWindow(expected))
+                        return -1;
+                }
+            } catch (_e) {
+                return -1;
             }
-        } catch (_e) {
-            return false;
+        } else {
+            expected = this._lastTargetWindow;
+            if (!expected && this._hadTrackedTarget)
+                return -1;
+            try {
+                const cur = global.display.get_focus_window();
+                if (!cur || this._isEmoconWindow(cur)) {
+                    const focused = this._focusTarget();
+                    if (!focused)
+                        return -1;
+                    expected = focused;
+                } else if (!expected) {
+                    expected = cur;
+                }
+            } catch (_e) {
+                return -1;
+            }
         }
 
         // Zero-clipboard atomic commit via Mutter's Clutter.InputMethod (text-input-v3).
         try {
             const nowFocus = global.display.get_focus_window();
-            if (!nowFocus || this._isEmoconWindow(nowFocus))
-                return false;
+            if (!nowFocus || !this._isWindowAlive(nowFocus))
+                return -1;
             if (expected && nowFocus !== expected)
-                return false;
+                return -1;
             if (nowFocus.get_client_type() !== Meta.WindowClientType.WAYLAND)
-                return false;
+                return 0;
             const backend = this._getBackend();
             const im = backend ? backend.get_input_method() : null;
             if (!im)
-                return false;
+                return 0;
             im.commit(text);
-            return true;
+            return 1;
         } catch (_e) {
-            return false;
+            return 0;
         }
+    }
+
+    InsertTextV2(text) {
+        return this.InsertTextForTarget(text, 0) === 1;
     }
 }

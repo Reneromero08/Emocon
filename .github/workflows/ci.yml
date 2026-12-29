@@ -146,14 +146,26 @@ jobs:
           fi
           # Preserve unexpected user files left inside APP_DIR on uninstall
           echo "keep-me" > "$T_HOME/.local/share/emocon-app/user-note.txt"
-          # Mixed XDG purge: Emocon payloads removed while unrelated user files survive!
+          # Mixed XDG purge: Emocon payloads & hidden temps removed while unrelated files inside payload dirs survive!
           X_CFG="$T_RUN/custom_cfg"
           X_CACHE="$T_RUN/custom_cache"
           X_DATA="$T_RUN/custom_data"
-          mkdir -p "$X_CFG/emocon" "$X_CACHE/emocon" "$X_DATA/emocon"
+          mkdir -p "$X_CFG/emocon" "$X_CACHE/emocon/clip/edit" "$X_CACHE/emocon/gif-cache/thumbs" "$X_DATA/emocon/gifs" "$X_DATA/emocon/snippets"
           echo '{}' > "$X_CFG/emocon/config.json"
           echo "keep-cfg" > "$X_CFG/emocon/personal.txt"
           echo "bin" > "$X_CACHE/emocon/catalog-v2.bin"
+          echo "payload" > "$X_CACHE/emocon/clip/0123456789abcdef.txt"
+          echo "temp" > "$X_CACHE/emocon/clip/.incoming-42-1.tmp"
+          echo "user-notes" > "$X_CACHE/emocon/clip/notes.txt"
+          echo "user-draft" > "$X_CACHE/emocon/clip/edit/draft.txt"
+          echo "thumb" > "$X_CACHE/emocon/gif-cache/thumbs/emocon_thumb_abc123.gif"
+          echo "search" > "$X_CACHE/emocon/gif-cache/.search-42-1.json"
+          echo "gif" > "$X_DATA/emocon/gifs/0123456789abcdef.gif"
+          echo "dl" > "$X_DATA/emocon/gifs/.dl-42-1.tmp"
+          echo "user-gif" > "$X_DATA/emocon/gifs/personal.gif"
+          echo "user-webp" > "$X_DATA/emocon/gifs/reference.webp"
+          echo "snip" > "$X_DATA/emocon/snippets/deadbeef00112233.png"
+          echo "family-photo" > "$X_DATA/emocon/snippets/family.png"
           HOME="$T_HOME" XDG_CONFIG_HOME="$X_CFG" XDG_CACHE_HOME="$X_CACHE" XDG_DATA_HOME="$X_DATA" EMOCON_NO_GSETTINGS=1 bash "$T_HOME/.local/share/emocon-app/install.sh" --uninstall --purge
           test ! -e "$T_HOME/.local/share/emocon-app/current"
           test -f "$T_HOME/.local/share/emocon-app/user-note.txt"
@@ -161,8 +173,18 @@ jobs:
           test ! -e "$T_HOME/.local/bin/emocon-toggle"
           test ! -e "$X_CFG/emocon/config.json"
           test -f "$X_CFG/emocon/personal.txt"
-          test ! -e "$X_CACHE/emocon"
-          test ! -e "$X_DATA/emocon"
+          test ! -e "$X_CACHE/emocon/catalog-v2.bin"
+          test ! -e "$X_CACHE/emocon/clip/0123456789abcdef.txt"
+          test ! -e "$X_CACHE/emocon/clip/.incoming-42-1.tmp"
+          test -f "$X_CACHE/emocon/clip/notes.txt"
+          test -f "$X_CACHE/emocon/clip/edit/draft.txt"
+          test ! -e "$X_CACHE/emocon/gif-cache"
+          test ! -e "$X_DATA/emocon/gifs/0123456789abcdef.gif"
+          test ! -e "$X_DATA/emocon/gifs/.dl-42-1.tmp"
+          test -f "$X_DATA/emocon/gifs/personal.gif"
+          test -f "$X_DATA/emocon/gifs/reference.webp"
+          test ! -e "$X_DATA/emocon/snippets/deadbeef00112233.png"
+          test -f "$X_DATA/emocon/snippets/family.png"
           # Build & verify real .deb install, runtime doctor/selftest, remove & purge!
           bash scripts/build-deb.sh 2.1.2-rc1 "$T_RUN/emocon-test.deb"
           DEB_INFO="$(dpkg-deb --info "$T_RUN/emocon-test.deb")"
@@ -267,8 +289,15 @@ jobs:
           gboolean __wrap_ibus_bus_set_global_engine_async_finish(IBusBus *b, GAsyncResult *r, GError **e) { (void)b;(void)r;(void)e; return g_ok; }
           gboolean __wrap_ibus_bus_set_global_engine(IBusBus *b, const gchar *e) { (void)b; g_set_sync++; snprintf(g_last_sync, sizeof(g_last_sync), "%s", e ? e : ""); return TRUE; }
           void __wrap_ibus_engine_commit_text(IBusEngine *e, IBusText *t) { (void)e; g_commits++; snprintf(g_last_commit, sizeof(g_last_commit), "%s", ibus_text_get_text(t)); }
+          static int g_bridge_rc = 0;
           GVariant *__wrap_g_dbus_connection_call_sync(GDBusConnection *c, const gchar *b, const gchar *p, const gchar *i, const gchar *m, GVariant *pa, const GVariantType *rt, GDBusCallFlags f, gint t, GCancellable *ca, GError **e) {
             (void)c;(void)b;(void)p;(void)i;(void)pa;(void)rt;(void)f;(void)t;(void)ca;(void)e;
+            if (m && strcmp(m, "InsertTextForTarget") == 0) {
+              return g_variant_new("(i)", (gint32)g_bridge_rc);
+            }
+            if (m && strcmp(m, "CaptureAndFocusTarget") == 0) {
+              return g_variant_new("(t)", (guint64)0);
+            }
             if (m && strcmp(m, "Get") == 0 && g_eng_name) {
               IBusEngineDesc *d = ibus_engine_desc_new(g_eng_name, "US", "US", "en", "MIT", "A", "", "us");
               GVariant *ser = ibus_serializable_serialize(IBUS_SERIALIZABLE(d));
@@ -277,6 +306,12 @@ jobs:
             }
             return NULL;
           }
+          GDBusConnection *__wrap_g_bus_get_sync(GBusType bt, GCancellable *ca, GError **e) {
+            (void)bt;(void)ca;(void)e;
+            if (!g_conn_obj) g_conn_obj = g_object_new(G_TYPE_OBJECT, NULL);
+            return (GDBusConnection *)g_object_ref(g_conn_obj);
+          }
+          gboolean __wrap_g_dbus_connection_is_closed(GDBusConnection *c) { (void)c; return FALSE; }
           int main(void) {
             unsetenv("WAYLAND_DISPLAY");
             emocon_ibus_set_fail_cb(on_fail, NULL);
@@ -295,30 +330,50 @@ jobs:
             assert(emocon_ibus_commit("fail-case"));
             g_ok = FALSE; g_cb(g_bus_obj, NULL, g_ud);
             assert(g_fails == 1 && strcmp(g_last_fail, "fail-case") == 0 && strcmp(g_last_async, "xkb:us::eng") == 0);
-            /* 3. Queue expiry escalates & restores */
+            /* 3. Queue expiry escalates & restores; late enable after expiry is ignored */
             assert(emocon_ibus_commit("expire-case"));
             assert(g_expire_cb != NULL); g_expire_cb(NULL);
             assert(g_fails == 2 && strcmp(g_last_fail, "expire-case") == 0);
+            g_enable_cb(eng);
+            assert(g_commits == 1);
             /* 4. Shutdown drain escalates & synchronously restores */
             assert(emocon_ibus_commit("shutdown-case"));
             emocon_ibus_restore_sync();
             assert(g_fails == 3 && strcmp(g_last_fail, "shutdown-case") == 0);
             assert(g_set_sync == 1 && strcmp(g_last_sync, "xkb:us::eng") == 0);
-            printf("ok: IBus nested GlobalEngine + insert/fail/expire/restore verified\n");
+            /* 5. Oversized engine name (>= out_cap) is rejected cleanly (never truncated!) */
+            char big_name[180]; memset(big_name, 'a', 179); big_name[179] = '\0';
+            IBusEngineDesc *bd = ibus_engine_desc_new(big_name, "B", "B", "en", "MIT", "A", "", "us");
+            GVariant *bser = ibus_serializable_serialize(IBUS_SERIALIZABLE(bd));
+            g_object_unref(bd);
+            GVariant *brep = g_variant_new("(v)", g_variant_new_variant(bser));
+            char out_small[128] = {0};
+            assert(!emocon_ibus_extract_engine_name_from_reply(brep, out_small, sizeof(out_small)));
+            g_variant_unref(brep);
+            /* 6. Bridge rejection (-1) & EMOCON_TARGET_INVALID MUST NOT fall through to IBus! */
+            setenv("WAYLAND_DISPLAY", "wayland-0", 1);
+            g_bridge_rc = -1;
+            int prev_async = g_set_async, prev_commits = g_commits;
+            assert(emocon_ibus_commit_for_target("rejected-secret", 42) == -1);
+            assert(g_set_async == prev_async && g_commits == prev_commits);
+            assert(emocon_bridge_capture_target() == EMOCON_TARGET_INVALID);
+            assert(emocon_ibus_commit_for_target("dead-target-secret", EMOCON_TARGET_INVALID) == -1);
+            assert(g_set_async == prev_async && g_commits == prev_commits);
+            printf("ok: IBus nested GlobalEngine + insert/fail/expire/restore + bridge-refusal 0-IBus verified\n");
             return 0;
           }
           EOF
           clang -Wall -Wextra -Wno-unused-parameter -I c $(pkg-config --cflags ibus-1.0 gio-2.0) \
             "$T_ACC/test_ibus.c" c/emocon_ibus.c -o "$T_ACC/test_ibus" \
             $(pkg-config --libs ibus-1.0 gio-2.0) \
-            -Wl,--wrap=ibus_init,--wrap=ibus_bus_new,--wrap=ibus_bus_is_connected,--wrap=ibus_bus_get_connection,--wrap=ibus_factory_new,--wrap=ibus_engine_new,--wrap=ibus_bus_register_component,--wrap=ibus_bus_request_name,--wrap=g_signal_connect_data,--wrap=g_timeout_add,--wrap=g_source_remove,--wrap=ibus_bus_set_global_engine_async,--wrap=ibus_bus_set_global_engine_async_finish,--wrap=ibus_bus_set_global_engine,--wrap=ibus_engine_commit_text,--wrap=g_dbus_connection_call_sync
+            -Wl,--wrap=ibus_init,--wrap=ibus_bus_new,--wrap=ibus_bus_is_connected,--wrap=ibus_bus_get_connection,--wrap=ibus_factory_new,--wrap=ibus_engine_new,--wrap=ibus_bus_register_component,--wrap=ibus_bus_request_name,--wrap=g_signal_connect_data,--wrap=g_timeout_add,--wrap=g_source_remove,--wrap=ibus_bus_set_global_engine_async,--wrap=ibus_bus_set_global_engine_async_finish,--wrap=ibus_bus_set_global_engine,--wrap=ibus_engine_commit_text,--wrap=g_dbus_connection_call_sync,--wrap=g_bus_get_sync,--wrap=g_dbus_connection_is_closed
           "$T_ACC/test_ibus"
           node --input-type=module - <<'EOF'
           import assert from 'node:assert/strict';
           import fs from 'node:fs';
           const src = fs.readFileSync('gnome-extension/emocon-bridge@emocon/bridge_impl.js', 'utf8').replace(/^import .*$/gm, '');
           const runCase = (gnome51) => {
-            const timers = new Map(); let tid = 1; const listeners = {}; let focusWin = null;
+            const timers = new Map(); let tid = 1; const listeners = {}; let focusWin = null; let tabWins = [];
             const commits = [], keys = [];
             const backend = {
               get_input_method: () => ({ commit: (t) => commits.push({ w: focusWin?.n, t }) }),
@@ -327,28 +382,52 @@ jobs:
             const Clutter = { InputDeviceType: { KEYBOARD_DEVICE: 1 }, KeyState: { PRESSED: 1, RELEASED: 0 }, get_default_backend: gnome51 ? undefined : () => backend };
             const Meta = { WindowClientType: { WAYLAND: 0 }, TabList: { NORMAL: 0 } };
             const GLib = { PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, Variant: class { constructor(s, v) { this.val = v; } }, get_monotonic_time: () => 1000, idle_add: (_p, f) => { const i = tid++; timers.set(i, f); return i; }, timeout_add: (_p, _m, f) => { const i = tid++; timers.set(i, f); return i; }, source_remove: (i) => timers.delete(i) };
-            const globalObj = { get_current_time: () => 1, stage: gnome51 ? { context: { get_backend: () => backend } } : {}, display: { connect: (s, f) => { listeners[s] = f; return 1; }, disconnect: () => {}, get_focus_window: () => focusWin, get_tab_list: () => [] } };
+            const globalObj = { get_current_time: () => 1, stage: gnome51 ? { context: { get_backend: () => backend } } : {}, display: { connect: (s, f) => { listeners[s] = f; return 1; }, disconnect: () => {}, get_focus_window: () => focusWin, get_tab_list: () => tabWins } };
             const Cls = new Function('Clutter', 'Gio', 'GLib', 'Meta', 'Main', 'global', src.replace('export class EmoconBridgeImpl', 'class EmoconBridgeImpl') + '\nreturn EmoconBridgeImpl;')(Clutter, {}, GLib, Meta, { layoutManager: { monitors: [] } }, globalObj);
             const impl = new Cls();
-            const mkW = (n, e = false) => { const w = { n, get_title: () => e ? 'Emocon' : n, get_gtk_application_id: () => e ? 'io.github.reneromero08.Emocon' : n, get_client_type: () => 0, activate: () => { focusWin = w; } }; return w; };
+            const mkW = (n, e = false) => { const w = { n, destroyed: false, get_title: () => e ? 'Emocon' : n, get_gtk_application_id: () => e ? 'io.github.reneromero08.Emocon' : n, get_client_type: () => 0, get_compositor_private: () => w.destroyed ? null : {}, activate: () => { if (w.destroyed) throw new Error('gone'); focusWin = w; } }; return w; };
             const setF = (w, notify = true) => { focusWin = w; if (notify && listeners['notify::focus-window']) listeners['notify::focus-window'](); };
             const flush = () => { for (const [i, f] of [...timers.entries()]) { timers.delete(i); f(); } };
             assert.deepEqual(impl.Capabilities(), [true, true]);
-            const a = mkW('A'), b = mkW('B');
+            const a = mkW('A'), b = mkW('B'), picker = mkW('Emocon', true);
+            tabWins = [b, a];
+            // 1. Notified focus transition (A -> picker -> Capture(A) -> B WITH notify::focus-window during 45ms delay): 0 commits!
             setF(a, true);
-            let res = null; impl.PasteClipboardAsync({ return_value: (v) => { res = v.val[0]; } });
+            setF(picker, true);
+            const tokA = impl.CaptureAndFocusTarget();
+            assert.ok(tokA > 0);
+            setF(b, true);
+            assert.equal(impl.InsertTextForTarget('private-secret', tokA), -1);
+            assert.equal(commits.length, 0);
+            // 2. Unchanged target A succeeds with tokA
+            setF(a, true);
+            assert.equal(impl.InsertTextForTarget('ok', tokA), 1);
+            assert.equal(commits.length, 1);
+            assert.equal(commits[0].w, 'A');
+            // 3. Verified async paste with target switch aborts
+            let res = null; impl.PasteClipboardForTargetAsync(tokA, { return_value: (v) => { res = v.val[0]; } });
             setF(b, true); flush();
             assert.equal(res, false); assert.equal(keys.length, 0);
-            setF(a, true); setF(b, false);
-            assert.equal(impl.InsertTextV2('secret'), false); assert.equal(commits.length, 0);
+            // 4. Verified async paste to intact A succeeds
             setF(a, true);
-            assert.equal(impl.InsertTextV2('ok'), true); assert.equal(commits.length, 1);
-            res = null; impl.PasteClipboardAsync({ return_value: (v) => { res = v.val[0]; } });
+            res = null; impl.PasteClipboardForTargetAsync(tokA, { return_value: (v) => { res = v.val[0]; } });
             assert.equal(res, null); flush();
             assert.equal(res, true); assert.equal(keys.length, 4);
+            // 5. Disappeared target A NEVER redirects paste OR text commit to B (even when B is in get_tab_list!)
+            a.destroyed = true;
+            setF(picker, true);
+            assert.equal(impl.CaptureAndFocusTarget(), 0);
+            res = null; impl.PasteClipboardAsync({ return_value: (v) => { res = v.val[0]; } });
+            flush();
+            assert.equal(res, false); assert.equal(keys.length, 4);
+            res = null; impl.PasteClipboardForTargetAsync(tokA, { return_value: (v) => { res = v.val[0]; } });
+            flush();
+            assert.equal(res, false); assert.equal(keys.length, 4);
+            assert.equal(impl.InsertTextForTarget('no-leak', tokA), -1);
+            assert.equal(commits.length, 1);
           };
           runCase(false); runCase(true);
-          console.log('ok: GNOME 46/51 async PasteClipboard & InsertTextV2 verified');
+          console.log('ok: GNOME 46/51 notified transition, disappeared target & target-token delivery verified');
           EOF
 
       - name: Run Xvfb UI & geometry governance suite (Blood)

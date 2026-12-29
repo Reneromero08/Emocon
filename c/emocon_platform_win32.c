@@ -195,24 +195,26 @@ static bool win32_hwnd_is_verified_foreground(HWND expected) {
     return GetForegroundWindow() == expected && load_target_hwnd() == expected;
 }
 
-bool emocon_ibus_commit(const char *utf8_text) {
-    if (!utf8_text || !*utf8_text) return false;
-    /* Capture an immutable target HWND for this delivery and verify before AND right before SendInput. */
-    HWND target = load_target_hwnd();
+int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
+    if (!utf8_text || !*utf8_text) return 0;
+    if (target_token == EMOCON_TARGET_INVALID) return -1;
+    /* Use the immutable HWND captured before the host delivery delay when provided;
+     * abort immediately with -1 if foreground or remembered target changed. */
+    HWND target = (target_token != 0) ? (HWND)(uintptr_t)target_token : load_target_hwnd();
     if (!win32_hwnd_is_verified_foreground(target)) {
-        return false;
+        return -1;
     }
     int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, NULL, 0);
-    if (wlen <= 1) return false;
+    if (wlen <= 1) return 0;
     wchar_t *wbuf = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
-    if (!wbuf) return false;
+    if (!wbuf) return 0;
     MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, wbuf, wlen);
 
     int n_units = wlen - 1;
     INPUT *inputs = (INPUT *)calloc((size_t)(n_units * 2), sizeof(INPUT));
     if (!inputs) {
         free(wbuf);
-        return false;
+        return 0;
     }
     for (int i = 0; i < n_units; i++) {
         inputs[i * 2].type = INPUT_KEYBOARD;
@@ -230,12 +232,16 @@ bool emocon_ibus_commit(const char *utf8_text) {
     if (!win32_hwnd_is_verified_foreground(target)) {
         free(inputs);
         free(wbuf);
-        return false;
+        return -1;
     }
     UINT sent = SendInput((UINT)(n_units * 2), inputs, (int)sizeof(INPUT));
     free(inputs);
     free(wbuf);
-    return sent == (UINT)(n_units * 2);
+    return (sent == (UINT)(n_units * 2)) ? 1 : 0;
+}
+
+bool emocon_ibus_commit(const char *utf8_text) {
+    return emocon_ibus_commit_for_target(utf8_text, 0) == 1;
 }
 
 bool emocon_ibus_has_pending(void) { return false; }
@@ -253,12 +259,21 @@ static bool win32_focus_target(HWND target) {
     return false;
 }
 
+uint64_t emocon_bridge_capture_target(void) {
+    HWND target = load_target_hwnd();
+    if (!win32_focus_target(target)) {
+        return EMOCON_TARGET_INVALID;
+    }
+    return (uint64_t)(uintptr_t)target;
+}
+
 bool emocon_bridge_focus_last(void) {
     return win32_focus_target(load_target_hwnd());
 }
 
-bool emocon_bridge_paste_clipboard(void) {
-    HWND target = load_target_hwnd();
+bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
+    if (target_token == EMOCON_TARGET_INVALID) return false;
+    HWND target = (target_token != 0) ? (HWND)(uintptr_t)target_token : load_target_hwnd();
     if (!win32_focus_target(target)) return false;
     Sleep(35);
     /* Revalidate the SAME immutable target after Sleep(35); abort if foreground OR target changed. */
@@ -273,6 +288,10 @@ bool emocon_bridge_paste_clipboard(void) {
     in[3].type = INPUT_KEYBOARD; in[3].ki.wVk = VK_CONTROL; in[3].ki.dwFlags = KEYEVENTF_KEYUP;
     UINT sent = SendInput(4, in, sizeof(INPUT));
     return sent == 4;
+}
+
+bool emocon_bridge_paste_clipboard(void) {
+    return emocon_bridge_paste_clipboard_for_target(0);
 }
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {

@@ -409,6 +409,8 @@ typedef struct {
     char *text;
     bool should_close;
     guint source_id;
+    uint64_t target_token;
+    uint64_t show_gen;
 } DeliverJob;
 
 static gboolean remap_after_search_cb(gpointer data) {
@@ -432,6 +434,7 @@ typedef struct {
 } QuitAfterIbus;
 
 static bool hide_window_to_bg(AppCtx *ctx);
+static bool hide_window_to_bg_capturing_target(AppCtx *ctx, uint64_t *out_token);
 static void finish_close_after_deliver(AppCtx *ctx, bool direct_ok);
 
 static void send_desktop_notification(const char *summary, const char *body) {
@@ -534,11 +537,12 @@ static gboolean quit_after_ibus_cb(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
-static bool deliver_text_with_fallback(AppCtx *ctx, const char *text) {
+static bool deliver_text_with_fallback_for_target(AppCtx *ctx, const char *text, uint64_t target_token) {
     if (!text || !*text) return true;
     if (ctx) ctx->ibus_fallback_triggered = false;
-    if (emocon_ibus_commit(text)) return true;
-    /* Neither GNOME Wayland bridge nor IBus/native input succeeded — never silently drop the pick! */
+    int rc = emocon_ibus_commit_for_target(text, target_token);
+    if (rc == 1) return true;
+    /* Target changed (-1) or backend unavailable (0) — never silently drop or fall through on mismatch! */
     copy_text_fallback(ctx, text);
     return false;
 }
@@ -603,11 +607,16 @@ static void untrack_deliver_job(DeliverJob *job) {
     }
 }
 
-static void schedule_deliver_job(AppCtx *ctx, const char *chars, bool should_close, guint delay_ms, GSourceFunc cb) {
+static void schedule_deliver_job(
+    AppCtx *ctx, const char *chars, bool should_close, guint delay_ms,
+    uint64_t target_token, GSourceFunc cb)
+{
     DeliverJob *job = g_new0(DeliverJob, 1);
     job->ctx = ctx;
     job->text = g_strdup(chars);
     job->should_close = should_close;
+    job->target_token = target_token;
+    job->show_gen = ctx->show_generation;
     if (!ctx->pending_deliver_jobs) {
         ctx->pending_deliver_jobs = g_ptr_array_new();
     }
@@ -684,7 +693,12 @@ static gboolean commit_after_unmap_cb(gpointer data) {
     bool should_close = job->should_close;
     bool direct_ok = true;
     if (ctx && ctx->running) {
-        direct_ok = deliver_text_with_fallback(ctx, job->text);
+        if (job->show_gen != ctx->show_generation) {
+            copy_text_fallback(ctx, job->text);
+            direct_ok = false;
+        } else {
+            direct_ok = deliver_text_with_fallback_for_target(ctx, job->text, job->target_token);
+        }
     }
     g_free(job->text);
     g_free(job);
@@ -707,7 +721,12 @@ static gboolean commit_after_bridge_focus_cb(gpointer data) {
     bool should_quit = job->should_close;
     bool direct_ok = true;
     if (ctx && ctx->running) {
-        direct_ok = deliver_text_with_fallback(ctx, job->text);
+        if (job->show_gen != ctx->show_generation) {
+            copy_text_fallback(ctx, job->text);
+            direct_ok = false;
+        } else {
+            direct_ok = deliver_text_with_fallback_for_target(ctx, job->text, job->target_token);
+        }
     }
     g_free(job->text);
     g_free(job);
@@ -720,31 +739,46 @@ static gboolean commit_after_bridge_focus_cb(gpointer data) {
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
     if (!chars || !*chars || getenv("EMOCON_SELFTEST")) return;
     if (should_close) {
-        /* Hide Emocon BEFORE committing so surface teardown and IBus engine restore
-         * never race with XWayland focus transfer or abort an async IBus commit. */
+        /* Capture the immutable target identity BEFORE hiding the picker so a disappeared
+         * target or focus switch during the 45-75ms handoff delay never redirects private text. */
         if (ctx->keep_in_background) {
-            bool focused = hide_window_to_bg(ctx);
-            schedule_deliver_job(ctx, chars, false, focused ? 45 : 75, commit_after_bridge_focus_cb);
+            uint64_t tok = 0;
+            bool focused = hide_window_to_bg_capturing_target(ctx, &tok);
+            if (tok == EMOCON_TARGET_INVALID) {
+                copy_text_fallback(ctx, chars);
+                return;
+            }
+            schedule_deliver_job(ctx, chars, false, focused ? 45 : 75, tok, commit_after_bridge_focus_cb);
             return;
         }
+        uint64_t tok = emocon_bridge_capture_target();
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
         gtk_widget_set_visible(ctx->win, FALSE);
-        bool focused = emocon_bridge_focus_last();
-        schedule_deliver_job(ctx, chars, true, focused ? 45 : 75, commit_after_bridge_focus_cb);
+        if (tok == EMOCON_TARGET_INVALID) {
+            copy_text_fallback(ctx, chars);
+            finish_close_after_deliver(ctx, false);
+            return;
+        }
+        schedule_deliver_job(ctx, chars, true, tok != 0 ? 45 : 75, tok, commit_after_bridge_focus_cb);
         return;
     }
     if (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win))) {
+        uint64_t tok = emocon_bridge_capture_target();
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
-        if (emocon_bridge_focus_last()) {
+        if (tok == EMOCON_TARGET_INVALID) {
+            copy_text_fallback(ctx, chars);
+            return;
+        }
+        if (tok != 0) {
             /* Give Wayland/Mutter ~45ms to deliver keyboard + text-input-v3 focus
-             * back to the target app so the very first click never drops. */
-            schedule_deliver_job(ctx, chars, false, 45, commit_after_bridge_focus_cb);
+             * back to the captured target app so the very first click never drops. */
+            schedule_deliver_job(ctx, chars, false, 45, tok, commit_after_bridge_focus_cb);
             return;
         }
         if (ctx->xid && !ctx->restoring_focus) {
@@ -752,11 +786,12 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
             ctx->has_pre_unmap_pos = emocon_x11_get_window_pos(ctx->xid, &ctx->pre_unmap_x, &ctx->pre_unmap_y);
             gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
             emocon_x11_withdraw_window(ctx->xid);
-            schedule_deliver_job(ctx, chars, false, 75, commit_after_unmap_cb);
+            schedule_deliver_job(ctx, chars, false, 75, 0, commit_after_unmap_cb);
             return;
         }
     }
-    deliver_text_with_fallback(ctx, chars);
+    uint64_t tok = emocon_bridge_capture_target();
+    deliver_text_with_fallback_for_target(ctx, chars, tok);
 }
 
 /* ---- Grid cells & section builder ---- */
@@ -1209,7 +1244,8 @@ bool emocon_finish_clipboard_paste_delivery(
     AppCtx *ctx, bool had_focus, bool should_close,
     const char *pasted_msg, const char *copied_msg)
 {
-    if (emocon_bridge_paste_clipboard()) {
+    uint64_t tok = emocon_bridge_capture_target();
+    if (emocon_bridge_paste_clipboard_for_target(tok)) {
         if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
         if (should_close) schedule_post_paste_close(ctx);
         return true;
@@ -3290,7 +3326,7 @@ static void reset_to_default_on_hide(AppCtx *ctx) {
     emocon_request_view(ctx, false);
 }
 
-static bool hide_window_to_bg(AppCtx *ctx) {
+static bool hide_window_to_bg_capturing_target(AppCtx *ctx, uint64_t *out_token) {
     if (!ctx || !ctx->running) return false;
     ctx->pending_enter_pick = false;
     ctx->show_generation++;
@@ -3328,6 +3364,10 @@ static bool hide_window_to_bg(AppCtx *ctx) {
     ctx->bg_trim_id = g_timeout_add_seconds(2, bg_idle_trim_cb, ctx);
     emocon_save_window_geometry(ctx);
     emocon_dismiss_action_sheet(ctx);
+    /* Capture and focus the intended target BEFORE hiding Emocon so Mutter cannot auto-focus
+     * an unrelated background window when the original target disappeared. */
+    uint64_t tok = emocon_bridge_capture_target();
+    if (out_token) *out_token = tok;
     gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
     ctx->search_active = false;
     ctx->esc_cleared_search = false;
@@ -3340,12 +3380,15 @@ static bool hide_window_to_bg(AppCtx *ctx) {
     ctx->pos_applied = false;
     ctx->pos_settled = false;
     ctx->has_init_target = false;
-    bool focused = emocon_bridge_focus_last();
     /* Never abort an in-flight async IBus commit (e.g. XWayland web browser); let restore_prev_cb finish cleanly */
     if (!emocon_ibus_has_pending()) {
         emocon_ibus_restore_sync();
     }
-    return focused;
+    return tok != 0 && tok != EMOCON_TARGET_INVALID;
+}
+
+static bool hide_window_to_bg(AppCtx *ctx) {
+    return hide_window_to_bg_capturing_target(ctx, NULL);
 }
 
 void emocon_hide_or_quit(AppCtx *ctx) {
@@ -3378,6 +3421,7 @@ void emocon_hide_or_quit(AppCtx *ctx) {
 
 #ifdef __linux__
 static void show_window_from_bg(AppCtx *ctx, const char *target_page) {
+    ctx->show_generation++;
     ctx->clip_fallback_hold = false;
     if (ctx->clip_fallback_timeout_id) {
         g_source_remove(ctx->clip_fallback_timeout_id);
@@ -3784,6 +3828,7 @@ static HANDLE g_win32_ipc_thread = NULL;
 static gboolean win32_ipc_wake_idle(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (ctx && ctx->running && ctx->win) {
+        ctx->show_generation++;
         ctx->clip_fallback_hold = false;
         if (ctx->clip_fallback_timeout_id) {
             g_source_remove(ctx->clip_fallback_timeout_id);
@@ -3864,6 +3909,7 @@ static void stop_win32_ipc_listener(void) {
 }
 #else
 static int g_inst_lock_fd = -1;
+static int g_legacy_lock_fd = -1;
 #ifdef __linux__
 static GDBusConnection *g_early_dbus_bus = NULL;
 static const char EMOCON_INST_BUS[] = "io.github.reneromero08.Emocon.Instance";
@@ -3888,6 +3934,10 @@ static void release_instance_lock(void) {
         g_early_dbus_bus = NULL;
     }
 #endif
+    if (g_legacy_lock_fd >= 0) {
+        close(g_legacy_lock_fd);
+        g_legacy_lock_fd = -1;
+    }
     if (g_inst_lock_fd >= 0) {
         close(g_inst_lock_fd);
         g_inst_lock_fd = -1;
@@ -3974,7 +4024,22 @@ static bool proc_uses_same_profile_cfg(pid_t pid, const char *target_cfg_dir) {
     if (!read_small_proc_file(pbuf, comm, sizeof(comm), NULL)) return false;
     size_t clen = strlen(comm);
     while (clen > 0 && (comm[clen - 1] == '\n' || comm[clen - 1] == '\r')) comm[--clen] = '\0';
-    if (strcmp(comm, "emocon-blood") != 0) return false;
+    bool is_emocon = (strcmp(comm, "emocon-blood") == 0 || strcmp(comm, "emocon") == 0);
+    if (!is_emocon) {
+        char exe_link[PATH_MAX];
+        snprintf(pbuf, sizeof(pbuf), "/proc/%ld/exe", (long)pid);
+        ssize_t n = readlink(pbuf, exe_link, sizeof(exe_link) - 1);
+        if (n > 0) {
+            exe_link[n] = '\0';
+            if (n > 10 && strcmp(exe_link + n - 10, " (deleted)") == 0) {
+                exe_link[n - 10] = '\0';
+            }
+            const char *slash = strrchr(exe_link, '/');
+            const char *base = slash ? (slash + 1) : exe_link;
+            is_emocon = (strcmp(base, "emocon-blood") == 0 || strcmp(base, "emocon") == 0);
+        }
+    }
+    if (!is_emocon) return false;
 
     snprintf(pbuf, sizeof(pbuf), "/proc/%ld/environ", (long)pid);
     char *env_buf = (char *)g_malloc(65536);
@@ -4043,7 +4108,10 @@ uint64_t emocon_host_check_profile_conflicts(
                     close(fd);
                     if (saved == EWOULDBLOCK || saved == EAGAIN) return 1;
                 } else {
-                    close(fd);
+                    /* Keep any distinct legacy cache lock held for the FULL process lifetime so
+                     * an older cache-lock-only Emocon cannot start concurrently alongside us! */
+                    if (g_legacy_lock_fd >= 0) close(g_legacy_lock_fd);
+                    g_legacy_lock_fd = fd;
                 }
             } else {
                 close(fd);

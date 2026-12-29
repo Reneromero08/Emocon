@@ -27,7 +27,19 @@ const DBUS_IFACE = `
       <arg type="s" direction="in" name="text"/>
       <arg type="b" direction="out" name="ok"/>
     </method>
+    <method name="InsertTextForTarget">
+      <arg type="s" direction="in" name="text"/>
+      <arg type="t" direction="in" name="target_token"/>
+      <arg type="i" direction="out" name="status"/>
+    </method>
+    <method name="CaptureAndFocusTarget">
+      <arg type="t" direction="out" name="target_token"/>
+    </method>
     <method name="PasteClipboard">
+      <arg type="b" direction="out" name="ok"/>
+    </method>
+    <method name="PasteClipboardForTarget">
+      <arg type="t" direction="in" name="target_token"/>
       <arg type="b" direction="out" name="ok"/>
     </method>
     <method name="FocusLastWindow">
@@ -125,12 +137,29 @@ export default class EmoconBridgeExtension extends Extension {
         return this._impl ? this._impl.InsertTextV2(text) : false;
     }
 
+    InsertTextForTarget(text, targetToken) {
+        return this._impl ? this._impl.InsertTextForTarget(text, targetToken) : 0;
+    }
+
+    CaptureAndFocusTarget() {
+        return this._impl ? this._impl.CaptureAndFocusTarget() : 0;
+    }
+
     PasteClipboardAsync(_params, invocation) {
         if (!this._impl) {
             invocation.return_value(new GLib.Variant('(b)', [false]));
             return;
         }
-        this._impl.PasteClipboardAsync(invocation);
+        this._impl.PasteClipboardForTargetAsync(0, invocation);
+    }
+
+    PasteClipboardForTargetAsync(params, invocation) {
+        if (!this._impl) {
+            invocation.return_value(new GLib.Variant('(b)', [false]));
+            return;
+        }
+        const [targetToken] = params;
+        this._impl.PasteClipboardForTargetAsync(targetToken, invocation);
     }
 
     enable() {

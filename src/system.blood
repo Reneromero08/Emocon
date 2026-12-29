@@ -311,6 +311,9 @@ pub struct IntegrationState {
     pub installed_gnome_bridge: bool = false
     pub installed_main_cmd: str = ""
     pub installed_snips_cmd: str = ""
+    pub bridge_meta_hash: str = ""
+    pub bridge_ext_hash: str = ""
+    pub bridge_impl_hash: str = ""
 }
 
 pub fn integration_state_path(cfg_dir: str) -> str {
@@ -430,8 +433,33 @@ pub fn gsettings_unquote_str(raw: str) -> str {
     s
 }
 
+fn content_digest(bytes: [u8]) -> str {
+    let out = std.json.encode(bytes.len())
+    out.push(":")
+    out.push(fnv1a_hex(bytes))
+    out
+}
+
+fn file_digest_in(dir: str, fname: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read(std.path.join(dir, fname))? } catch { std.sys.IoError { .. } => return .None }
+    .Some(content_digest(raw.view_of()))
+}
+
+fn bridge_dir_matches_digests(dir: str, mh: str, eh: str, ih: str) -> bool needs { std.sys.Fs } {
+    if mh.is_empty() || eh.is_empty() || ih.is_empty() {
+        return false
+    }
+    let cm = file_digest_in(dir, "metadata.json")
+    let ce = file_digest_in(dir, "extension.js")
+    let ci = file_digest_in(dir, "bridge_impl.js")
+    if cm is .Some(m) && ce is .Some(e) && ci is .Some(i) {
+        return m == mh && e == eh && i == ih
+    }
+    false
+}
+
 /// True ONLY when a GNOME custom keybinding command belongs to Emocon (exact match against recorded
-/// installed command, or strict suffix match for legacy states without recorded command).
+/// installed command, or strict single-executable path ending in `/emocon-toggle` with no command prefix).
 pub fn is_emocon_slot_command(cmd_unquoted: str, recorded_cmd: str, is_snips: bool) -> bool {
     let c = cmd_unquoted.trim()
     if c.is_empty() {
@@ -440,14 +468,30 @@ pub fn is_emocon_slot_command(cmd_unquoted: str, recorded_cmd: str, is_snips: bo
     if !recorded_cmd.is_empty() {
         return c == recorded_cmd
     }
-    if is_snips {
-        return c.ends_with("/emocon-toggle --snips") || c.ends_with("/emocon-toggle\" --snips")
+    let body = if is_snips {
+        if !c.ends_with(" --snips") {
+            return false
+        }
+        let n = c.len() - 8
+        let b = std.bytes.Bytes.with_capacity(n)
+        for i in 0..n { b.push_byte(c.byte(i)) }
+        try { b.to_str()? } catch { std.Malformed { .. } => return false }
+    } else {
+        c
     }
-    c.ends_with("/emocon-toggle") || c.ends_with("/emocon-toggle\"")
+    // Accept only an absolute path (optionally double-quoted) directly naming emocon-toggle,
+    // NEVER arbitrary shell commands like `echo /custom/emocon-toggle`!
+    if body.starts_with("\"") && body.ends_with("\"") && body.len() >= 2 {
+        let inner = std.bytes.Bytes.with_capacity(body.len() - 2)
+        for i in 1..(body.len() - 1) { inner.push_byte(body.byte(i)) }
+        let s = try { inner.to_str()? } catch { std.Malformed { .. } => return false }
+        return s.starts_with("/") && s.ends_with("/emocon-toggle") && !s.contains("\"")
+    }
+    body.starts_with("/") && body.ends_with("/emocon-toggle") && !body.contains(" ") && !body.contains("\t")
 }
 
 /// True ONLY when `dir` itself is a real directory (NEVER a symlink to a repo/external dir)
-/// containing exclusively Emocon's 3 allowlisted regular bridge files and valid bridge metadata.
+/// containing exclusively Emocon's 3 allowlisted regular bridge files INCLUDING valid `metadata.json`.
 pub fn is_strictly_emocon_bridge_dir(dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
     // Reject symlinks at the bridge root BEFORE listing or deleting children!
     if run_prog_checked2("test", "-L", dir).ok {
@@ -470,16 +514,14 @@ pub fn is_strictly_emocon_bridge_dir(dir: str) -> bool needs { std.sys.Fs, std.s
             has_meta = true
         }
     }
-    if has_meta {
-        let raw_m = try { std.sys.Fs.read_text(std.path.join(dir, "metadata.json"))? } catch {
-            std.sys.IoError { .. } => return false,
-            std.Malformed { .. } => return false,
-        }
-        if !is_valid_bridge_meta_json(raw_m) {
-            return false
-        }
+    if !has_meta {
+        return false
     }
-    true
+    let raw_m = try { std.sys.Fs.read_text(std.path.join(dir, "metadata.json"))? } catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    is_valid_bridge_meta_json(raw_m)
 }
 
 fn slot_safe_to_write(kb_path: str, recorded_cmd: str, is_snips: bool) -> bool needs { std.sys.Process } {
@@ -597,13 +639,14 @@ pub fn install_launcher_and_shortcut_checked(
             list_val = gsettings_list_add(list_val, GNOME_KB_SEMICOLON, false)
             let cmd_plain = format_desktop_exec(toggle_path)
             let cmd_gv = gsettings_quote_str(cmd_plain)
-            let ok = run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val).ok
+            // Write `command` FIRST on both slots so any partial failure is immediately recognizable by rollback!
+            let ok = run_prog_checked4("gsettings", "set", s1, "command", cmd_gv).ok
                 && run_prog_checked4("gsettings", "set", s1, "name", gsettings_quote_str("Emocon")).ok
                 && run_prog_checked4("gsettings", "set", s1, "binding", gsettings_quote_str("<Super>period")).ok
-                && run_prog_checked4("gsettings", "set", s1, "command", cmd_gv).ok
+                && run_prog_checked4("gsettings", "set", s2, "command", cmd_gv).ok
                 && run_prog_checked4("gsettings", "set", s2, "name", gsettings_quote_str("Emocon (alternate)")).ok
                 && run_prog_checked4("gsettings", "set", s2, "binding", gsettings_quote_str("<Super>semicolon")).ok
-                && run_prog_checked4("gsettings", "set", s2, "command", cmd_gv).ok
+                && run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val).ok
             if !ok {
                 // Roll back partially written slots; if cleanup fails, retain ownership so retry can clean up!
                 let rb_ok = reset_gnome_custom_kb_if_owned(GNOME_KB_PERIOD, cmd_plain, false)
@@ -697,10 +740,10 @@ pub fn install_snips_shortcut_checked(
             let list_val = gsettings_list_add(cur.out, GNOME_KB_SNIPS, false)
             let snips_plain = build_snips_gnome_command(toggle_path)
             let snips_gv = gsettings_quote_str(snips_plain)
-            let ok = run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val).ok
+            let ok = run_prog_checked4("gsettings", "set", s_snips, "command", snips_gv).ok
                 && run_prog_checked4("gsettings", "set", s_snips, "name", gsettings_quote_str("Emocon Snips")).ok
                 && run_prog_checked4("gsettings", "set", s_snips, "binding", gsettings_quote_str("<Super>v")).ok
-                && run_prog_checked4("gsettings", "set", s_snips, "command", snips_gv).ok
+                && run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list_val).ok
             if !ok {
                 let rb_ok = reset_gnome_custom_kb_if_owned(GNOME_KB_SNIPS, snips_plain, true)
                 if !rb_ok {
@@ -919,11 +962,28 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
 
     let ext_root = std.path.join(std.path.join(data_root, "gnome-shell"), "extensions")
     let dst_dir = std.path.join(ext_root, BRIDGE_UUID)
-    // Verify any existing destination directory BEFORE staging or replacing so we NEVER delete
-    // a developer git checkout, custom patches, or unmanaged files inside emocon-bridge@emocon!
-    let had_old = try { std.sys.Fs.exists(dst_dir)? } catch { std.sys.IoError { .. } => false }
-    if had_old && !is_strictly_emocon_bridge_dir(dst_dir) {
-        return SysResult { ok: false, msg: "Refusing to overwrite GNOME Shell bridge directory containing unmanaged files or repository data" }
+    let st_path = integration_state_path(cfg_dir)
+    let st = load_integration_state_from(st_path) ?? IntegrationState {}
+    let src_mh = file_digest_in(src_dir, "metadata.json") ?? ""
+    let src_eh = file_digest_in(src_dir, "extension.js") ?? ""
+    let src_ih = file_digest_in(src_dir, "bridge_impl.js") ?? ""
+    if src_mh.is_empty() || src_eh.is_empty() || src_ih.is_empty() {
+        return SysResult { ok: false, msg: "Failed to read GNOME Shell bridge source files" }
+    }
+
+    // Verify any existing destination directory (including broken symlinks!) BEFORE staging or replacing
+    // so we NEVER delete a developer git checkout, symlink, missing-metadata dir, or locally customized allowlisted files!
+    let dst_is_link = run_prog_checked2("test", "-L", dst_dir).ok
+    let had_old = dst_is_link || (try { std.sys.Fs.exists(dst_dir)? } catch { std.sys.IoError { .. } => false })
+    if had_old {
+        if !is_strictly_emocon_bridge_dir(dst_dir) {
+            return SysResult { ok: false, msg: "Refusing to overwrite GNOME Shell bridge directory containing unmanaged files or repository data" }
+        }
+        let matches_recorded = bridge_dir_matches_digests(dst_dir, st.bridge_meta_hash, st.bridge_ext_hash, st.bridge_impl_hash)
+        let matches_source = bridge_dir_matches_digests(dst_dir, src_mh, src_eh, src_ih)
+        if !matches_recorded && !matches_source {
+            return SysResult { ok: false, msg: "Refusing to overwrite customized GNOME Shell bridge files (back up or remove emocon-bridge@emocon manually)" }
+        }
     }
 
     let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-bridge")
@@ -960,7 +1020,7 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
         }
     }
 
-    // Transactional directory exchange: move verified old dst_dir aside, rename stage_dir -> dst_dir, rollback on error
+    // Transactional directory exchange: keep old_dir until BOTH rename AND integration.json persist succeed!
     if had_old {
         let moved_old = try { std.sys.Fs.rename(dst_dir, old_dir)?; true } catch { std.sys.IoError { .. } => false }
         if !moved_old {
@@ -976,18 +1036,24 @@ pub fn install_gnome_bridge_checked(data_root: str, cfg_dir: str, src_dir: str, 
         let _ = try { std.sys.Fs.remove_tree(stage_dir)? } catch { std.sys.IoError { .. } => () }
         return SysResult { ok: false, msg: "Failed to activate GNOME Shell bridge directory" }
     }
+
+    st.installed_gnome_bridge = true
+    st.bridge_meta_hash = src_mh
+    st.bridge_ext_hash = src_eh
+    st.bridge_impl_hash = src_ih
+    if !save_integration_state_to(st, st_path) {
+        // Roll back bridge directory swap if integration.json could not be durably written!
+        let _ = try { std.sys.Fs.remove_tree(dst_dir)? } catch { std.sys.IoError { .. } => () }
+        if had_old {
+            let _ = try { std.sys.Fs.rename(old_dir, dst_dir)? } catch { std.sys.IoError { .. } => () }
+        }
+        return SysResult { ok: false, msg: "Failed to persist Emocon integration state for GNOME Shell bridge" }
+    }
     if had_old && is_strictly_emocon_bridge_dir(old_dir) {
         for fname in allow {
             let _ = try { std.sys.Fs.remove(std.path.join(old_dir, fname))? } catch { std.sys.IoError { .. } => () }
         }
         let _ = run_prog_checked1("rmdir", old_dir)
-    }
-
-    let st_path = integration_state_path(cfg_dir)
-    let st = load_integration_state_from(st_path) ?? IntegrationState {}
-    st.installed_gnome_bridge = true
-    if !save_integration_state_to(st, st_path) {
-        return SysResult { ok: false, msg: "GNOME Shell bridge installed, but failed to persist integration state" }
     }
 
     if !enable_ext {
@@ -1062,11 +1128,12 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
     let rm_icon = if has_state { st.created_icon } else { rm_desk }
     let bridge_dir_exists = try { std.sys.Fs.exists(ext_dir)? } catch { std.sys.IoError { .. } => false }
     let bridge_dir_strict = bridge_dir_exists && is_strictly_emocon_bridge_dir(ext_dir)
-    let rm_bridge = if has_state {
-        st.installed_gnome_bridge && (!bridge_dir_exists || bridge_dir_strict)
-    } else {
-        bridge_dir_strict
-    }
+    // Only remove bridge files when verified against recorded digests in integration.json
+    // so locally customized extension.js/bridge_impl.js or unrecorded installs are NEVER deleted!
+    let bridge_digests_ok = has_state
+        && bridge_dir_matches_digests(ext_dir, st.bridge_meta_hash, st.bridge_ext_hash, st.bridge_impl_hash)
+    let rm_bridge_files = has_state && st.installed_gnome_bridge && bridge_dir_strict && bridge_digests_ok
+    let rm_bridge = has_state && st.installed_gnome_bridge && (!bridge_dir_exists || (bridge_dir_strict && bridge_digests_ok))
 
     let ok_all = true
     if run_gsettings {
@@ -1081,6 +1148,7 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
         }
         if rm_bridge {
             // Capture whether user had ALREADY deliberately disabled the bridge BEFORE uninstall!
+            // If reading disabled-extensions fails, treat as uncertain and NEVER delete BRIDGE_UUID from it!
             let dis_before = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "disabled-extensions")
             let was_already_disabled = dis_before.ok && gsettings_list_contains(dis_before.out, BRIDGE_UUID, false)
             let _ = run_prog_checked2("gnome-extensions", "disable", BRIDGE_UUID)
@@ -1091,9 +1159,9 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
                     ok_all = false
                 }
             }
-            // Clear ghost UUID from disabled-extensions ONLY when OUR OWN uninstall added it;
-            // preserve a pre-existing deliberate user disablement across uninstall -> reinstall!
-            if !was_already_disabled {
+            // Clear ghost UUID from disabled-extensions ONLY when we positively confirmed it was NOT
+            // disabled beforehand (dis_before.ok && !was_already_disabled)!
+            if dis_before.ok && !was_already_disabled {
                 let dis_after = run_prog_checked3("gsettings", "get", GNOME_SHELL_SCHEMA, "disabled-extensions")
                 if dis_after.ok && gsettings_list_contains(dis_after.out, BRIDGE_UUID, false) {
                     let next_d = gsettings_list_remove(dis_after.out, BRIDGE_UUID, false)
@@ -1114,7 +1182,7 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
     if rm_icon && !remove_file_if_present(icon_path) {
         ok_all = false
     }
-    if rm_bridge && bridge_dir_strict {
+    if rm_bridge_files {
         // Delete ONLY the 3 allowlisted regular bridge files + rmdir (never recursive remove_tree!)
         let allow_rm: Vec<str> = ["metadata.json", "extension.js", "bridge_impl.js"]
         for fname in allow_rm {

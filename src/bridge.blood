@@ -1289,19 +1289,22 @@ pub fn handle_host_cmd(
                 let existed_before = try { std.sys.Fs.exists(dst_png)? } catch { std.sys.IoError { .. } => false }
                 let reuse_existing = false
                 if existed_before {
-                    let existing_bytes = try { std.sys.Fs.read(dst_png)? } catch { std.sys.IoError { .. } => [] }
-                    if is_valid_png_bytes(existing_bytes) {
-                        reuse_existing = true
-                    } else if !existing_bytes.is_empty() || is_image_path_referenced(cfg, dst_png) {
-                        return reply_str("STATUS", "Failed to save image snippet (existing file invalid)")
+                    let read_existing: Option<Vec<u8>> = try { Option.Some(std.sys.Fs.read(dst_png)?) } catch { std.sys.IoError { .. } => .None }
+                    if read_existing is .Some(existing_bytes) {
+                        if existing_bytes == img_bytes && is_valid_png_bytes(existing_bytes) {
+                            reuse_existing = true
+                        } else if !existing_bytes.is_empty() || is_image_path_referenced(cfg, dst_png) {
+                            return reply_str("STATUS", "Failed to save image snippet (existing file mismatch)")
+                        }
+                    } else {
+                        return reply_str("STATUS", "Failed to save image snippet (existing file unreadable)")
                     }
                 }
-                let created_new = !reuse_existing
                 let wrote_ok = if reuse_existing {
                     true
                 } else if mk_ok {
                     let ok = try { std.sys.Fs.write(dst_png, img_bytes)?; true } catch { std.sys.IoError { .. } => false }
-                    if !ok {
+                    if !ok && !existed_before {
                         let _ = try { std.sys.Fs.remove(dst_png)? } catch { std.sys.IoError { .. } => () }
                     }
                     ok
@@ -1328,7 +1331,7 @@ pub fn handle_host_cmd(
                 let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
                 if !saved_cfg {
                     cfg.text_snippets = move prev_snippets
-                    if created_new && !is_image_path_referenced(cfg, dst_copy) {
+                    if !existed_before && !is_image_path_referenced(cfg, dst_copy) {
                         let _ = try { std.sys.Fs.remove(dst_copy)? } catch { std.sys.IoError { .. } => () }
                     }
                     return reply_str("STATUS", "Failed to save snippet configuration")
@@ -1570,11 +1573,18 @@ pub fn handle_host_cmd(
             if op_it.kind == "gif" {
                 trash_gif_item(gif_dir, mut gif_idx, op_it.id)
             } else {
+                let prev_snips = cfg.text_snippets.clone()
+                let prev_trash = cfg.snippet_trash.clone()
                 let tr = trash_text_snippet(mut cfg, op_it.id)
                 if tr.trashed is .Some(_) {
+                    if !persist_config_ok(cfg, cfg_path) {
+                        cfg.text_snippets = move prev_snips
+                        cfg.snippet_trash = move prev_trash
+                        undo_st.undo.push(move op_it)
+                        return reply_str("STATUS", "Failed to save undo")
+                    }
                     mark_snippet_ops_trashed(mut undo_st, op_it.id, true, "")
                     cleanup_evicted_snippet_imgs(cfg, tr.evicted_imgs, clip_dir, gif_dir)
-                    try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
                     true
                 } else {
                     false
@@ -1586,10 +1596,17 @@ pub fn handle_host_cmd(
             restore_gif_item(gif_dir, mut gif_idx, op_it.id)
         } else {
             let orig_id = op_it.id.clone()
+            let prev_snips = cfg.text_snippets.clone()
+            let prev_trash = cfg.snippet_trash.clone()
             if restore_text_snippet(mut cfg, orig_id) is .Some(restored_title) {
+                if !persist_config_ok(cfg, cfg_path) {
+                    cfg.text_snippets = move prev_snips
+                    cfg.snippet_trash = move prev_trash
+                    undo_st.undo.push(move op_it)
+                    return reply_str("STATUS", "Failed to save undo")
+                }
                 mark_snippet_ops_trashed(mut undo_st, orig_id, false, restored_title)
                 op_it.id = restored_title
-                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
                 true
             } else {
                 false
@@ -1640,10 +1657,17 @@ pub fn handle_host_cmd(
                 restore_gif_item(gif_dir, mut gif_idx, op_it.id)
             } else {
                 let orig_id = op_it.id.clone()
+                let prev_snips = cfg.text_snippets.clone()
+                let prev_trash = cfg.snippet_trash.clone()
                 if restore_text_snippet(mut cfg, orig_id) is .Some(restored_title) {
+                    if !persist_config_ok(cfg, cfg_path) {
+                        cfg.text_snippets = move prev_snips
+                        cfg.snippet_trash = move prev_trash
+                        undo_st.redo.push(move op_it)
+                        return reply_str("STATUS", "Failed to save redo")
+                    }
                     mark_snippet_ops_trashed(mut undo_st, orig_id, false, restored_title)
                     op_it.id = restored_title
-                    try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
                     true
                 } else {
                     false
@@ -1654,11 +1678,18 @@ pub fn handle_host_cmd(
         } else if op_it.kind == "gif" {
             trash_gif_item(gif_dir, mut gif_idx, op_it.id)
         } else {
+            let prev_snips = cfg.text_snippets.clone()
+            let prev_trash = cfg.snippet_trash.clone()
             let tr = trash_text_snippet(mut cfg, op_it.id)
             if tr.trashed is .Some(_) {
+                if !persist_config_ok(cfg, cfg_path) {
+                    cfg.text_snippets = move prev_snips
+                    cfg.snippet_trash = move prev_trash
+                    undo_st.redo.push(move op_it)
+                    return reply_str("STATUS", "Failed to save redo")
+                }
                 mark_snippet_ops_trashed(mut undo_st, op_it.id, true, "")
                 cleanup_evicted_snippet_imgs(cfg, tr.evicted_imgs, clip_dir, gif_dir)
-                try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
                 true
             } else {
                 false
