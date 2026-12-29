@@ -753,9 +753,15 @@ test "host_protocol_end_to_end_edge_cases" {
         let new_png_path = clip_media_path(sdir_chk, img_id3, true)
         assert !(try { std.sys.Fs.exists(new_png_path)? } catch { std.sys.IoError { .. } => true })
 
+        // Failed config save on TRASH_PURGE must NOT delete the PNG and must roll back snippet_trash
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "DELSNIP\tSaved image")
         let (_, ch1) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "CHIPS\tsnippets"))
         assert ch1.contains("Trash\n")
+        let (pfk, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, bad_cfg_path, clip_dir, gif_dir, "TRASH_PURGE\ttrash_snip_img\tSaved image"))
+        assert pfk == "STATUS"
+        assert (try { std.sys.Fs.exists(saved_png_path)? } catch { std.sys.IoError { .. } => false })
+        assert !cfg.snippet_trash.is_empty()
+
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "TRASH_PURGE\ttrash_snip_img\tSaved image")
         assert !(try { std.sys.Fs.exists(saved_png_path)? } catch { std.sys.IoError { .. } => true })
         let (_, ch2) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "CHIPS\tsnippets"))
@@ -2589,14 +2595,22 @@ test "onboarding_path_resolution_and_setup_guards" {
         let _ = try { std.sys.Fs.make_dir_all(cur_dir)? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(ver_slug, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.write_text(std.path.join(cur_dir, "emocon-blood"), "bin")? } catch { std.sys.IoError { .. } => () }
-        // Without a valid schema/portable install.json, a random directory named 'versions' is NOT normalized
+        // Without a valid schema/portable/app_dir install.json, a random directory named 'versions' is NOT normalized
         assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
         let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), "{\"app\":\"emocon\"}")? } catch { std.sys.IoError { .. } => () }
         assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
+        let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), "{\"schema\":20,\"app\":\"emocon\",\"install_mode\":\"portable\",\"app_dir\":\"/x\",\"active\":\"v2.1.2-1\"}")? } catch { std.sys.IoError { .. } => () }
+        assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
         let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), "{\"schema\":2,\"app\":\"emocon\",\"install_mode\":\"portable\",\"active\":\"v2.1.2-1\"}")? } catch { std.sys.IoError { .. } => () }
+        assert resolve_app_dir_in(fake_cwd, ver_slug) == ver_slug
+        let valid_mf = "{\"schema\":2,\"app\":\"emocon\",\"install_mode\":\"portable\",\"app_dir\":\""
+        valid_mf.push(ver_app)
+        valid_mf.push("\",\"active\":\"v2.1.2-1\"}")
+        let _ = try { std.sys.write_text(std.path.join(ver_app, "install.json"), valid_mf)? } catch { std.sys.IoError { .. } => () }
         assert resolve_app_dir_in(fake_cwd, ver_slug) == cur_dir
 
         // 3c. Snippet image deletion guard allows ONLY direct .png children of snippets/ or clip/snippets/
+        //     and rejects POSIX backslash siblings (e.g. /tmp/d/emocon/snippets\personal.png)!
         let g_clip = "/tmp/c/emocon/clip"
         let g_gif = "/tmp/d/emocon/gifs"
         assert is_managed_snippet_img_path("/tmp/d/emocon/snippets/img1.png", g_clip, g_gif)
@@ -2605,6 +2619,16 @@ test "onboarding_path_resolution_and_setup_guards" {
         assert !is_managed_snippet_img_path("/tmp/c/emocon/clip/raw.png", g_clip, g_gif)
         assert !is_managed_snippet_img_path("/tmp/d/emocon/snippets/sub/nested.png", g_clip, g_gif)
         assert !is_managed_snippet_img_path("/tmp/d/emocon/snippets/../gifs/a.png", g_clip, g_gif)
+        assert !is_managed_snippet_img_path("/tmp/d/emocon/snippets\\personal.png", g_clip, g_gif)
+        assert !is_managed_snippet_img_path("/tmp/d/emocon/snippets/.hidden.png", g_clip, g_gif)
+
+        // 3d. Exact GNOME slot ownership rejects unrelated commands containing substring 'emocon-toggle'
+        assert gsettings_unquote_str("'/home/u/.local/bin/emocon-toggle'") == "/home/u/.local/bin/emocon-toggle"
+        assert is_emocon_slot_command("/home/u/.local/bin/emocon-toggle", "", false)
+        assert is_emocon_slot_command("/home/u/.local/bin/emocon-toggle --snips", "", true)
+        assert !is_emocon_slot_command("/usr/local/bin/my-emocon-toggle-wrapper", "", false)
+        assert !is_emocon_slot_command("/home/u/.local/bin/other", "/home/u/.local/bin/emocon-toggle", false)
+        assert is_emocon_slot_command("/home/u/.local/bin/emocon-toggle", "/home/u/.local/bin/emocon-toggle", false)
 
         // 3b. Windows upgrade preserves legacy HOME/.local/share/emocon/gifs even when
         //     LOCALAPPDATA/emocon/catalog-v2.bin ALREADY exists (per-payload sentinel check!)
@@ -2646,6 +2670,25 @@ test "onboarding_path_resolution_and_setup_guards" {
         let _ = try { std.sys.write_text(std.path.join(bad_data, "gnome-shell"), "not-a-dir")? } catch { std.sys.IoError { .. } => () }
         let fail_res = install_gnome_bridge_checked(bad_data, fake_cfg_d, ok_ext, false)
         assert !fail_res.ok && fail_res.msg.contains("Failed to")
+
+        // 5b. Pre-existing customized GNOME bridge dir (notes.md / .git) MUST survive BOTH setup and uninstall!
+        let cust_data = std.path.join(tmp, "cust_bridge_data")
+        let cust_cfg = std.path.join(tmp, "cust_bridge_cfg")
+        let cust_home = std.path.join(tmp, "cust_bridge_home")
+        let cust_ext = std.path.join(std.path.join(cust_data, "gnome-shell"), std.path.join("extensions", BRIDGE_UUID))
+        let _ = try { std.sys.Fs.make_dir_all(std.path.join(cust_ext, ".git"))? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(cust_ext, "metadata.json"), "{\"uuid\":\"emocon-bridge@emocon\"}")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(cust_ext, "notes.md"), "my custom notes")? } catch { std.sys.IoError { .. } => () }
+        let cust_inst = install_gnome_bridge_checked(cust_data, cust_cfg, ok_ext, false)
+        assert !cust_inst.ok && cust_inst.msg.contains("Refusing to overwrite")
+        assert (try { std.sys.Fs.exists(std.path.join(cust_ext, "notes.md"))? } catch { std.sys.IoError { .. } => false })
+        assert (try { std.sys.Fs.exists(std.path.join(cust_ext, ".git"))? } catch { std.sys.IoError { .. } => false })
+        let cust_un = uninstall_user_setup_checked(cust_home, cust_data, cust_cfg, false)
+        assert cust_un.ok
+        assert (try { std.sys.Fs.exists(std.path.join(cust_ext, "notes.md"))? } catch { std.sys.IoError { .. } => false })
+        assert (try { std.sys.Fs.exists(std.path.join(cust_ext, ".git"))? } catch { std.sys.IoError { .. } => false })
+        // Missing-state uninstall must NEVER manufacture integration.json!
+        assert !(try { std.sys.Fs.exists(integration_state_path(cust_cfg))? } catch { std.sys.IoError { .. } => true })
 
         // 6. Package-mode setup does NOT write shadowing user launcher/.desktop; user-mode setup & uninstall clean up cleanly
         let pkg_home = std.path.join(tmp, "pkg_home")

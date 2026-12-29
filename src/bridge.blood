@@ -11,6 +11,8 @@ extern service EmoconHost {
     fn exe_dir(mut out: [u8]) -> u64 = "emocon_host_exe_dir";
     fn acquire_instance_lock(lock_path: [u8]) -> u64 = "emocon_host_acquire_instance_lock";
     fn release_instance_lock() = "emocon_host_release_instance_lock";
+    fn reserve_dbus_instance() -> u64 = "emocon_host_reserve_dbus_instance";
+    fn check_profile_conflicts(cfg_dir: [u8], legacy_lock_path: [u8]) -> u64 = "emocon_host_check_profile_conflicts";
     fn try_activate_existing(arg: [u8]) -> u64 = "emocon_host_try_activate_existing";
     fn check_bridge_ready() -> u64 = "emocon_host_check_bridge_ready";
     fn check_ibus_ready() -> u64 = "emocon_host_check_ibus_ready";
@@ -1058,6 +1060,12 @@ fn managed_snippets_dir(gif_dir: str, clip_dir: str) -> str {
     )
 }
 
+fn is_valid_png_bytes(bytes: Vec<u8>) -> bool {
+    bytes.len() >= 8
+        && bytes[0] == 0x89u8 && bytes[1] == 0x50u8 && bytes[2] == 0x4eu8 && bytes[3] == 0x47u8
+        && bytes[4] == 0x0du8 && bytes[5] == 0x0au8 && bytes[6] == 0x1au8 && bytes[7] == 0x0au8
+}
+
 fn is_direct_png_child(path: str, dir: str) -> bool {
     if path.is_empty() || dir.is_empty() || path.contains("..") {
         return false
@@ -1066,22 +1074,27 @@ fn is_direct_png_child(path: str, dir: str) -> bool {
     if !low.ends_with(".png") {
         return false
     }
+    let is_posix = dir.starts_with("/")
     let p_unix = dir.clone()
     p_unix.push("/")
-    let p_win = dir.clone()
-    p_win.push("\\")
     let rem = if path.starts_with(p_unix) {
         let out = std.bytes.Bytes.with_capacity(path.len() - p_unix.len())
         for i in p_unix.len()..path.len() { out.push_byte(path.byte(i)) }
         try { out.to_str()? } catch { std.Malformed { .. } => "" }
-    } else if path.starts_with(p_win) {
-        let out = std.bytes.Bytes.with_capacity(path.len() - p_win.len())
-        for i in p_win.len()..path.len() { out.push_byte(path.byte(i)) }
-        try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    } else if !is_posix {
+        let p_win = dir.clone()
+        p_win.push("\\")
+        if path.starts_with(p_win) {
+            let out = std.bytes.Bytes.with_capacity(path.len() - p_win.len())
+            for i in p_win.len()..path.len() { out.push_byte(path.byte(i)) }
+            try { out.to_str()? } catch { std.Malformed { .. } => "" }
+        } else {
+            return false
+        }
     } else {
         return false
     }
-    !rem.is_empty() && !rem.contains("/") && !rem.contains("\\") && rem != ".png"
+    !rem.is_empty() && !rem.contains("/") && !rem.contains("\\") && !rem.starts_with(".") && rem != ".png"
 }
 
 pub fn is_managed_snippet_img_path(img_path: str, clip_dir: str, gif_dir: str) -> bool {
@@ -1273,7 +1286,17 @@ pub fn handle_host_cmd(
                 let mk_ok = try { std.sys.Fs.make_dir_all(sdir)?; true } catch { std.sys.IoError { .. } => false }
                 let dst_png = clip_media_path(sdir, clip_id, true)
                 let existed_before = try { std.sys.Fs.exists(dst_png)? } catch { std.sys.IoError { .. } => false }
-                let wrote_ok = if existed_before {
+                let reuse_existing = false
+                if existed_before {
+                    let existing_bytes = try { std.sys.Fs.read(dst_png)? } catch { std.sys.IoError { .. } => [] }
+                    if is_valid_png_bytes(existing_bytes) {
+                        reuse_existing = true
+                    } else if !existing_bytes.is_empty() || is_image_path_referenced(cfg, dst_png) {
+                        return reply_str("STATUS", "Failed to save image snippet (existing file invalid)")
+                    }
+                }
+                let created_new = !reuse_existing
+                let wrote_ok = if reuse_existing {
                     true
                 } else if mk_ok {
                     let ok = try { std.sys.Fs.write(dst_png, img_bytes)?; true } catch { std.sys.IoError { .. } => false }
@@ -1304,7 +1327,7 @@ pub fn handle_host_cmd(
                 let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
                 if !saved_cfg {
                     cfg.text_snippets = move prev_snippets
-                    if !existed_before && !is_image_path_referenced(cfg, dst_copy) {
+                    if created_new && !is_image_path_referenced(cfg, dst_copy) {
                         let _ = try { std.sys.Fs.remove(dst_copy)? } catch { std.sys.IoError { .. } => () }
                     }
                     return reply_str("STATUS", "Failed to save snippet configuration")
@@ -1661,18 +1684,30 @@ pub fn handle_host_cmd(
             purge_trashed_clip(clip_dir, mut clip_idx, parts[2])
             prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
         } else {
-            if purge_trashed_snippet(mut cfg, unescape_tsv(parts[2])) is .Some(img_path) {
+            let prev_trash = cfg.snippet_trash.clone()
+            let maybe_img = purge_trashed_snippet(mut cfg, unescape_tsv(parts[2]))
+            let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
+            if !saved_cfg {
+                cfg.snippet_trash = move prev_trash
+                return reply_str("STATUS", "Failed to save snippet configuration")
+            }
+            if maybe_img is .Some(img_path) {
                 if !is_image_path_referenced(cfg, img_path) && is_managed_snippet_img_path(img_path, clip_dir, gif_dir) {
                     let _ = try { std.sys.Fs.remove(img_path)? } catch { std.sys.IoError { .. } => () }
                 }
             }
-            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
         }
     } else if op == "TRASH_EMPTY" {
-        cleanup_evicted_snippet_imgs(cfg, empty_snippet_trash(mut cfg), clip_dir, gif_dir)
+        let prev_trash = cfg.snippet_trash.clone()
+        let evicted = empty_snippet_trash(mut cfg)
+        let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
+        if !saved_cfg {
+            cfg.snippet_trash = move prev_trash
+            return reply_str("STATUS", "Failed to save snippet configuration")
+        }
+        cleanup_evicted_snippet_imgs(cfg, evicted, clip_dir, gif_dir)
         empty_clip_trash(clip_dir, mut clip_idx)
         prune_stale_clip_edits(clip_dir, clip_idx, mut undo_st)
-        try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
     } else if op == "EDIT_SNIP" && parts.len() >= 2 {
         let title = unescape_tsv(parts[1])
         let body = ""
@@ -1761,13 +1796,20 @@ pub fn handle_host_cmd(
         }
     } else if op == "DELSNIP" && parts.len() >= 2 {
         let t = unescape_tsv(parts[1])
+        let prev_snips = cfg.text_snippets.clone()
+        let prev_trash = cfg.snippet_trash.clone()
         let tr = trash_text_snippet(mut cfg, t)
         if tr.trashed is .Some(_) {
+            let saved_cfg = try { save_config_to(cfg, cfg_path)?; true } catch { std.sys.IoError { .. } => false }
+            if !saved_cfg {
+                cfg.text_snippets = move prev_snips
+                cfg.snippet_trash = move prev_trash
+                return reply_str("STATUS", "Failed to save snippet configuration")
+            }
             mark_snippet_ops_trashed(mut undo_st, t, true, "")
             cleanup_evicted_snippet_imgs(cfg, tr.evicted_imgs, clip_dir, gif_dir)
             undo_st.undo.push(UndoOp { action: "del", kind: "snippet", id: t })
             undo_st.redo = []
-            try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
         }
     } else if op == "TONE" && parts.len() >= 3 {
         let base_hex = resolve_base_hex(cat, parts[1])

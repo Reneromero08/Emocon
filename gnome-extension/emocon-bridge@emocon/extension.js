@@ -125,8 +125,12 @@ export default class EmoconBridgeExtension extends Extension {
         return this._impl ? this._impl.InsertTextV2(text) : false;
     }
 
-    PasteClipboard() {
-        return this._impl ? this._impl.PasteClipboard() : false;
+    PasteClipboardAsync(_params, invocation) {
+        if (!this._impl) {
+            invocation.return_value(new GLib.Variant('(b)', [false]));
+            return;
+        }
+        this._impl.PasteClipboardAsync(invocation);
     }
 
     enable() {

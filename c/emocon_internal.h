@@ -18,6 +18,12 @@
 #define strtok_r strtok_s
 #endif
 
+#ifdef __APPLE__
+#define EMOCON_PASTE_KEY "Cmd+V"
+#else
+#define EMOCON_PASTE_KEY "Ctrl+V"
+#endif
+
 extern uint64_t emocon_blood_grid_cols(uint64_t panel_w);
 extern uint64_t emocon_blood_grid_cols_density(uint64_t panel_w, uint64_t density_code);
 extern int64_t emocon_blood_place_x(
@@ -36,6 +42,10 @@ extern uint64_t emocon_blood_should_close_pick(uint64_t close_on_pick, uint64_t 
 uint64_t emocon_host_exe_dir(uint8_t *out, size_t out_cap);
 uint64_t emocon_host_acquire_instance_lock(const uint8_t *lock_path, size_t lock_path_len);
 void emocon_host_release_instance_lock(void);
+uint64_t emocon_host_reserve_dbus_instance(void);
+uint64_t emocon_host_check_profile_conflicts(
+    const uint8_t *cfg_dir, size_t cfg_dir_len,
+    const uint8_t *legacy_lock_path, size_t legacy_lock_len);
 void emocon_host_close(uint64_t handle);
 uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len);
 uint64_t emocon_host_check_bridge_ready(void);
@@ -68,6 +78,8 @@ typedef struct {
     bool clip_fallback_hold;
     bool ibus_fallback_triggered;
     bool waiting_ibus_quit;
+    bool shutdown_clip_escalated;
+    GPtrArray *pending_deliver_jobs;
     guint edit_debounce_id;
     guint clip_suppress_id;
     guint post_paste_close_id;

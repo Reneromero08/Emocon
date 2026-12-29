@@ -4,6 +4,7 @@
 #include "emocon_internal.h"
 
 #ifdef __linux__
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <gio/gunixfdlist.h>
@@ -13,6 +14,7 @@
 #endif
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #elif defined(__APPLE__)
 #include <errno.h>
@@ -405,6 +407,7 @@ typedef struct {
     AppCtx *ctx;
     char *text;
     bool should_close;
+    guint source_id;
 } DeliverJob;
 
 static gboolean remap_after_search_cb(gpointer data) {
@@ -489,8 +492,10 @@ static void on_ibus_commit_failed(const char *text, void *user_data) {
     AppCtx *ctx = (AppCtx *)user_data;
     if (!ctx || !text || !*text) return;
     if (!ctx->running) {
-        /* Shutdown escalation: copy undelivered text to clipboard without scheduling new timers. */
-        copy_text_fallback(ctx, text);
+        /* Shutdown escalation: copy undelivered text to clipboard; emocon_host_close() flushes it. */
+        if (copy_text_fallback(ctx, text)) {
+            ctx->shutdown_clip_escalated = true;
+        }
         return;
     }
     ctx->ibus_fallback_triggered = true;
@@ -587,8 +592,92 @@ static void finish_close_after_deliver(AppCtx *ctx, bool direct_ok) {
     }
 }
 
+static void untrack_deliver_job(DeliverJob *job) {
+    if (job && job->ctx && job->ctx->pending_deliver_jobs) {
+        g_ptr_array_remove_fast(job->ctx->pending_deliver_jobs, job);
+    }
+}
+
+static void schedule_deliver_job(AppCtx *ctx, const char *chars, bool should_close, guint delay_ms, GSourceFunc cb) {
+    DeliverJob *job = g_new0(DeliverJob, 1);
+    job->ctx = ctx;
+    job->text = g_strdup(chars);
+    job->should_close = should_close;
+    if (!ctx->pending_deliver_jobs) {
+        ctx->pending_deliver_jobs = g_ptr_array_new();
+    }
+    g_ptr_array_add(ctx->pending_deliver_jobs, job);
+    job->source_id = g_timeout_add(delay_ms, cb, job);
+}
+
+static void drain_pending_deliver_jobs_on_shutdown(AppCtx *ctx) {
+    if (!ctx || !ctx->pending_deliver_jobs || ctx->pending_deliver_jobs->len == 0) return;
+    GString *joined = g_string_new("");
+    for (guint i = 0; i < ctx->pending_deliver_jobs->len; i++) {
+        DeliverJob *job = (DeliverJob *)g_ptr_array_index(ctx->pending_deliver_jobs, i);
+        if (!job) continue;
+        if (job->source_id) {
+            g_source_remove(job->source_id);
+            job->source_id = 0;
+        }
+        if (job->text && job->text[0]) {
+            g_string_append(joined, job->text);
+        }
+        g_free(job->text);
+        g_free(job);
+    }
+    g_ptr_array_set_size(ctx->pending_deliver_jobs, 0);
+    if (joined->len > 0 && copy_text_fallback(ctx, joined->str)) {
+        ctx->shutdown_clip_escalated = true;
+    }
+    g_string_free(joined, TRUE);
+}
+
+typedef struct {
+    bool done;
+    bool abandoned;
+} ShutdownClipStoreState;
+
+static void on_shutdown_clip_store_done(GObject *src, GAsyncResult *res, gpointer data) {
+    gdk_clipboard_store_finish(GDK_CLIPBOARD(src), res, NULL);
+    ShutdownClipStoreState *st = (ShutdownClipStoreState *)data;
+    if (!st) return;
+    st->done = true;
+    if (st->abandoned) {
+        g_free(st);
+    }
+}
+
+static void shutdown_flush_clipboard_if_escalated(AppCtx *ctx) {
+    if (!ctx || !ctx->shutdown_clip_escalated || getenv("EMOCON_SELFTEST")) return;
+    GdkDisplay *disp = gdk_display_get_default();
+    GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+    if (!cb) return;
+    gdk_display_flush(disp);
+    GCancellable *canc = g_cancellable_new();
+    ShutdownClipStoreState *st = g_new0(ShutdownClipStoreState, 1);
+    gdk_clipboard_store_async(cb, G_PRIORITY_DEFAULT, canc, on_shutdown_clip_store_done, st);
+    gint64 deadline = g_get_monotonic_time() + (250 * G_TIME_SPAN_MILLISECOND);
+    while (!st->done && g_get_monotonic_time() < deadline) {
+        if (!g_main_context_iteration(NULL, FALSE)) {
+            g_usleep(5000);
+        }
+    }
+    if (!st->done) {
+        st->abandoned = true;
+        g_cancellable_cancel(canc);
+        /* Let cancellation callback run if immediate */
+        g_main_context_iteration(NULL, FALSE);
+    } else {
+        g_free(st);
+    }
+    g_object_unref(canc);
+}
+
 static gboolean commit_after_unmap_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
+    job->source_id = 0;
+    untrack_deliver_job(job);
     AppCtx *ctx = job->ctx;
     bool should_close = job->should_close;
     bool direct_ok = true;
@@ -610,6 +699,8 @@ static gboolean commit_after_unmap_cb(gpointer data) {
 
 static gboolean commit_after_bridge_focus_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
+    job->source_id = 0;
+    untrack_deliver_job(job);
     AppCtx *ctx = job->ctx;
     bool should_quit = job->should_close;
     bool direct_ok = true;
@@ -631,11 +722,7 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
          * never race with XWayland focus transfer or abort an async IBus commit. */
         if (ctx->keep_in_background) {
             bool focused = hide_window_to_bg(ctx);
-            DeliverJob *job = g_new0(DeliverJob, 1);
-            job->ctx = ctx;
-            job->text = g_strdup(chars);
-            job->should_close = false; /* already hidden in background */
-            g_timeout_add(focused ? 45 : 75, commit_after_bridge_focus_cb, job);
+            schedule_deliver_job(ctx, chars, false, focused ? 45 : 75, commit_after_bridge_focus_cb);
             return;
         }
         ctx->search_active = false;
@@ -644,11 +731,7 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
         gtk_widget_set_visible(ctx->win, FALSE);
         bool focused = emocon_bridge_focus_last();
-        DeliverJob *job = g_new0(DeliverJob, 1);
-        job->ctx = ctx;
-        job->text = g_strdup(chars);
-        job->should_close = true; /* quit after commit settles */
-        g_timeout_add(focused ? 45 : 75, commit_after_bridge_focus_cb, job);
+        schedule_deliver_job(ctx, chars, true, focused ? 45 : 75, commit_after_bridge_focus_cb);
         return;
     }
     if (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win))) {
@@ -657,13 +740,9 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
         if (emocon_bridge_focus_last()) {
-            DeliverJob *job = g_new0(DeliverJob, 1);
-            job->ctx = ctx;
-            job->text = g_strdup(chars);
-            job->should_close = false;
             /* Give Wayland/Mutter ~45ms to deliver keyboard + text-input-v3 focus
              * back to the target app so the very first click never drops. */
-            g_timeout_add(45, commit_after_bridge_focus_cb, job);
+            schedule_deliver_job(ctx, chars, false, 45, commit_after_bridge_focus_cb);
             return;
         }
         if (ctx->xid && !ctx->restoring_focus) {
@@ -671,11 +750,7 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
             ctx->has_pre_unmap_pos = emocon_x11_get_window_pos(ctx->xid, &ctx->pre_unmap_x, &ctx->pre_unmap_y);
             gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
             emocon_x11_withdraw_window(ctx->xid);
-            DeliverJob *job = g_new0(DeliverJob, 1);
-            job->ctx = ctx;
-            job->text = g_strdup(chars);
-            job->should_close = false;
-            g_timeout_add(75, commit_after_unmap_cb, job);
+            schedule_deliver_job(ctx, chars, false, 75, commit_after_unmap_cb);
             return;
         }
     }
@@ -1182,7 +1257,7 @@ static void deliver_clip_image(AppCtx *ctx, const char *path, bool should_close)
     emocon_finish_clipboard_paste_delivery(
         ctx, had_focus, should_close,
         "Image pasted ✓",
-        "Image copied · press Ctrl+V to paste");
+        "Image copied · press " EMOCON_PASTE_KEY " to paste");
 }
 
 static void deliver_clip_file(AppCtx *ctx, const char *payload) {
@@ -1222,7 +1297,7 @@ static void deliver_clip_file(AppCtx *ctx, const char *payload) {
             emocon_finish_clipboard_paste_delivery(
                 ctx, had_focus, should_close,
                 "Pasted ✓",
-                "Copied to clipboard · press Ctrl+V to paste");
+                "Copied to clipboard · press " EMOCON_PASTE_KEY " to paste");
         }
     }
     g_free(contents);
@@ -3787,6 +3862,10 @@ static void stop_win32_ipc_listener(void) {
 }
 #else
 static int g_inst_lock_fd = -1;
+#ifdef __linux__
+static GDBusConnection *g_early_dbus_bus = NULL;
+static const char EMOCON_INST_BUS[] = "io.github.reneromero08.Emocon.Instance";
+#endif
 #endif
 
 static void release_instance_lock(void) {
@@ -3796,6 +3875,17 @@ static void release_instance_lock(void) {
         g_inst_mutex = NULL;
     }
 #else
+#ifdef __linux__
+    if (g_early_dbus_bus) {
+        GVariant *rel = g_dbus_connection_call_sync(
+            g_early_dbus_bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "ReleaseName", g_variant_new("(s)", EMOCON_INST_BUS),
+            G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 200, NULL, NULL);
+        if (rel) g_variant_unref(rel);
+        g_object_unref(g_early_dbus_bus);
+        g_early_dbus_bus = NULL;
+    }
+#endif
     if (g_inst_lock_fd >= 0) {
         close(g_inst_lock_fd);
         g_inst_lock_fd = -1;
@@ -3805,6 +3895,177 @@ static void release_instance_lock(void) {
 
 void emocon_host_release_instance_lock(void) {
     release_instance_lock();
+}
+
+/* Returns: 1 = reserved (or no session bus), 0 = busy (another owner exists), 2 = ambiguous bus error (fail closed). */
+uint64_t emocon_host_reserve_dbus_instance(void) {
+#ifdef __linux__
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 1;
+    if (g_early_dbus_bus && !g_dbus_connection_is_closed(g_early_dbus_bus)) return 1;
+    if (g_early_dbus_bus) {
+        g_object_unref(g_early_dbus_bus);
+        g_early_dbus_bus = NULL;
+    }
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus) return 1;
+    GError *err = NULL;
+    GVariant *rn = g_dbus_connection_call_sync(
+        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "RequestName", g_variant_new("(su)", EMOCON_INST_BUS, (guint32)0x4),
+        G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 300, NULL, &err);
+    if (err) {
+        g_error_free(err);
+        g_object_unref(bus);
+        return 2;
+    }
+    guint32 reply = 0;
+    if (rn) {
+        g_variant_get(rn, "(u)", &reply);
+        g_variant_unref(rn);
+    }
+    if (reply != 1 && reply != 4) {
+        g_object_unref(bus);
+        return 0;
+    }
+    g_early_dbus_bus = bus;
+    return 1;
+#else
+    return 1;
+#endif
+}
+
+#ifdef __linux__
+static bool read_small_proc_file(const char *path, char *buf, size_t cap, ssize_t *out_len) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    ssize_t total = 0;
+    while (total < (ssize_t)(cap - 1)) {
+        ssize_t n = read(fd, buf + total, (size_t)((ssize_t)(cap - 1) - total));
+        if (n <= 0) break;
+        total += n;
+    }
+    close(fd);
+    buf[total] = '\0';
+    if (out_len) *out_len = total;
+    return total > 0;
+}
+
+static bool paths_same_canonical(const char *a, const char *b) {
+    if (!a || !*a || !b || !*b) return false;
+    char *ra = realpath(a, NULL);
+    char *rb = realpath(b, NULL);
+    const char *pa = ra ? ra : a;
+    const char *pb = rb ? rb : b;
+    size_t la = strlen(pa), lb = strlen(pb);
+    while (la > 1 && pa[la - 1] == '/') la--;
+    while (lb > 1 && pb[lb - 1] == '/') lb--;
+    bool eq = (la == lb && memcmp(pa, pb, la) == 0);
+    free(ra);
+    free(rb);
+    return eq;
+}
+
+static bool proc_uses_same_profile_cfg(pid_t pid, const char *target_cfg_dir) {
+    char pbuf[64];
+    snprintf(pbuf, sizeof(pbuf), "/proc/%ld/comm", (long)pid);
+    char comm[64];
+    if (!read_small_proc_file(pbuf, comm, sizeof(comm), NULL)) return false;
+    size_t clen = strlen(comm);
+    while (clen > 0 && (comm[clen - 1] == '\n' || comm[clen - 1] == '\r')) comm[--clen] = '\0';
+    if (strcmp(comm, "emocon-blood") != 0) return false;
+
+    snprintf(pbuf, sizeof(pbuf), "/proc/%ld/environ", (long)pid);
+    char *env_buf = (char *)g_malloc(65536);
+    ssize_t elen = 0;
+    bool got = read_small_proc_file(pbuf, env_buf, 65536, &elen);
+    if (!got) {
+        g_free(env_buf);
+        return false;
+    }
+    const char *xdg_cfg = NULL;
+    const char *home_v = NULL;
+    bool skip_selftest = false;
+    for (ssize_t off = 0; off < elen; ) {
+        const char *entry = env_buf + off;
+        size_t sl = strlen(entry);
+        if (strncmp(entry, "XDG_CONFIG_HOME=", 16) == 0) xdg_cfg = entry + 16;
+        else if (strncmp(entry, "HOME=", 5) == 0) home_v = entry + 5;
+        else if (strncmp(entry, "EMOCON_SELFTEST=", 16) == 0 && entry[16] != '\0') skip_selftest = true;
+        else if (strncmp(entry, "EMOCON_NO_SINGLE_INSTANCE=", 26) == 0 && entry[26] != '\0') skip_selftest = true;
+        off += (ssize_t)sl + 1;
+    }
+    bool same = false;
+    if (!skip_selftest) {
+        char other_cfg[PATH_MAX];
+        other_cfg[0] = '\0';
+        if (xdg_cfg && xdg_cfg[0] == '/') {
+            snprintf(other_cfg, sizeof(other_cfg), "%s/emocon", xdg_cfg);
+        } else if (home_v && home_v[0] == '/') {
+            snprintf(other_cfg, sizeof(other_cfg), "%s/.config/emocon", home_v);
+        }
+        if (other_cfg[0]) {
+            same = paths_same_canonical(other_cfg, target_cfg_dir);
+        }
+    }
+    g_free(env_buf);
+    return same;
+}
+#endif
+
+/* Returns 1 if an incompatible older Emocon resident (legacy cache_dir/instance.lock or pre-lock process)
+ * is actively using the same profile config_dir; 0 if clear. */
+uint64_t emocon_host_check_profile_conflicts(
+    const uint8_t *cfg_dir, size_t cfg_dir_len,
+    const uint8_t *legacy_lock_path, size_t legacy_lock_len)
+{
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 0;
+#ifndef _WIN32
+    if (legacy_lock_path && legacy_lock_len > 0) {
+        char *lp = g_strndup((const char *)legacy_lock_path, legacy_lock_len);
+        int fd = open(lp, O_RDWR | O_CLOEXEC);
+        g_free(lp);
+        if (fd >= 0) {
+            if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+                int saved = errno;
+                close(fd);
+                if (saved == EWOULDBLOCK || saved == EAGAIN) return 1;
+            } else {
+                close(fd);
+            }
+        }
+    }
+#endif
+#ifdef __linux__
+    if (cfg_dir && cfg_dir_len > 0) {
+        char *target_cfg = g_strndup((const char *)cfg_dir, cfg_dir_len);
+        DIR *dp = opendir("/proc");
+        if (dp) {
+            uid_t my_uid = getuid();
+            pid_t my_pid = getpid();
+            struct dirent *de;
+            while ((de = readdir(dp)) != NULL) {
+                if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+                char *endp = NULL;
+                long lpid = strtol(de->d_name, &endp, 10);
+                if (!endp || *endp != '\0' || lpid <= 0 || (pid_t)lpid == my_pid) continue;
+                char dir_p[64];
+                snprintf(dir_p, sizeof(dir_p), "/proc/%ld", lpid);
+                struct stat st;
+                if (stat(dir_p, &st) != 0 || st.st_uid != my_uid) continue;
+                if (proc_uses_same_profile_cfg((pid_t)lpid, target_cfg)) {
+                    closedir(dp);
+                    g_free(target_cfg);
+                    return 1;
+                }
+            }
+            closedir(dp);
+        }
+        g_free(target_cfg);
+    }
+#else
+    (void)cfg_dir; (void)cfg_dir_len;
+#endif
+    return 0;
 }
 
 /* Returns: 1 = acquired, 0 = busy (held by another instance), 2 = error (fail closed). */
@@ -3848,7 +4109,6 @@ uint64_t emocon_host_acquire_instance_lock(const uint8_t *lock_path, size_t lock
 /* ---- FFI entry points driven by Blood's main loop ---- */
 
 #ifdef __linux__
-static const char EMOCON_INST_BUS[] = "io.github.reneromero08.Emocon.Instance";
 static const char EMOCON_INST_PATH[] = "/io/github/reneromero08/Emocon/Instance";
 static const char EMOCON_INST_IFACE[] = "io.github.reneromero08.Emocon.Instance";
 static const char EMOCON_INST_XML[] =
@@ -3970,13 +4230,32 @@ static const GDBusInterfaceVTable EMOCON_INST_VTABLE = {
     on_instance_dbus_call, NULL, NULL, { 0 }
 };
 
-/* Returns false ONLY when a live session bus explicitly reports another owner already holds EMOCON_INST_BUS. */
+/* Returns false when a live session bus reports another owner already holds EMOCON_INST_BUS. */
 static bool register_single_instance_dbus(AppCtx *ctx) {
     if (!ctx || getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return true;
-    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-    if (!bus) return true;
+    GDBusConnection *bus = NULL;
+    bool already_owned = false;
+    if (g_early_dbus_bus && !g_dbus_connection_is_closed(g_early_dbus_bus)) {
+        bus = g_early_dbus_bus;
+        g_early_dbus_bus = NULL;
+        already_owned = true;
+    } else {
+        if (g_early_dbus_bus) {
+            g_object_unref(g_early_dbus_bus);
+            g_early_dbus_bus = NULL;
+        }
+        bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+        if (!bus) return true;
+    }
     GDBusNodeInfo *node = g_dbus_node_info_new_for_xml(EMOCON_INST_XML, NULL);
     if (!node) {
+        if (already_owned) {
+            GVariant *rel = g_dbus_connection_call_sync(
+                bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                "ReleaseName", g_variant_new("(s)", EMOCON_INST_BUS),
+                G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 200, NULL, NULL);
+            if (rel) g_variant_unref(rel);
+        }
         g_object_unref(bus);
         return true;
     }
@@ -3984,33 +4263,41 @@ static bool register_single_instance_dbus(AppCtx *ctx) {
         bus, EMOCON_INST_PATH, node->interfaces[0], &EMOCON_INST_VTABLE, ctx, NULL, NULL);
     g_dbus_node_info_unref(node);
     if (!ctx->dbus_reg_id) {
+        if (already_owned) {
+            GVariant *rel = g_dbus_connection_call_sync(
+                bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                "ReleaseName", g_variant_new("(s)", EMOCON_INST_BUS),
+                G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 200, NULL, NULL);
+            if (rel) g_variant_unref(rel);
+        }
         g_object_unref(bus);
         return true;
     }
-    /* Synchronously claim the session bus name with DBUS_NAME_FLAG_DO_NOT_QUEUE (0x4). */
-    GError *err = NULL;
-    GVariant *rn = g_dbus_connection_call_sync(
-        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-        "RequestName", g_variant_new("(su)", EMOCON_INST_BUS, (guint32)0x4),
-        G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 300, NULL, &err);
-    if (err) {
-        g_error_free(err);
-        g_dbus_connection_unregister_object(bus, ctx->dbus_reg_id);
-        ctx->dbus_reg_id = 0;
-        g_object_unref(bus);
-        return true;
-    }
-    guint32 reply = 0;
-    if (rn) {
-        g_variant_get(rn, "(u)", &reply);
-        g_variant_unref(rn);
-    }
-    if (reply != 1 && reply != 4) {
-        /* DBUS_REQUEST_NAME_REPLY_EXISTS (3) or IN_QUEUE (2): another Emocon owns the bus! */
-        g_dbus_connection_unregister_object(bus, ctx->dbus_reg_id);
-        ctx->dbus_reg_id = 0;
-        g_object_unref(bus);
-        return false;
+    if (!already_owned) {
+        /* Synchronously claim the session bus name with DBUS_NAME_FLAG_DO_NOT_QUEUE (0x4). */
+        GError *err = NULL;
+        GVariant *rn = g_dbus_connection_call_sync(
+            bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "RequestName", g_variant_new("(su)", EMOCON_INST_BUS, (guint32)0x4),
+            G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 300, NULL, &err);
+        if (err) {
+            g_error_free(err);
+            g_dbus_connection_unregister_object(bus, ctx->dbus_reg_id);
+            ctx->dbus_reg_id = 0;
+            g_object_unref(bus);
+            return false;
+        }
+        guint32 reply = 0;
+        if (rn) {
+            g_variant_get(rn, "(u)", &reply);
+            g_variant_unref(rn);
+        }
+        if (reply != 1 && reply != 4) {
+            g_dbus_connection_unregister_object(bus, ctx->dbus_reg_id);
+            ctx->dbus_reg_id = 0;
+            g_object_unref(bus);
+            return false;
+        }
     }
     ctx->dbus_bus = bus;
     return true;
@@ -4092,12 +4379,28 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
 #endif
 }
 
+/* Returns bitmask: bit 0 = text-input-v3 available, bit 1 = virtual keyboard paste available. */
 uint64_t emocon_host_check_bridge_ready(void) {
 #ifdef __linux__
     if (!getenv("WAYLAND_DISPLAY")) return 0;
     GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
     if (!bus) return 0;
     GError *err = NULL;
+    GVariant *caps = g_dbus_connection_call_sync(
+        bus, "io.github.reneromero08.Emocon.Bridge",
+        "/io/github/reneromero08/Emocon/Bridge",
+        "io.github.reneromero08.Emocon.Bridge",
+        "Capabilities", NULL, G_VARIANT_TYPE("(bb)"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 300, NULL, &err);
+    if (!err && caps) {
+        gboolean has_im = FALSE, has_seat = FALSE;
+        g_variant_get(caps, "(bb)", &has_im, &has_seat);
+        g_variant_unref(caps);
+        g_object_unref(bus);
+        return (has_im ? 1ULL : 0ULL) | (has_seat ? 2ULL : 0ULL);
+    }
+    if (err) g_error_free(err);
+    err = NULL;
     GVariant *res = g_dbus_connection_call_sync(
         bus, "io.github.reneromero08.Emocon.Bridge",
         "/io/github/reneromero08/Emocon/Bridge",
@@ -4114,7 +4417,7 @@ uint64_t emocon_host_check_bridge_ready(void) {
         g_variant_get(res, "(b)", &ok);
         g_variant_unref(res);
     }
-    return ok ? 1 : 0;
+    return ok ? 3ULL : 0ULL;
 #else
     return 0;
 #endif
@@ -4687,10 +4990,18 @@ void emocon_host_apply_response(
 void emocon_host_close(uint64_t handle) {
     AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
     if (!ctx) return;
+    /* Escalate any delayed DeliverJob timers to clipboard BEFORE marking shutdown. */
+    drain_pending_deliver_jobs_on_shutdown(ctx);
     ctx->running = false;
     /* Drain/escalate any pending IBus text BEFORE clearing the failure callback! */
     emocon_ibus_restore_sync();
     emocon_ibus_set_fail_cb(NULL, NULL);
+    /* Give clipboard manager a bounded window to store any shutdown-escalated fallback text. */
+    shutdown_flush_clipboard_if_escalated(ctx);
+    if (ctx->pending_deliver_jobs) {
+        g_ptr_array_free(ctx->pending_deliver_jobs, TRUE);
+        ctx->pending_deliver_jobs = NULL;
+    }
     if (ctx->clip_fallback_timeout_id) {
         g_source_remove(ctx->clip_fallback_timeout_id);
         ctx->clip_fallback_timeout_id = 0;

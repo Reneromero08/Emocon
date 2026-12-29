@@ -231,6 +231,44 @@ static IBusEngine *on_create_engine(IBusFactory *factory, const gchar *name, gpo
     return eng;
 }
 
+bool emocon_ibus_extract_engine_name_from_reply(GVariant *res, char *out, size_t out_cap) {
+    if (!res || !out || out_cap == 0) return false;
+    out[0] = '\0';
+    GVariant *cur = NULL;
+    if (g_variant_is_of_type(res, G_VARIANT_TYPE("(v)"))) {
+        g_variant_get(res, "(v)", &cur);
+    } else {
+        cur = g_variant_ref(res);
+    }
+    /* Properties.Get wraps IBus's GlobalEngine property, which is itself a variant
+     * containing the serialized IBusEngineDesc tuple; unwrap nested variant layers. */
+    int depth = 0;
+    while (cur && g_variant_is_of_type(cur, G_VARIANT_TYPE_VARIANT) && depth < 4) {
+        GVariant *next = g_variant_get_variant(cur);
+        g_variant_unref(cur);
+        cur = next;
+        depth++;
+    }
+    bool captured = false;
+    if (cur && g_variant_is_container(cur) && g_variant_n_children(cur) >= 3) {
+        GVariant *type_v = g_variant_get_child_value(cur, 0);
+        GVariant *name_v = g_variant_get_child_value(cur, 2);
+        bool type_ok = (type_v && g_variant_is_of_type(type_v, G_VARIANT_TYPE_STRING)
+                        && strcmp(g_variant_get_string(type_v, NULL), "IBusEngineDesc") == 0);
+        if (type_ok && name_v && g_variant_is_of_type(name_v, G_VARIANT_TYPE_STRING)) {
+            const char *nm = g_variant_get_string(name_v, NULL);
+            if (nm && *nm && strcmp(nm, EMOCON_ENGINE_NAME) != 0) {
+                snprintf(out, out_cap, "%s", nm);
+                captured = true;
+            }
+        }
+        if (type_v) g_variant_unref(type_v);
+        if (name_v) g_variant_unref(name_v);
+    }
+    if (cur) g_variant_unref(cur);
+    return captured;
+}
+
 static bool read_prev_engine_silent(void) {
     g_prev_engine_valid = false;
     g_prev_engine[0] = '\0';
@@ -256,21 +294,10 @@ static bool read_prev_engine_silent(void) {
     }
     bool captured = false;
     if (res) {
-        GVariant *inner = NULL;
-        g_variant_get(res, "(v)", &inner);
-        if (inner && g_variant_is_container(inner) && g_variant_n_children(inner) >= 3) {
-            GVariant *name_v = g_variant_get_child_value(inner, 2);
-            if (name_v && g_variant_is_of_type(name_v, G_VARIANT_TYPE_STRING)) {
-                const char *nm = g_variant_get_string(name_v, NULL);
-                if (nm && *nm && strcmp(nm, EMOCON_ENGINE_NAME) != 0) {
-                    snprintf(g_prev_engine, sizeof(g_prev_engine), "%s", nm);
-                    g_prev_engine_valid = true;
-                    captured = true;
-                }
-            }
-            if (name_v) g_variant_unref(name_v);
+        captured = emocon_ibus_extract_engine_name_from_reply(res, g_prev_engine, sizeof(g_prev_engine));
+        if (captured) {
+            g_prev_engine_valid = true;
         }
-        if (inner) g_variant_unref(inner);
         g_variant_unref(res);
     }
     return captured;
@@ -311,9 +338,48 @@ static bool probe_dbus_addr_readonly(const char *addr) {
         g_error_free(err);
         return false;
     }
-    bool ok = (c && !g_dbus_connection_is_closed(c));
-    if (c) g_object_unref(c);
-    return ok;
+    if (!c || g_dbus_connection_is_closed(c)) {
+        if (c) g_object_unref(c);
+        return false;
+    }
+    /* Verify an actual IBus daemon owns org.freedesktop.IBus on this bus (bounded 150ms). */
+    GVariant *res = g_dbus_connection_call_sync(
+        c,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        g_variant_new("(s)", "org.freedesktop.IBus"),
+        G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NONE,
+        150,
+        NULL,
+        &err);
+    if (err) {
+        g_error_free(err);
+    }
+    gboolean has_owner = FALSE;
+    if (res) {
+        g_variant_get(res, "(b)", &has_owner);
+        g_variant_unref(res);
+    }
+    g_object_unref(c);
+    return has_owner ? true : false;
+}
+
+static bool probe_ibus_glob(const char *pattern) {
+    glob_t gl;
+    if (glob(pattern, 0, NULL, &gl) != 0) return false;
+    bool found = false;
+    for (size_t i = 0; i < gl.gl_pathc; i++) {
+        char addr[1024];
+        if (read_ibus_address_file(gl.gl_pathv[i], addr, sizeof(addr)) && probe_dbus_addr_readonly(addr)) {
+            found = true;
+            break;
+        }
+    }
+    globfree(&gl);
+    return found;
 }
 
 /* 100% side-effect-free IBus connectivity probe: never calls ibus_bus_new() (which creates/chmods socket dirs). */
@@ -324,24 +390,43 @@ bool emocon_ibus_probe_readonly(void) {
 
     const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
-    char base[512];
+    char bus_dir[448];
     if (xdg && xdg[0] == '/') {
-        snprintf(base, sizeof(base), "%s/ibus/bus/*", xdg);
+        snprintf(bus_dir, sizeof(bus_dir), "%s/ibus/bus", xdg);
     } else if (home && home[0] == '/') {
-        snprintf(base, sizeof(base), "%s/.config/ibus/bus/*", home);
+        snprintf(bus_dir, sizeof(bus_dir), "%s/.config/ibus/bus", home);
     } else {
         return false;
     }
-    glob_t gl;
-    if (glob(base, 0, NULL, &gl) == 0) {
-        for (size_t i = 0; i < gl.gl_pathc; i++) {
-            char addr[1024];
-            if (read_ibus_address_file(gl.gl_pathv[i], addr, sizeof(addr)) && probe_dbus_addr_readonly(addr)) {
-                globfree(&gl);
-                return true;
+
+    char pat[512];
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    if (wl && *wl) {
+        snprintf(pat, sizeof(pat), "%s/*-unix-%s", bus_dir, wl);
+        if (probe_ibus_glob(pat)) return true;
+        snprintf(pat, sizeof(pat), "%s/*-unix-wayland-%s", bus_dir, wl);
+        if (probe_ibus_glob(pat)) return true;
+    }
+    const char *disp = getenv("DISPLAY");
+    if (disp && *disp) {
+        const char *colon = strchr(disp, ':');
+        if (colon && colon[1]) {
+            char dnum[32];
+            size_t n = 0;
+            while (colon[1 + n] && colon[1 + n] != '.' && n < sizeof(dnum) - 1) {
+                dnum[n] = colon[1 + n];
+                n++;
+            }
+            dnum[n] = '\0';
+            if (n > 0) {
+                snprintf(pat, sizeof(pat), "%s/*-unix-%s", bus_dir, dnum);
+                if (probe_ibus_glob(pat)) return true;
             }
         }
-        globfree(&gl);
+    }
+    if (!wl && !disp) {
+        snprintf(pat, sizeof(pat), "%s/*", bus_dir);
+        return probe_ibus_glob(pat);
     }
     return false;
 }

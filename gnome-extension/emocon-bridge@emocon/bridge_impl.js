@@ -13,6 +13,10 @@ export class EmoconBridgeImpl {
         this._windowListenerId = 0;
         this._focusListenerId = 0;
         this._lastTargetWindow = null;
+        this._pendingPasteTimerId = 0;
+        this._pendingPasteDone = null;
+        this._pendingPasteTarget = null;
+        this._deliveryGen = 0;
 
         this._windowListenerId = global.display.connect(
             'window-created',
@@ -25,7 +29,30 @@ export class EmoconBridgeImpl {
         this._onFocusWindowChanged();
     }
 
+    _cancelPendingPaste() {
+        this._deliveryGen++;
+        if (this._pendingPasteTimerId) {
+            try {
+                GLib.source_remove(this._pendingPasteTimerId);
+            } catch (_e) {
+                // ignore
+            }
+            this._pendingPasteTimerId = 0;
+        }
+        const done = this._pendingPasteDone;
+        this._pendingPasteDone = null;
+        this._pendingPasteTarget = null;
+        if (done) {
+            try {
+                done(false);
+            } catch (_e) {
+                // ignore
+            }
+        }
+    }
+
     destroy() {
+        this._cancelPendingPaste();
         if (this._focusListenerId) {
             global.display.disconnect(this._focusListenerId);
             this._focusListenerId = 0;
@@ -49,6 +76,8 @@ export class EmoconBridgeImpl {
     _onFocusWindowChanged() {
         try {
             const win = global.display.get_focus_window();
+            if (this._pendingPasteTarget && win && win !== this._pendingPasteTarget)
+                this._cancelPendingPaste();
             if (win && !this._isEmoconWindow(win))
                 this._lastTargetWindow = win;
         } catch (_e) {
@@ -75,6 +104,8 @@ export class EmoconBridgeImpl {
 
     _onWindowCreated(_display, window) {
         try {
+            if (this._isEmoconWindow(window))
+                this._cancelPendingPaste();
             const applyPos = () => {
                 try {
                     if (!this._isEmoconWindow(window))
@@ -132,9 +163,9 @@ export class EmoconBridgeImpl {
 
     _focusTarget() {
         try {
-            if (this._lastTargetWindow) {
+            if (this._lastTargetWindow && !this._isEmoconWindow(this._lastTargetWindow)) {
                 this._lastTargetWindow.activate(global.get_current_time());
-                return true;
+                return this._lastTargetWindow;
             }
         } catch (_e) {
             this._lastTargetWindow = null;
@@ -145,17 +176,17 @@ export class EmoconBridgeImpl {
                 if (w && !this._isEmoconWindow(w)) {
                     this._lastTargetWindow = w;
                     w.activate(global.get_current_time());
-                    return true;
+                    return w;
                 }
             }
         } catch (_e) {
             // ignore
         }
-        return false;
+        return null;
     }
 
     FocusLastWindow() {
-        return this._focusTarget();
+        return Boolean(this._focusTarget());
     }
 
     GetPointerMonitor() {
@@ -211,55 +242,118 @@ export class EmoconBridgeImpl {
         return this.InsertTextV2(text);
     }
 
-    PasteClipboard() {
+    _scheduleVerifiedPaste(onDone) {
+        this._cancelPendingPaste();
         try {
-            this._focusTarget();
+            const targetWin = this._focusTarget();
+            if (!targetWin || this._isEmoconWindow(targetWin)) {
+                onDone(false);
+                return;
+            }
             const backend = this._getBackend();
             const seat = backend ? backend.get_default_seat() : null;
-            if (!seat)
-                return false;
+            if (!seat) {
+                onDone(false);
+                return;
+            }
             if (!this._vkb)
                 this._vkb = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
             const vkb = this._vkb;
-            if (!vkb)
-                return false;
-            // Give Mutter/XWayland ~90ms to finish focus transfer + clipboard sync, then emit Ctrl+V natively
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 90, () => {
-                try {
-                    const now = GLib.get_monotonic_time();
-                    const KEY_LEFTCTRL = 29;
-                    const KEY_V = 47;
-                    vkb.notify_key(now, KEY_LEFTCTRL, Clutter.KeyState.PRESSED);
-                    vkb.notify_key(now + 1000, KEY_V, Clutter.KeyState.PRESSED);
-                    vkb.notify_key(now + 2000, KEY_V, Clutter.KeyState.RELEASED);
-                    vkb.notify_key(now + 3000, KEY_LEFTCTRL, Clutter.KeyState.RELEASED);
-                } catch (_e) {
-                    // ignore
+            if (!vkb) {
+                onDone(false);
+                return;
+            }
+            const expectedWin = targetWin;
+            const myGen = ++this._deliveryGen;
+            this._pendingPasteDone = onDone;
+            this._pendingPasteTarget = expectedWin;
+            // Give Mutter/XWayland ~90ms to finish focus transfer + clipboard sync, then verify
+            // the exact intended target window still has focus BEFORE emitting Ctrl+V.
+            this._pendingPasteTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 90, () => {
+                this._pendingPasteTimerId = 0;
+                const finish = this._pendingPasteDone;
+                this._pendingPasteDone = null;
+                this._pendingPasteTarget = null;
+                if (myGen !== this._deliveryGen) {
+                    if (finish)
+                        finish(false);
+                    return GLib.SOURCE_REMOVE;
                 }
+                let ok = false;
+                try {
+                    const nowFocus = global.display.get_focus_window();
+                    if (nowFocus && nowFocus === expectedWin && !this._isEmoconWindow(nowFocus)) {
+                        const now = GLib.get_monotonic_time();
+                        const KEY_LEFTCTRL = 29;
+                        const KEY_V = 47;
+                        vkb.notify_key(now, KEY_LEFTCTRL, Clutter.KeyState.PRESSED);
+                        vkb.notify_key(now + 1000, KEY_V, Clutter.KeyState.PRESSED);
+                        vkb.notify_key(now + 2000, KEY_V, Clutter.KeyState.RELEASED);
+                        vkb.notify_key(now + 3000, KEY_LEFTCTRL, Clutter.KeyState.RELEASED);
+                        ok = true;
+                    }
+                } catch (_e) {
+                    ok = false;
+                }
+                if (finish)
+                    finish(ok);
                 return GLib.SOURCE_REMOVE;
             });
-            return true;
         } catch (_e) {
-            return false;
+            onDone(false);
         }
+    }
+
+    PasteClipboardAsync(invocation) {
+        this._scheduleVerifiedPaste(ok => {
+            try {
+                invocation.return_value(new GLib.Variant('(b)', [Boolean(ok)]));
+            } catch (_e) {
+                // ignore
+            }
+        });
+    }
+
+    PasteClipboard() {
+        let syncResult = false;
+        let completed = false;
+        this._scheduleVerifiedPaste(ok => {
+            completed = true;
+            syncResult = Boolean(ok);
+        });
+        return completed ? syncResult : false;
     }
 
     InsertTextV2(text) {
         if (!text)
             return false;
 
+        this._cancelPendingPaste();
+
+        // Capture and verify an immutable intended target window before committing text.
+        let expected = this._lastTargetWindow;
         try {
             const cur = global.display.get_focus_window();
-            if (this._isEmoconWindow(cur))
-                this._focusTarget();
+            if (!cur || this._isEmoconWindow(cur)) {
+                const focused = this._focusTarget();
+                if (!focused)
+                    return false;
+                expected = focused;
+            } else if (!expected) {
+                expected = cur;
+            }
         } catch (_e) {
-            // ignore
+            return false;
         }
 
         // Zero-clipboard atomic commit via Mutter's Clutter.InputMethod (text-input-v3).
         try {
-            const target = global.display.get_focus_window() || this._lastTargetWindow;
-            if (!target || target.get_client_type() !== Meta.WindowClientType.WAYLAND)
+            const nowFocus = global.display.get_focus_window();
+            if (!nowFocus || this._isEmoconWindow(nowFocus))
+                return false;
+            if (expected && nowFocus !== expected)
+                return false;
+            if (nowFocus.get_client_type() !== Meta.WindowClientType.WAYLAND)
                 return false;
             const backend = this._getBackend();
             const im = backend ? backend.get_input_method() : null;

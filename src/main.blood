@@ -225,7 +225,14 @@ pub fn main() -> u8 {
             let desk_s = if plat_id == 1 { "Windows" } else if plat_id == 2 { "macOS" } else { std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "" }
             let sess_t = if plat_id == 1 { "win32" } else if plat_id == 2 { "quartz" } else { std.sys.Env.var("XDG_SESSION_TYPE") ?? "" }
             let gnome_s = (plat_id == 0) && is_gnome_session()
-            let bridge_ok = (plat_id == 0) && (provide { EmoconHost } { EmoconHost.check_bridge_ready() != 0 })
+            let bridge_caps: u64 = if plat_id == 0 {
+                provide { EmoconHost } { EmoconHost.check_bridge_ready() }
+            } else {
+                0
+            }
+            let bridge_im = (bridge_caps & 1) != 0
+            let bridge_seat = (bridge_caps & 2) != 0
+            let bridge_ok = bridge_im || bridge_seat
             let input_ok = provide { EmoconHost } { EmoconHost.check_ibus_ready() != 0 }
             let ibus_ok = (plat_id == 0) && input_ok
             let no_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
@@ -235,14 +242,14 @@ pub fn main() -> u8 {
                 "Native Win32 SendInput (with clipboard fallback)"
             } else if plat_id == 2 {
                 if input_ok { "CoreGraphics Accessibility" } else { "Clipboard copy fallback (Cmd+V; grant Accessibility for direct typing)" }
-            } else if bridge_ok {
+            } else if bridge_im {
                 "Direct (GNOME Wayland bridge)"
             } else if ibus_ok {
                 "Direct (IBus)"
             } else {
                 "Clipboard copy fallback (Ctrl+V)"
             }
-            let gif_mode = if plat_id == 1 || (plat_id == 2 && input_ok) || bridge_ok {
+            let gif_mode = if plat_id == 1 || (plat_id == 2 && input_ok) || bridge_seat {
                 "Automated paste + drag-and-drop"
             } else if plat_id == 2 {
                 "Copy + Cmd+V / drag-and-drop"
@@ -303,77 +310,117 @@ pub fn main() -> u8 {
             return 1
         }
 
-        if uninstall_user {
-            let res = uninstall_user_setup_checked_env()
-            write_stdout_line(res.msg)
-            return if res.ok { 0 } else { 1 }
-        }
-
-        if uninstall_shortcuts {
-            let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, false, "")
-            let r2 = install_snips_shortcut_for_exe_checked(exe_dir, false)
-            write_stdout_line(r1.msg)
-            write_stdout_line(r2.msg)
-            return if r1.ok && r2.ok { 0 } else { 1 }
-        }
-
-        if install_shortcuts || run_setup {
-            let cfg_sc = load_config()
-            let logo_p = if !asset_root.is_empty() {
-                std.path.join(asset_root, "assets/emocon.svg")
-            } else {
-                resolve_asset_path_in("assets/emocon.svg", exe_dir, SYSTEM_SHARE_DIR)
+        // Helper block: acquire exclusive profile lock + check legacy/D-Bus conflicts BEFORE any
+        // profile-mutating CLI command (--setup, --install-shortcuts, --uninstall-user, etc.) so
+        // concurrent setup/uninstall can NEVER race a running Emocon and lose config edits!
+        if uninstall_user || uninstall_shortcuts || install_shortcuts || run_setup || install_bridge {
+            let cfg_d_lock = config_dir()
+            let lock_p = std.path.join(cfg_d_lock, "instance.lock")
+            let legacy_lock_p = std.path.join(std.path.join(xdg_cache_root(), "emocon"), "instance.lock")
+            let lock_res = provide { EmoconHost } {
+                EmoconHost.acquire_instance_lock(std.bytes.of_str(lock_p))
             }
-            if run_setup && !install_shortcuts && !is_gnome_session() {
-                if pkg_mode {
-                    write_stdout_line("System package launcher already installed at /usr/bin/emocon-toggle ✓")
-                    return 0
-                }
-                let home_s = resolve_home_dir()
-                let data_r = xdg_data_root()
-                let cfg_d = config_dir()
-                let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
-                let app_d = resolve_app_dir_in(cwd_s, exe_dir)
-                let res = install_launcher_and_shortcut_checked(home_s, data_r, cfg_d, app_d, logo_p, false, true, false)
-                if !res.ok {
-                    write_stderr_line(res.msg)
-                    return 1
-                }
-                write_stdout_line("Desktop launcher & emocon-toggle installed ✓")
-                return 0
-            }
-            let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, true, logo_p)
-            write_stdout_line(r1.msg)
-            let ok_all = r1.ok
-            if cfg_sc.snips_hotkey_enabled {
-                let r2 = install_snips_shortcut_for_exe_checked(exe_dir, true)
-                write_stdout_line(r2.msg)
-                if r2.ok {
-                    cfg_sc.snips_hotkey_synced = true
-                    let _ = try { save_config(cfg_sc)? } catch { std.sys.IoError { .. } => () }
+            if lock_res != 1 {
+                if lock_res == 0 {
+                    write_stderr_line("emocon: profile is currently in use by a running Emocon instance; quit it first (emocon --quit or Ctrl+Q)")
                 } else {
-                    ok_all = false
+                    write_stderr_line("emocon: failed to acquire exclusive profile lock")
                 }
+                return 1
             }
-            if run_setup && is_gnome_session() {
-                let r3 = install_gnome_bridge_for_exe_checked(exe_dir)
-                write_stdout_line(r3.msg)
-                if !r3.ok {
-                    ok_all = false
+            let dbus_res = provide { EmoconHost } { EmoconHost.reserve_dbus_instance() }
+            if dbus_res != 1 {
+                provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                if dbus_res == 0 {
+                    write_stderr_line("emocon: another Emocon instance owns the session D-Bus; quit it first (emocon --quit or Ctrl+Q)")
+                } else {
+                    write_stderr_line("emocon: failed to verify exclusive session D-Bus ownership")
                 }
+                return 1
             }
-            return if ok_all { 0 } else { 1 }
+            let conflict = provide { EmoconHost } {
+                EmoconHost.check_profile_conflicts(std.bytes.of_str(cfg_d_lock), std.bytes.of_str(legacy_lock_p))
+            }
+            if conflict != 0 {
+                provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                write_stderr_line("emocon: an older Emocon process is still using this profile; quit it (Ctrl+Q) first")
+                return 1
+            }
+
+            let exit_code: u8 = 0
+            if uninstall_user {
+                let res = uninstall_user_setup_checked_env()
+                write_stdout_line(res.msg)
+                exit_code = if res.ok { 0 } else { 1 }
+            } else if uninstall_shortcuts {
+                let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, false, "")
+                let r2 = install_snips_shortcut_for_exe_checked(exe_dir, false)
+                write_stdout_line(r1.msg)
+                write_stdout_line(r2.msg)
+                exit_code = if r1.ok && r2.ok { 0 } else { 1 }
+            } else if install_shortcuts || run_setup {
+                let cfg_sc = load_config()
+                let logo_p = if !asset_root.is_empty() {
+                    std.path.join(asset_root, "assets/emocon.svg")
+                } else {
+                    resolve_asset_path_in("assets/emocon.svg", exe_dir, SYSTEM_SHARE_DIR)
+                }
+                if run_setup && !install_shortcuts && !is_gnome_session() {
+                    if pkg_mode {
+                        write_stdout_line("System package launcher already installed at /usr/bin/emocon-toggle ✓")
+                        exit_code = 0
+                    } else {
+                        let home_s = resolve_home_dir()
+                        let data_r = xdg_data_root()
+                        let cfg_d = config_dir()
+                        let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+                        let app_d = resolve_app_dir_in(cwd_s, exe_dir)
+                        let res = install_launcher_and_shortcut_checked(home_s, data_r, cfg_d, app_d, logo_p, false, true, false)
+                        if !res.ok {
+                            write_stderr_line(res.msg)
+                            exit_code = 1
+                        } else {
+                            write_stdout_line("Desktop launcher & emocon-toggle installed ✓")
+                            exit_code = 0
+                        }
+                    }
+                } else {
+                    let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, true, logo_p)
+                    write_stdout_line(r1.msg)
+                    let ok_all = r1.ok
+                    if cfg_sc.snips_hotkey_enabled {
+                        let r2 = install_snips_shortcut_for_exe_checked(exe_dir, true)
+                        write_stdout_line(r2.msg)
+                        if r2.ok {
+                            cfg_sc.snips_hotkey_synced = true
+                            let saved = try { save_config(cfg_sc)?; true } catch { std.sys.IoError { .. } => false }
+                            if !saved {
+                                ok_all = false
+                            }
+                        } else {
+                            ok_all = false
+                        }
+                    }
+                    if run_setup && is_gnome_session() {
+                        let r3 = install_gnome_bridge_for_exe_checked(exe_dir)
+                        write_stdout_line(r3.msg)
+                        if !r3.ok {
+                            ok_all = false
+                        }
+                    }
+                    exit_code = if ok_all { 0 } else { 1 }
+                }
+            } else if install_bridge {
+                let r = install_gnome_bridge_for_exe_checked(exe_dir)
+                write_stdout_line(r.msg)
+                exit_code = if r.ok { 0 } else { 1 }
+            }
+            provide { EmoconHost } { EmoconHost.release_instance_lock() }
+            return exit_code
         }
 
-        if install_bridge {
-            let r = install_gnome_bridge_for_exe_checked(exe_dir)
-            write_stdout_line(r.msg)
-            return if r.ok { 0 } else { 1 }
-        }
-
-        // Acquire exclusive single-instance lock BEFORE loading catalog, config, or pruning caches.
-        // Fail closed on lock error, route to any existing owner (including pre-lock older Linux
-        // instances that already own the session D-Bus name), and never spawn a second writer.
+        // Acquire exclusive single-instance lock + early D-Bus ownership + legacy conflict check
+        // BEFORE loading catalog, config, or pruning caches. Fail closed on any lock/bus error!
         let holds_lock = false
         if !selftest {
             let act_arg = if !query.is_empty() {
@@ -389,7 +436,9 @@ pub fn main() -> u8 {
             } else {
                 start_page.clone()
             }
-            let lock_p = std.path.join(config_dir(), "instance.lock")
+            let cfg_d_lock = config_dir()
+            let lock_p = std.path.join(cfg_d_lock, "instance.lock")
+            let legacy_lock_p = std.path.join(std.path.join(xdg_cache_root(), "emocon"), "instance.lock")
             let lock_res = provide { EmoconHost } {
                 EmoconHost.acquire_instance_lock(std.bytes.of_str(lock_p))
             }
@@ -410,15 +459,34 @@ pub fn main() -> u8 {
                 return 1
             }
             holds_lock = true
-            // Upgrade safety: an older pre-instance.lock Emocon may already own the Linux D-Bus name.
+            // Reserve session D-Bus name BEFORE any mutable startup/pruning (catches older D-Bus residents too).
             if plat_id == 0 {
-                let legacy_activated = provide { EmoconHost } {
-                    EmoconHost.try_activate_existing(std.bytes.of_str(act_arg)) != 0
-                }
-                if legacy_activated {
+                let dbus_res = provide { EmoconHost } { EmoconHost.reserve_dbus_instance() }
+                if dbus_res == 0 {
+                    let legacy_activated = provide { EmoconHost } {
+                        EmoconHost.try_activate_existing(std.bytes.of_str(act_arg)) != 0
+                    }
                     provide { EmoconHost } { EmoconHost.release_instance_lock() }
-                    return 0
+                    if legacy_activated {
+                        return 0
+                    }
+                    write_stderr_line("emocon: another Emocon instance owns the session D-Bus; quit it first")
+                    return 1
                 }
+                if dbus_res == 2 {
+                    provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                    write_stderr_line("emocon: failed to reserve exclusive session D-Bus name")
+                    return 1
+                }
+            }
+            // Reject incompatible older residents (legacy cache_dir/instance.lock or pre-lock process on same profile).
+            let conflict = provide { EmoconHost } {
+                EmoconHost.check_profile_conflicts(std.bytes.of_str(cfg_d_lock), std.bytes.of_str(legacy_lock_p))
+            }
+            if conflict != 0 {
+                provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                write_stderr_line("emocon: an older Emocon process is still using this profile; quit it (Ctrl+Q) before starting")
+                return 1
             }
         }
 

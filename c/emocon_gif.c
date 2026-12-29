@@ -746,7 +746,7 @@ static void gif_deliver_now(AppCtx *ctx, const char *path, bool should_close, bo
     bool auto_pasted = emocon_finish_clipboard_paste_delivery(
         ctx, had_focus, has_saved ? false : should_close,
         has_saved ? "GIF placed ✓ (clipboard preserved)" : "GIF pasted ✓",
-        "GIF copied · press Ctrl+V to paste");
+        "GIF copied · press " EMOCON_PASTE_KEY " to paste");
 
     /* Only restore the user's prior clipboard when automated paste fired; on plain X11
      * where the user must press Ctrl+V manually, leave the GIF on the clipboard! */
