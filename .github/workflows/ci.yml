@@ -176,7 +176,11 @@ jobs:
           (cd "$T_RUN" && HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 /usr/bin/emocon --doctor --json | grep -q '"install_kind":"package"')
           (cd "$T_RUN" && HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 /usr/bin/emocon --doctor --json | grep -q '"catalog_ok":true')
           (cd "$T_RUN" && HOME="$T_HOME" EMOCON_SELFTEST=1 /usr/bin/emocon --selftest --query laugh | grep -q '"result_count":[1-9]')
-          sudo apt-get remove -y emocon
+          # Upgrade 2.1.2~rc1 -> 2.1.2 and verify clean purge
+          bash scripts/build-deb.sh 2.1.2 "$T_RUN/emocon-upgrade.deb"
+          chmod 0644 "$T_RUN/emocon-upgrade.deb"
+          sudo apt-get install -y "$T_RUN/emocon-upgrade.deb"
+          dpkg-query -W -f='${Version}\n' emocon | grep -qx "2.1.2"
           sudo apt-get purge -y emocon
           test ! -e /usr/bin/emocon
           # Real isolated D-Bus single-instance test (forward --query, --page + --quit cleanly under Xvfb)

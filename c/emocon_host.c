@@ -3685,6 +3685,73 @@ static char *resolve_self_exe_dir(void) {
 
 #ifdef _WIN32
 static HANDLE g_inst_mutex = NULL;
+static HANDLE g_win32_wake_ev = NULL;
+static HANDLE g_win32_quit_ev = NULL;
+static HANDLE g_win32_stop_ev = NULL;
+static HANDLE g_win32_ipc_thread = NULL;
+
+static gboolean win32_ipc_wake_idle(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx && ctx->running && ctx->win) {
+        gtk_widget_set_visible(ctx->win, TRUE);
+        gtk_window_present(GTK_WINDOW(ctx->win));
+        if (ctx->search_entry) {
+            gtk_widget_grab_focus(ctx->search_entry);
+            gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+        }
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean win32_ipc_quit_idle(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx && ctx->running) {
+        emocon_flush_pending_edit(ctx);
+        emocon_quit(ctx);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static DWORD WINAPI win32_ipc_thread_proc(LPVOID param) {
+    AppCtx *ctx = (AppCtx *)param;
+    HANDLE evs[3] = { g_win32_stop_ev, g_win32_quit_ev, g_win32_wake_ev };
+    for (;;) {
+        DWORD r = WaitForMultipleObjects(3, evs, FALSE, INFINITE);
+        if (r == WAIT_OBJECT_0) {
+            break;
+        } else if (r == WAIT_OBJECT_0 + 1) {
+            g_idle_add(win32_ipc_quit_idle, ctx);
+            break;
+        } else if (r == WAIT_OBJECT_0 + 2) {
+            g_idle_add(win32_ipc_wake_idle, ctx);
+        } else {
+            break;
+        }
+    }
+    return 0;
+}
+
+static void start_win32_ipc_listener(AppCtx *ctx) {
+    if (!ctx || getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return;
+    g_win32_stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_win32_quit_ev = CreateEventW(NULL, FALSE, FALSE, L"Local\\EmoconQuitEvent");
+    g_win32_wake_ev = CreateEventW(NULL, FALSE, FALSE, L"Local\\EmoconWakeEvent");
+    if (g_win32_stop_ev && g_win32_quit_ev && g_win32_wake_ev) {
+        g_win32_ipc_thread = CreateThread(NULL, 0, win32_ipc_thread_proc, ctx, 0, NULL);
+    }
+}
+
+static void stop_win32_ipc_listener(void) {
+    if (g_win32_stop_ev) SetEvent(g_win32_stop_ev);
+    if (g_win32_ipc_thread) {
+        WaitForSingleObject(g_win32_ipc_thread, 500);
+        CloseHandle(g_win32_ipc_thread);
+        g_win32_ipc_thread = NULL;
+    }
+    if (g_win32_wake_ev) { CloseHandle(g_win32_wake_ev); g_win32_wake_ev = NULL; }
+    if (g_win32_quit_ev) { CloseHandle(g_win32_quit_ev); g_win32_quit_ev = NULL; }
+    if (g_win32_stop_ev) { CloseHandle(g_win32_stop_ev); g_win32_stop_ev = NULL; }
+}
 #else
 static int g_inst_lock_fd = -1;
 #endif
@@ -3908,20 +3975,6 @@ static void register_single_instance_dbus(AppCtx *ctx) {
 }
 #endif
 
-#ifdef _WIN32
-static BOOL CALLBACK find_emocon_win32_cb(HWND hwnd, LPARAM lparam) {
-    wchar_t title[64] = {0};
-    wchar_t cls[64] = {0};
-    if (GetWindowTextW(hwnd, title, 64) > 0 && wcscmp(title, L"Emocon") == 0) {
-        if (GetClassNameW(hwnd, cls, 64) > 0 && wcsncmp(cls, L"gdk", 3) == 0) {
-            *(HWND *)lparam = hwnd;
-            return FALSE;
-        }
-    }
-    return TRUE;
-}
-#endif
-
 uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
 #ifdef __linux__
     if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 0;
@@ -3962,22 +4015,19 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
         retry = true;
         send_s = raw_s + 10;
     }
+    bool is_quit = (strcmp(send_s, "__quit__") == 0 || strncmp(send_s, "quit_dir:", 9) == 0);
+    const wchar_t *ev_name = is_quit ? L"Local\\EmoconQuitEvent" : L"Local\\EmoconWakeEvent";
     int attempts = retry ? 20 : 1;
-    HWND target = NULL;
+    HANDLE ev = NULL;
     for (int i = 0; i < attempts; i++) {
-        EnumWindows(find_emocon_win32_cb, (LPARAM)&target);
-        if (target && IsWindow(target)) break;
+        ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, ev_name);
+        if (ev) break;
         if (i + 1 < attempts) Sleep(50);
     }
     bool ok = false;
-    if (target && IsWindow(target)) {
-        if (strcmp(send_s, "__quit__") == 0) {
-            PostMessageW(target, WM_DESTROY, 0, 0);
-        } else {
-            ShowWindow(target, SW_SHOWNORMAL);
-            SetForegroundWindow(target);
-        }
-        ok = true;
+    if (ev) {
+        ok = SetEvent(ev) != 0;
+        CloseHandle(ev);
     }
     g_free(raw_s);
     return ok ? 1 : 0;
@@ -4321,6 +4371,8 @@ uint64_t emocon_host_open(
     ctx->sigusr1_id = g_unix_signal_add(SIGUSR1, on_sigusr1_toggle, ctx);
     ctx->sigusr2_id = g_unix_signal_add(SIGUSR2, on_sigusr2_snips, ctx);
     register_single_instance_dbus(ctx);
+#elif defined(_WIN32)
+    start_win32_ipc_listener(ctx);
 #endif
     {
         GdkDisplay *disp = gdk_display_get_default();
@@ -4608,6 +4660,9 @@ void emocon_host_close(uint64_t handle) {
         g_object_unref(ctx->dbus_bus);
         ctx->dbus_bus = NULL;
     }
+#ifdef _WIN32
+    stop_win32_ipc_listener();
+#endif
     release_instance_lock();
     if (ctx->edit_debounce_id) g_source_remove(ctx->edit_debounce_id);
     if (ctx->clip_suppress_id) g_source_remove(ctx->clip_suppress_id);
