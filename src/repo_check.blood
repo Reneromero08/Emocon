@@ -182,7 +182,8 @@ pub fn check_c_source_rules(rel_path: str, content: str) -> Vec<str> {
                 let ctx_ln = lines[k]
                 if ctx_ln.contains("emocon_gif_discard_pending_restore")
                     || ctx_ln.contains("still_ours && gdk_clipboard_is_local")
-                    || ctx_ln.contains("static void gif_deliver_now(") {
+                    || ctx_ln.contains("static void gif_deliver_now(")
+                    || ctx_ln.contains("static void plain_text_deliver_now(") {
                     guarded = true
                     break
                 }

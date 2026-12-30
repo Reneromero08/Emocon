@@ -2,8 +2,14 @@
  * All catalog, search, config, skin-tone, and layout logic run in Blood against
  * cached RAM state; this file owns only GTK widgets, X11/IBus delivery, and window lifecycle. */
 #include "emocon_internal.h"
+#include <png.h>
+#include <setjmp.h>
+
+#include <errno.h>
+#include <inttypes.h>
 
 #ifdef __linux__
+#include <dirent.h>
 #include <fcntl.h>
 #include <gio/gunixfdlist.h>
 #include <glib-unix.h>
@@ -11,7 +17,19 @@
 #include <malloc.h>
 #endif
 #include <signal.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#elif defined(__APPLE__)
+#include <fcntl.h>
+#include <mach-o/dyld.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#elif defined(_WIN32)
+#include <process.h>
+#include <wchar.h>
+#include <windows.h>
 #endif
 #include <glib/gstdio.h>
 #include <math.h>
@@ -19,6 +37,49 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static unsigned long host_current_pid(void) {
+#ifdef _WIN32
+    return (unsigned long)_getpid();
+#else
+    return (unsigned long)getpid();
+#endif
+}
+
+static bool host_c_is_abs(const char *p) {
+    if (!p || !*p) return false;
+#ifdef _WIN32
+    if (p[0] == '/' || p[0] == '\\') return true;
+    return (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '/' || p[2] == '\\'));
+#else
+    return p[0] == '/';
+#endif
+}
+
+static char *host_storage_subdir(const char *xdg_env, const char *win_env, const char *sub1, const char *sub2, const char *leaf) {
+    const char *xdg = g_getenv(xdg_env);
+    if (host_c_is_abs(xdg)) {
+        return leaf ? g_build_filename(xdg, "emocon", leaf, NULL) : g_build_filename(xdg, "emocon", NULL);
+    }
+#ifdef _WIN32
+    if (win_env) {
+        const char *wv = g_getenv(win_env);
+        if (host_c_is_abs(wv)) {
+            return leaf ? g_build_filename(wv, "emocon", leaf, NULL) : g_build_filename(wv, "emocon", NULL);
+        }
+    }
+#else
+    (void)win_env;
+#endif
+    if (sub2) {
+        return leaf
+            ? g_build_filename(g_get_home_dir(), sub1, sub2, "emocon", leaf, NULL)
+            : g_build_filename(g_get_home_dir(), sub1, sub2, "emocon", NULL);
+    }
+    return leaf
+        ? g_build_filename(g_get_home_dir(), sub1, "emocon", leaf, NULL)
+        : g_build_filename(g_get_home_dir(), sub1, "emocon", NULL);
+}
 
 const char *EMOJI_CATS[6] = {
     "Smiley faces and animals",
@@ -43,7 +104,7 @@ char *emocon_escape_tsv(const char *s) {
         for (const char *p = s; *p; p++) {
             if (*p == '\\') g_string_append(out, "\\\\");
             else if (*p == '\n') g_string_append(out, "\\n");
-            else if (*p == '\r') continue;
+            else if (*p == '\r') g_string_append(out, "\\r");
             else if (*p == '\t') g_string_append(out, "\\t");
             else g_string_append_c(out, *p);
         }
@@ -57,6 +118,7 @@ char *emocon_unescape_tsv(const char *s) {
         for (const char *p = s; *p; p++) {
             if (*p == '\\' && p[1]) {
                 if (p[1] == 'n') { g_string_append_c(out, '\n'); p++; continue; }
+                if (p[1] == 'r') { g_string_append_c(out, '\r'); p++; continue; }
                 if (p[1] == 't') { g_string_append_c(out, '\t'); p++; continue; }
                 if (p[1] == '\\') { g_string_append_c(out, '\\'); p++; continue; }
             }
@@ -191,16 +253,37 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->close_on_pick = false;
     ctx->close_on_enter = true;
     ctx->always_on_top = true;
+#ifdef __APPLE__
+    ctx->keep_in_background = false;
+#else
     ctx->keep_in_background = true;
+#endif
+    ctx->start_on_login = false;
+    ctx->start_hidden = false;
+    ctx->gnome_session = true;
     ctx->snips_hotkey_enabled = true;
     ctx->clipboard_enabled = true;
     ctx->clipboard_clear_on_startup = false;
+    ctx->clipboard_auto_gif_url = false;
+    ctx->strip_markdown_paste = false;
+    ctx->clipboard_notice_seen = false;
+    ctx->gnome_login_tip_seen = false;
     snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "file");
     snprintf(ctx->gif_animate_mode, sizeof(ctx->gif_animate_mode), "visible");
     ctx->gif_restore_clipboard = true;
     snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "klipy");
-    g_free(ctx->gif_api_key);
-    ctx->gif_api_key = g_strdup("");
+    snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "klipy");
+    ctx->klipy_key_saved = false;
+    ctx->giphy_key_saved = false;
+    ctx->legacy_gif_key_pending = false;
+    ctx->config_read_only = false;
+    ctx->gif_index_damaged = false;
+    ctx->clip_index_damaged = false;
+    ctx->gnome_login_tip_ok = false;
+    g_free(ctx->config_recovery_msg);
+    ctx->config_recovery_msg = NULL;
+    g_free(ctx->config_status_msg);
+    ctx->config_status_msg = NULL;
     snprintf(ctx->gif_content_filter, sizeof(ctx->gif_content_filter), "medium");
     ctx->recent_limit = 24;
     ctx->tone_index = 0;
@@ -226,7 +309,14 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "close_on_pick") == 0) ctx->close_on_pick = (strcmp(v, "1") == 0);
         else if (strcmp(k, "close_on_enter") == 0) ctx->close_on_enter = (strcmp(v, "1") == 0);
         else if (strcmp(k, "always_on_top") == 0) ctx->always_on_top = (strcmp(v, "1") == 0);
+#ifdef __APPLE__
+        else if (strcmp(k, "keep_in_background") == 0) ctx->keep_in_background = false;
+#else
         else if (strcmp(k, "keep_in_background") == 0) ctx->keep_in_background = (strcmp(v, "1") == 0);
+#endif
+        else if (strcmp(k, "start_on_login") == 0) ctx->start_on_login = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "start_hidden") == 0) ctx->start_hidden = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "gnome_session") == 0) ctx->gnome_session = (strcmp(v, "1") == 0);
         else if (strcmp(k, "snips_hotkey_enabled") == 0) ctx->snips_hotkey_enabled = (strcmp(v, "1") == 0);
         else if (strcmp(k, "start_page") == 0) {
             if (strcmp(v, "emoji") == 0 || strcmp(v, "kaomoji") == 0 || strcmp(v, "symbols") == 0
@@ -238,14 +328,20 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         }
         else if (strcmp(k, "clipboard_enabled") == 0) ctx->clipboard_enabled = (strcmp(v, "1") == 0);
         else if (strcmp(k, "clipboard_clear_on_startup") == 0) ctx->clipboard_clear_on_startup = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "clipboard_auto_gif_url") == 0) ctx->clipboard_auto_gif_url = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "strip_markdown_paste") == 0) ctx->strip_markdown_paste = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "clipboard_notice_seen") == 0) ctx->clipboard_notice_seen = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "gnome_login_tip_seen") == 0) ctx->gnome_login_tip_seen = (strcmp(v, "1") == 0);
         else if (strcmp(k, "gif_paste_mode") == 0) snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "%s", v);
         else if (strcmp(k, "gif_animate_mode") == 0) snprintf(ctx->gif_animate_mode, sizeof(ctx->gif_animate_mode), "%s", v);
         else if (strcmp(k, "gif_restore_clipboard") == 0) ctx->gif_restore_clipboard = (strcmp(v, "1") == 0);
-        else if (strcmp(k, "gif_provider") == 0) snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "%s", v);
-        else if (strcmp(k, "gif_api_key") == 0) {
-            g_free(ctx->gif_api_key);
-            ctx->gif_api_key = emocon_unescape_tsv(v);
+        else if (strcmp(k, "gif_provider") == 0) {
+            snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "%s", v);
+            snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "%s", v);
         }
+        else if (strcmp(k, "klipy_key_saved") == 0) ctx->klipy_key_saved = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "giphy_key_saved") == 0) ctx->giphy_key_saved = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "legacy_gif_key_pending") == 0) ctx->legacy_gif_key_pending = (strcmp(v, "1") == 0);
         else if (strcmp(k, "gif_content_filter") == 0) snprintf(ctx->gif_content_filter, sizeof(ctx->gif_content_filter), "%s", v);
         else if (strcmp(k, "recent_limit") == 0) ctx->recent_limit = atoi(v);
         else if (strcmp(k, "tone_index") == 0) ctx->tone_index = atoi(v);
@@ -253,6 +349,30 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "window_h") == 0) ctx->panel_h = atoi(v);
         else if (strcmp(k, "window_x") == 0) { ctx->saved_x = atoi(v); got_x = true; }
         else if (strcmp(k, "window_y") == 0) { ctx->saved_y = atoi(v); got_y = true; }
+        else if (strcmp(k, "config_read_only") == 0) ctx->config_read_only = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "gif_index_damaged") == 0) ctx->gif_index_damaged = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "clip_index_damaged") == 0) ctx->clip_index_damaged = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "gnome_login_tip_ok") == 0) ctx->gnome_login_tip_ok = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "config_recovery_msg") == 0) {
+            g_free(ctx->config_recovery_msg);
+            ctx->config_recovery_msg = emocon_unescape_tsv(v);
+        }
+        else if (strcmp(k, "config_status_msg") == 0) {
+            g_free(ctx->config_status_msg);
+            ctx->config_status_msg = emocon_unescape_tsv(v);
+        }
+        else if (strcmp(k, "clip_dir") == 0) {
+            g_free(ctx->clip_dir);
+            ctx->clip_dir = emocon_unescape_tsv(v);
+        }
+        else if (strcmp(k, "gif_dir") == 0) {
+            g_free(ctx->gif_dir);
+            ctx->gif_dir = emocon_unescape_tsv(v);
+        }
+        else if (strcmp(k, "gif_cache_dir") == 0) {
+            g_free(ctx->gif_cache_dir);
+            ctx->gif_cache_dir = emocon_unescape_tsv(v);
+        }
     }
     g_free(dup);
     ctx->has_saved_pos = (got_x && got_y);
@@ -348,21 +468,36 @@ typedef struct {
     AppCtx *ctx;
     char *text;
     bool should_close;
+    guint source_id;
+    uint64_t target_token;
+    uint64_t show_gen;
 } DeliverJob;
 
 static gboolean remap_after_search_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx) return G_SOURCE_REMOVE;
     ctx->remap_focus_id = 0;
-    if (!ctx->running) return G_SOURCE_REMOVE;
+    if (!ctx->running || ctx->remap_show_gen != ctx->show_generation) {
+        ctx->restoring_focus = false;
+        return G_SOURCE_REMOVE;
+    }
     if (ctx->xid) {
         emocon_x11_map_no_focus(
             ctx->xid, ctx->always_on_top, true,
             ctx->has_pre_unmap_pos, ctx->pre_unmap_x, ctx->pre_unmap_y,
             ctx->panel_w, ctx->panel_h);
+    } else if (ctx->win) {
+        gtk_widget_set_visible(ctx->win, TRUE);
     }
     ctx->restoring_focus = false;
     return G_SOURCE_REMOVE;
+}
+
+static void schedule_remap_after_search(AppCtx *ctx, guint delay_ms) {
+    if (!ctx) return;
+    if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
+    ctx->remap_show_gen = ctx->show_generation;
+    ctx->remap_focus_id = g_timeout_add(delay_ms, remap_after_search_cb, ctx);
 }
 
 typedef struct {
@@ -370,15 +505,111 @@ typedef struct {
     int ticks;
 } QuitAfterIbus;
 
+static bool hide_window_to_bg(AppCtx *ctx);
+static bool hide_window_to_bg_capturing_target(AppCtx *ctx, bool has_preset_token, uint64_t *io_token);
+static void finish_close_after_deliver(AppCtx *ctx, bool direct_ok);
+
+static void send_desktop_notification(const char *summary, const char *body) {
+#ifdef __linux__
+    if (getenv("EMOCON_SELFTEST") || !summary || !*summary) return;
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus) return;
+    GVariantBuilder actions;
+    g_variant_builder_init(&actions, G_VARIANT_TYPE("as"));
+    GVariantBuilder hints;
+    g_variant_builder_init(&hints, G_VARIANT_TYPE("a{sv}"));
+    g_variant_builder_add(&hints, "{sv}", "transient", g_variant_new_boolean(TRUE));
+    const char *flatpak_id = getenv("FLATPAK_ID");
+    const char *app_id = (flatpak_id && *flatpak_id) ? flatpak_id : "emocon";
+    g_variant_builder_add(&hints, "{sv}", "desktop-entry", g_variant_new_string(app_id));
+    g_dbus_connection_call(
+        bus,
+        "org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications",
+        "Notify",
+        g_variant_new("(susssasa{sv}i)", "Emocon", (guint32)0, app_id,
+                      summary, body ? body : "", &actions, &hints, (gint32)2500),
+        NULL, G_DBUS_CALL_FLAGS_NO_AUTO_START, 200, NULL, NULL, NULL);
+    g_object_unref(bus);
+#else
+    (void)summary; (void)body;
+#endif
+}
+
+static bool copy_text_fallback(AppCtx *ctx, const char *text) {
+    if (!text || !*text) return false;
+    GdkDisplay *disp = gdk_display_get_default();
+    GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+    bool copied = false;
+    if (cb) {
+        if (ctx) {
+            emocon_arm_clip_suppress(ctx);
+            emocon_gif_discard_pending_restore(ctx);
+        }
+        gdk_clipboard_set_text(cb, text);
+        copied = true;
+    }
+#ifdef __APPLE__
+    const char *copied_msg = "Copied. Press Cmd+V to paste.";
+    const char *notify_body = "Press Cmd+V to paste.";
+#else
+    bool legacy_bridge = emocon_bridge_is_legacy();
+    const char *copied_msg = legacy_bridge
+        ? "Copied. Log out & back in once to activate updated GNOME bridge."
+        : "Copied. Press Ctrl+V to paste.";
+    const char *notify_body = legacy_bridge
+        ? "Press Ctrl+V · log out & back in once to activate updated GNOME bridge."
+        : "Press Ctrl+V to paste.";
+#endif
+    if (ctx && ctx->footer_label) {
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label),
+            copied ? copied_msg : "Direct typing unavailable (no clipboard)");
+    }
+    if (copied && (!ctx || !ctx->win || !gtk_widget_get_visible(ctx->win))) {
+        send_desktop_notification("Emocon — Copied to clipboard", notify_body);
+    }
+    return copied;
+}
+
+static void on_ibus_commit_failed(const char *text, void *user_data) {
+    AppCtx *ctx = (AppCtx *)user_data;
+    if (!ctx || !text || !*text) return;
+    if (!ctx->running) {
+        /* Shutdown escalation: accumulate into combined shutdown buffer so earlier IBus text
+         * and later DeliverJob text are copied together without overwriting each other. */
+        if (ctx->shutdown_pending_text) {
+            g_string_append(ctx->shutdown_pending_text, text);
+        } else if (copy_text_fallback(ctx, text)) {
+            ctx->shutdown_clip_escalated = true;
+        }
+        return;
+    }
+    ctx->ibus_fallback_triggered = true;
+    copy_text_fallback(ctx, text);
+    if (ctx->waiting_ibus_quit) {
+        ctx->waiting_ibus_quit = false;
+        finish_close_after_deliver(ctx, false);
+    }
+}
+
 static gboolean quit_after_ibus_cb(gpointer data) {
     QuitAfterIbus *q = (QuitAfterIbus *)data;
     if (!q || !q->ctx || !q->ctx->running) {
         g_free(q);
         return G_SOURCE_REMOVE;
     }
+    if (q->ctx->ibus_fallback_triggered) {
+        q->ctx->waiting_ibus_quit = false;
+        g_free(q);
+        return G_SOURCE_REMOVE;
+    }
     q->ticks++;
-    if (!emocon_ibus_has_pending() || q->ticks >= 24) {
+    /* Wait longer than IBus's 1500ms queue expiry (70 * 25ms = 1750ms) so in-flight commits
+     * finish cleanly or escalate via on_ibus_commit_failed instead of getting truncated. */
+    if (!emocon_ibus_has_pending() || q->ticks >= 70) {
         AppCtx *ctx = q->ctx;
+        ctx->waiting_ibus_quit = false;
         g_free(q);
         emocon_quit(ctx);
         return G_SOURCE_REMOVE;
@@ -386,97 +617,268 @@ static gboolean quit_after_ibus_cb(gpointer data) {
     return G_SOURCE_CONTINUE;
 }
 
-static bool hide_window_to_bg(AppCtx *ctx);
+static bool deliver_text_with_fallback_for_target(AppCtx *ctx, const char *text, uint64_t target_token) {
+    if (!text || !*text) return true;
+    /* Shared delivery layer ALWAYS refuses EMOCON_TARGET_INVALID before invoking any backend. */
+    if (target_token == EMOCON_TARGET_INVALID) {
+        copy_text_fallback(ctx, text);
+        return false;
+    }
+    if (ctx) ctx->ibus_fallback_triggered = false;
+    int rc = emocon_ibus_commit_for_target(text, target_token);
+    if (rc == 1) return true;
+    /* Target changed (-1) or backend unavailable (0) — never silently drop or fall through on mismatch! */
+    copy_text_fallback(ctx, text);
+    return false;
+}
+
+static gboolean clip_fallback_timeout_cb(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx) return G_SOURCE_REMOVE;
+    ctx->clip_fallback_timeout_id = 0;
+    if (ctx->running && ctx->clip_fallback_hold && !ctx->keep_in_background
+        && (!ctx->win || !gtk_widget_get_visible(ctx->win))) {
+        ctx->clip_fallback_hold = false;
+        emocon_quit(ctx);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void quit_after_clipboard_store_cb(GObject *src, GAsyncResult *res, gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    gboolean stored = gdk_clipboard_store_finish(GDK_CLIPBOARD(src), res, NULL);
+    if (!ctx || !ctx->running || ctx->keep_in_background) return;
+    if (ctx->win && gtk_widget_get_visible(ctx->win)) return;
+    if (stored) {
+        emocon_quit(ctx);
+    } else {
+        /* No clipboard manager accepted ownership (e.g. minimal X11/Wayland); stay hidden briefly
+         * with clipboard history paused until another app replaces the clipboard or 120s elapses. */
+        ctx->clip_fallback_hold = true;
+        if (ctx->clip_fallback_timeout_id) g_source_remove(ctx->clip_fallback_timeout_id);
+        ctx->clip_fallback_timeout_id = g_timeout_add_seconds(120, clip_fallback_timeout_cb, ctx);
+        hide_window_to_bg(ctx);
+    }
+}
+
+static void finish_close_after_deliver(AppCtx *ctx, bool direct_ok) {
+    if (!ctx || !ctx->running) return;
+    if (ctx->keep_in_background) {
+        hide_window_to_bg(ctx);
+        return;
+    }
+    if (!direct_ok) {
+        GdkDisplay *disp = gdk_display_get_default();
+        GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+        if (cb) {
+            gdk_clipboard_store_async(cb, G_PRIORITY_DEFAULT, NULL, quit_after_clipboard_store_cb, ctx);
+            return;
+        }
+    }
+    if (emocon_ibus_has_pending()) {
+        ctx->waiting_ibus_quit = true;
+        QuitAfterIbus *q = g_new0(QuitAfterIbus, 1);
+        q->ctx = ctx;
+        g_timeout_add(25, quit_after_ibus_cb, q);
+    } else {
+        emocon_quit(ctx);
+    }
+}
+
+static void untrack_deliver_job(DeliverJob *job) {
+    if (job && job->ctx && job->ctx->pending_deliver_jobs) {
+        /* Preserve FIFO job order so shutdown fallback never scrambles queued picks. */
+        g_ptr_array_remove(job->ctx->pending_deliver_jobs, job);
+    }
+}
+
+static void schedule_deliver_job(
+    AppCtx *ctx, const char *chars, bool should_close, guint delay_ms,
+    uint64_t target_token, GSourceFunc cb)
+{
+    DeliverJob *job = g_new0(DeliverJob, 1);
+    job->ctx = ctx;
+    job->text = g_strdup(chars);
+    job->should_close = should_close;
+    job->target_token = target_token;
+    job->show_gen = ctx->show_generation;
+    if (!ctx->pending_deliver_jobs) {
+        ctx->pending_deliver_jobs = g_ptr_array_new();
+    }
+    g_ptr_array_add(ctx->pending_deliver_jobs, job);
+    job->source_id = g_timeout_add(delay_ms, cb, job);
+}
+
+static GString *take_pending_deliver_jobs_text(AppCtx *ctx) {
+    GString *joined = g_string_new("");
+    if (!ctx || !ctx->pending_deliver_jobs || ctx->pending_deliver_jobs->len == 0) return joined;
+    for (guint i = 0; i < ctx->pending_deliver_jobs->len; i++) {
+        DeliverJob *job = (DeliverJob *)g_ptr_array_index(ctx->pending_deliver_jobs, i);
+        if (!job) continue;
+        if (job->source_id) {
+            g_source_remove(job->source_id);
+            job->source_id = 0;
+        }
+        if (job->text && job->text[0]) {
+            g_string_append(joined, job->text);
+        }
+        g_free(job->text);
+        g_free(job);
+    }
+    g_ptr_array_set_size(ctx->pending_deliver_jobs, 0);
+    return joined;
+}
+
+typedef struct {
+    bool done;
+    bool stored;
+    bool abandoned;
+} ShutdownClipStoreState;
+
+static void on_shutdown_clip_store_done(GObject *src, GAsyncResult *res, gpointer data) {
+    gboolean ok = gdk_clipboard_store_finish(GDK_CLIPBOARD(src), res, NULL);
+    ShutdownClipStoreState *st = (ShutdownClipStoreState *)data;
+    if (!st) return;
+    st->stored = ok ? true : false;
+    st->done = true;
+    if (st->abandoned) {
+        g_free(st);
+    }
+}
+
+static void shutdown_flush_clipboard_if_escalated(AppCtx *ctx) {
+    if (!ctx || !ctx->shutdown_clip_escalated || getenv("EMOCON_SELFTEST")) return;
+    GdkDisplay *disp = gdk_display_get_default();
+    GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+    if (!cb) return;
+    gdk_display_flush(disp);
+    GCancellable *canc = g_cancellable_new();
+    ShutdownClipStoreState *st = g_new0(ShutdownClipStoreState, 1);
+    gdk_clipboard_store_async(cb, G_PRIORITY_DEFAULT, canc, on_shutdown_clip_store_done, st);
+    gint64 deadline = g_get_monotonic_time() + (250 * G_TIME_SPAN_MILLISECOND);
+    while (!st->done && g_get_monotonic_time() < deadline) {
+        if (!g_main_context_iteration(NULL, FALSE)) {
+            g_usleep(5000);
+        }
+    }
+    bool stored_ok = (st->done && st->stored);
+    if (!st->done) {
+        st->abandoned = true;
+        g_cancellable_cancel(canc);
+        /* Let cancellation callback run if immediate */
+        g_main_context_iteration(NULL, FALSE);
+    } else {
+        g_free(st);
+    }
+    g_object_unref(canc);
+    if (!stored_ok) {
+        fprintf(stderr, "emocon: warning: clipboard manager did not confirm persistence for undelivered text on exit\n");
+        send_desktop_notification(
+            "Emocon clipboard notice",
+            "Undelivered text could not be confirmed with a clipboard manager before exit.");
+    }
+}
 
 static gboolean commit_after_unmap_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
+    job->source_id = 0;
+    untrack_deliver_job(job);
     AppCtx *ctx = job->ctx;
     bool should_close = job->should_close;
+    uint64_t job_show_gen = job->show_gen;
+    bool direct_ok = true;
     if (ctx && ctx->running) {
-        emocon_ibus_commit(job->text);
+        if (job_show_gen != ctx->show_generation) {
+            copy_text_fallback(ctx, job->text);
+            direct_ok = false;
+        } else {
+            direct_ok = deliver_text_with_fallback_for_target(ctx, job->text, job->target_token);
+        }
     }
     g_free(job->text);
     g_free(job);
     if (!ctx || !ctx->running) return G_SOURCE_REMOVE;
     if (should_close) {
         ctx->restoring_focus = false;
-        if (ctx->keep_in_background) {
-            hide_window_to_bg(ctx);
-        } else if (emocon_ibus_has_pending()) {
-            QuitAfterIbus *q = g_new0(QuitAfterIbus, 1);
-            q->ctx = ctx;
-            g_timeout_add(25, quit_after_ibus_cb, q);
-        } else {
-            emocon_quit(ctx);
-        }
+        finish_close_after_deliver(ctx, direct_ok);
         return G_SOURCE_REMOVE;
     }
-    if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
-    ctx->remap_focus_id = g_timeout_add(85, remap_after_search_cb, ctx);
+    if (job_show_gen == ctx->show_generation) {
+        schedule_remap_after_search(ctx, 85);
+    } else {
+        ctx->restoring_focus = false;
+    }
     return G_SOURCE_REMOVE;
 }
 
 static gboolean commit_after_bridge_focus_cb(gpointer data) {
     DeliverJob *job = (DeliverJob *)data;
+    job->source_id = 0;
+    untrack_deliver_job(job);
     AppCtx *ctx = job->ctx;
     bool should_quit = job->should_close;
+    bool direct_ok = true;
     if (ctx && ctx->running) {
-        emocon_ibus_commit(job->text);
+        if (job->show_gen != ctx->show_generation) {
+            copy_text_fallback(ctx, job->text);
+            direct_ok = false;
+        } else {
+            direct_ok = deliver_text_with_fallback_for_target(ctx, job->text, job->target_token);
+        }
     }
     g_free(job->text);
     g_free(job);
     if (ctx && ctx->running && should_quit) {
-        if (emocon_ibus_has_pending()) {
-            QuitAfterIbus *q = g_new0(QuitAfterIbus, 1);
-            q->ctx = ctx;
-            g_timeout_add(25, quit_after_ibus_cb, q);
-        } else {
-            emocon_quit(ctx);
-        }
+        finish_close_after_deliver(ctx, direct_ok);
     }
     return G_SOURCE_REMOVE;
 }
 
-void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
+void emocon_deliver_text_for_target(
+    AppCtx *ctx, const char *chars, bool should_close, bool has_preset_token, uint64_t preset_token)
+{
     if (!chars || !*chars || getenv("EMOCON_SELFTEST")) return;
     if (should_close) {
-        /* Hide Emocon BEFORE committing so surface teardown and IBus engine restore
-         * never race with XWayland focus transfer or abort an async IBus commit. */
+        /* Capture the immutable target identity BEFORE hiding the picker so a disappeared
+         * target or focus switch during the 45-75ms handoff delay never redirects private text. */
         if (ctx->keep_in_background) {
-            bool focused = hide_window_to_bg(ctx);
-            DeliverJob *job = g_new0(DeliverJob, 1);
-            job->ctx = ctx;
-            job->text = g_strdup(chars);
-            job->should_close = false; /* already hidden in background */
-            g_timeout_add(focused ? 45 : 75, commit_after_bridge_focus_cb, job);
+            uint64_t tok = preset_token;
+            bool focused = hide_window_to_bg_capturing_target(ctx, has_preset_token, &tok);
+            if (tok == EMOCON_TARGET_INVALID) {
+                copy_text_fallback(ctx, chars);
+                return;
+            }
+            schedule_deliver_job(ctx, chars, false, focused ? 45 : 75, tok, commit_after_bridge_focus_cb);
             return;
         }
+        uint64_t tok = has_preset_token ? preset_token : emocon_bridge_capture_target();
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
         gtk_widget_set_visible(ctx->win, FALSE);
-        bool focused = emocon_bridge_focus_last();
-        DeliverJob *job = g_new0(DeliverJob, 1);
-        job->ctx = ctx;
-        job->text = g_strdup(chars);
-        job->should_close = true; /* quit after commit settles */
-        g_timeout_add(focused ? 45 : 75, commit_after_bridge_focus_cb, job);
+        if (tok == EMOCON_TARGET_INVALID) {
+            copy_text_fallback(ctx, chars);
+            finish_close_after_deliver(ctx, false);
+            return;
+        }
+        schedule_deliver_job(ctx, chars, true, tok != 0 ? 45 : 75, tok, commit_after_bridge_focus_cb);
         return;
     }
     if (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win))) {
+        uint64_t tok = has_preset_token ? preset_token : emocon_bridge_capture_target();
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
-        if (emocon_bridge_focus_last()) {
-            DeliverJob *job = g_new0(DeliverJob, 1);
-            job->ctx = ctx;
-            job->text = g_strdup(chars);
-            job->should_close = false;
+        if (tok == EMOCON_TARGET_INVALID) {
+            copy_text_fallback(ctx, chars);
+            return;
+        }
+        if (tok != 0) {
             /* Give Wayland/Mutter ~45ms to deliver keyboard + text-input-v3 focus
-             * back to the target app so the very first click never drops. */
-            g_timeout_add(45, commit_after_bridge_focus_cb, job);
+             * back to the captured target app so the very first click never drops. */
+            schedule_deliver_job(ctx, chars, false, 45, tok, commit_after_bridge_focus_cb);
             return;
         }
         if (ctx->xid && !ctx->restoring_focus) {
@@ -484,15 +886,29 @@ void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
             ctx->has_pre_unmap_pos = emocon_x11_get_window_pos(ctx->xid, &ctx->pre_unmap_x, &ctx->pre_unmap_y);
             gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
             emocon_x11_withdraw_window(ctx->xid);
-            DeliverJob *job = g_new0(DeliverJob, 1);
-            job->ctx = ctx;
-            job->text = g_strdup(chars);
-            job->should_close = false;
-            g_timeout_add(75, commit_after_unmap_cb, job);
+            schedule_deliver_job(ctx, chars, false, 75, 0, commit_after_unmap_cb);
+            return;
+        }
+        /* Opt-in pure Wayland wlroots multi-pick (EMOCON_WAYLAND_VK_DIRECT=1, no XID): briefly
+         * hide to return keyboard focus before typing, then remap via remap_after_search_cb. */
+        if (!ctx->xid && !ctx->restoring_focus && emocon_bridge_wayland_vk_direct_active()) {
+            ctx->restoring_focus = true;
+            gtk_widget_set_visible(ctx->win, FALSE);
+            schedule_deliver_job(ctx, chars, false, 75, 0, commit_after_unmap_cb);
             return;
         }
     }
-    emocon_ibus_commit(chars);
+    uint64_t tok = has_preset_token ? preset_token : emocon_bridge_capture_target();
+    /* Never dispatch synthetic virtual-keyboard text while Emocon itself is still active! */
+    if (tok == 0 && ctx->win && gtk_window_is_active(GTK_WINDOW(ctx->win)) && emocon_bridge_wayland_vk_direct_active()) {
+        copy_text_fallback(ctx, chars);
+        return;
+    }
+    deliver_text_with_fallback_for_target(ctx, chars, tok);
+}
+
+void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close) {
+    emocon_deliver_text_for_target(ctx, chars, should_close, false, 0);
 }
 
 /* ---- Grid cells & section builder ---- */
@@ -555,21 +971,22 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
         g_free(text);
         return;
     }
-    if (!text || !*text || !ctx || !ctx->running || !ctx->clipboard_enabled) {
+    if (!text || !*text || !ctx || !ctx->running || ctx->config_read_only || ctx->clip_index_damaged || !ctx->clipboard_enabled) {
         g_free(text);
         return;
     }
-    const char *xdg = g_getenv("XDG_CACHE_HOME");
-    char *dir = xdg && *xdg
-        ? g_build_filename(xdg, "emocon", "clip", NULL)
-        : g_build_filename(g_get_home_dir(), ".cache", "emocon", "clip", NULL);
+    char *dir = (ctx->clip_dir && ctx->clip_dir[0])
+        ? g_strdup(ctx->clip_dir)
+        : host_storage_subdir("XDG_CACHE_HOME", "LOCALAPPDATA", ".cache", NULL, "clip");
     g_mkdir_with_parents(dir, 0700);
     ctx->clip_seq++;
     char fname[64];
-    snprintf(fname, sizeof(fname), ".incoming-%lu.tmp", (unsigned long)ctx->clip_seq);
+    snprintf(fname, sizeof(fname), ".incoming-%lu-%lu.tmp", host_current_pid(), (unsigned long)ctx->clip_seq);
     char *tmp_path = g_build_filename(dir, fname, NULL);
     if (g_file_set_contents(tmp_path, text, -1, NULL)) {
-        emocon_queue_cmdf(ctx, "CLIP_INGEST\t%s", tmp_path);
+        char *ep = emocon_escape_tsv(tmp_path);
+        emocon_queue_cmdf(ctx, "CLIP_INGEST\t%s", ep);
+        g_free(ep);
         if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
             emocon_request_view(ctx, true);
         }
@@ -580,20 +997,21 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
 }
 
 void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex) {
-    if (!tex || !ctx || !ctx->running || !ctx->clipboard_enabled) return;
+    if (!tex || !ctx || !ctx->running || ctx->config_read_only || ctx->clip_index_damaged || !ctx->clipboard_enabled) return;
     int w = gdk_texture_get_width(tex);
     int h = gdk_texture_get_height(tex);
-    const char *xdg = g_getenv("XDG_CACHE_HOME");
-    char *dir = xdg && *xdg
-        ? g_build_filename(xdg, "emocon", "clip", NULL)
-        : g_build_filename(g_get_home_dir(), ".cache", "emocon", "clip", NULL);
+    char *dir = (ctx->clip_dir && ctx->clip_dir[0])
+        ? g_strdup(ctx->clip_dir)
+        : host_storage_subdir("XDG_CACHE_HOME", "LOCALAPPDATA", ".cache", NULL, "clip");
     g_mkdir_with_parents(dir, 0700);
     ctx->clip_seq++;
     char fname[64];
-    snprintf(fname, sizeof(fname), ".incoming-%lu.png", (unsigned long)ctx->clip_seq);
+    snprintf(fname, sizeof(fname), ".incoming-%lu-%lu.png", host_current_pid(), (unsigned long)ctx->clip_seq);
     char *tmp_path = g_build_filename(dir, fname, NULL);
     if (gdk_texture_save_to_png(tex, tmp_path)) {
-        emocon_queue_cmdf(ctx, "CLIP_INGEST_IMG\t%s\t%d\t%d", tmp_path, w, h);
+        char *ep = emocon_escape_tsv(tmp_path);
+        emocon_queue_cmdf(ctx, "CLIP_INGEST_IMG\t%s\t%d\t%d", ep, w, h);
+        g_free(ep);
         if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
             emocon_request_view(ctx, true);
         }
@@ -626,7 +1044,7 @@ typedef struct {
 static void on_clipboard_gif_copied(bool ok, bool oversize, gsize written, gpointer data) {
     ClipGifCopyJob *job = (ClipGifCopyJob *)data;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
-        && job->ctx && job->ctx->running && job->ctx->clipboard_enabled;
+        && job->ctx && job->ctx->running && !job->ctx->config_read_only && !job->ctx->clip_index_damaged && !job->ctx->gif_index_damaged && job->ctx->clipboard_enabled;
     if (alive && ok && written > 14) {
         char *ep = emocon_escape_tsv(job->tmp_path);
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t\tClipboard\tclipboard\t\t1", ep);
@@ -658,18 +1076,17 @@ static void on_clipboard_gif_ready(GObject *src, GAsyncResult *res, gpointer dat
         if (is) g_object_unref(is);
         return;
     }
-    if (!is || !ctx || !ctx->running || !ctx->clipboard_enabled) {
+    if (!is || !ctx || !ctx->running || ctx->config_read_only || ctx->clip_index_damaged || ctx->gif_index_damaged || !ctx->clipboard_enabled) {
         if (is) g_object_unref(is);
         return;
     }
-    const char *xdg = g_getenv("XDG_DATA_HOME");
-    char *dir = (xdg && *xdg)
-        ? g_build_filename(xdg, "emocon", "gifs", NULL)
-        : g_build_filename(g_get_home_dir(), ".local", "share", "emocon", "gifs", NULL);
+    char *dir = (ctx->gif_dir && ctx->gif_dir[0])
+        ? g_strdup(ctx->gif_dir)
+        : host_storage_subdir("XDG_DATA_HOME", "LOCALAPPDATA", ".local", "share", "gifs");
     g_mkdir_with_parents(dir, 0700);
     ctx->clip_seq++;
     char fname[64];
-    snprintf(fname, sizeof(fname), ".incoming-%lu.gif", (unsigned long)ctx->clip_seq);
+    snprintf(fname, sizeof(fname), ".incoming-%lu-%lu.gif", host_current_pid(), (unsigned long)ctx->clip_seq);
     char *tmp_path = g_build_filename(dir, fname, NULL);
     g_free(dir);
 
@@ -730,7 +1147,7 @@ uint64_t emocon_stash_clip_fallback(AppCtx *ctx, GdkTexture *tex) {
 static void clip_html_job_maybe_finish(ClipHtmlCaptureJob *job) {
     if (!job || !job->html_done || !job->tex_done) return;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
-        && job->ctx && job->ctx->running && job->ctx->clipboard_enabled;
+        && job->ctx && job->ctx->running && !job->ctx->config_read_only && !job->ctx->clip_index_damaged && job->ctx->clipboard_enabled;
     if (!alive) {
         clip_html_job_free(job);
         return;
@@ -854,13 +1271,23 @@ static GdkTexture *take_clip_html_fallback(AppCtx *ctx, const char *seq_str) {
 static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx || !ctx->running) return;
+    if (ctx->clip_fallback_hold) {
+        /* While temporarily holding fallback clipboard text with keep_in_background=false,
+         * never ingest clipboard history; exit as soon as another app takes ownership. */
+        if (!gdk_clipboard_is_local(cb) && !ctx->keep_in_background
+            && (!ctx->win || !gtk_widget_get_visible(ctx->win))) {
+            ctx->clip_fallback_hold = false;
+            emocon_quit(ctx);
+        }
+        return;
+    }
     if (ctx->suppress_next_clip) {
         ctx->suppress_next_clip = false;
         return;
     }
     /* An external copy replaced the clipboard — cancel any delayed GIF restore so we never overwrite it! */
     emocon_gif_cancel_pending_restore(ctx);
-    if (!ctx->clipboard_enabled) return;
+    if (ctx->config_read_only || ctx->clip_index_damaged || !ctx->clipboard_enabled) return;
 
     GdkContentFormats *fmts = gdk_clipboard_get_formats(cb);
     if (fmts) {
@@ -869,7 +1296,7 @@ static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
             return;
         }
         /* Capture animated GIFs natively into the Local GIF Vault without flattening to static PNG */
-        if (gdk_content_formats_contain_mime_type(fmts, "image/gif")) {
+        if (!ctx->gif_index_damaged && gdk_content_formats_contain_mime_type(fmts, "image/gif")) {
             if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
             const char *mimes[2] = { "image/gif", NULL };
             gdk_clipboard_read_async(cb, mimes, G_PRIORITY_DEFAULT, ctx->gif_cancellable, on_clipboard_gif_ready, ctx);
@@ -940,17 +1367,70 @@ static void schedule_post_paste_close(AppCtx *ctx) {
     ctx->post_paste_close_id = g_timeout_add(delay_ms, delayed_hide_or_quit_cb, ctx);
 }
 
-bool emocon_finish_clipboard_paste_delivery(
-    AppCtx *ctx, bool had_focus, bool should_close,
+bool emocon_finish_clipboard_paste_delivery_for_target(
+    AppCtx *ctx, bool had_focus, bool should_close, bool has_preset_token, uint64_t target_token,
     const char *pasted_msg, const char *copied_msg)
 {
-    if (emocon_bridge_paste_clipboard()) {
+    uint64_t tok = has_preset_token ? target_token : emocon_bridge_capture_target();
+    if (tok == 0 && emocon_bridge_wayland_vk_direct_active()) {
+        /* Opt-in non-GNOME wlroots Wayland (EMOCON_WAYLAND_VK_DIRECT=1): drop Emocon focus first,
+         * wait briefly for compositor focus return, verify Emocon is NOT active, then dispatch Ctrl+V. */
+        uint64_t start_gen = ctx->show_generation;
+        bool hid_window = false;
+        ctx->search_active = false;
+        ctx->esc_cleared_search = false;
+        if (ctx->win) gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+        if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
+        if (should_close || !ctx->xid) {
+            if (ctx->win) {
+                gtk_widget_set_visible(ctx->win, FALSE);
+                hid_window = true;
+            }
+        } else if (!ctx->restoring_focus) {
+            ctx->restoring_focus = true;
+            ctx->has_pre_unmap_pos = emocon_x11_get_window_pos(ctx->xid, &ctx->pre_unmap_x, &ctx->pre_unmap_y);
+            emocon_x11_withdraw_window(ctx->xid);
+            hid_window = true;
+        }
+        GdkDisplay *disp = gdk_display_get_default();
+        if (disp) gdk_display_flush(disp);
+        gint64 deadline = g_get_monotonic_time() + (45 * 1000);
+        while (ctx->running && ctx->show_generation == start_gen && g_get_monotonic_time() < deadline) {
+            g_main_context_iteration(NULL, FALSE);
+            g_usleep(5000);
+        }
+        bool pasted = false;
+        if (ctx->running && ctx->show_generation == start_gen
+            && (!ctx->win || !gtk_window_is_active(GTK_WINDOW(ctx->win)))) {
+            pasted = emocon_bridge_paste_clipboard_for_target(0);
+        }
+        if (!should_close && hid_window && ctx->running && ctx->show_generation == start_gen) {
+            schedule_remap_after_search(ctx, 95);
+        }
+        if (pasted) {
+            if (ctx->footer_label && pasted_msg) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
+            if (should_close) schedule_post_paste_close(ctx);
+            return true;
+        }
+        /* If close-on-pick hid the pure-Wayland window with background mode disabled and paste
+         * failed, remap the window so the user sees the copied fallback (never leave stranded hidden!). */
+        if (should_close && hid_window && !ctx->keep_in_background && ctx->running && ctx->win) {
+            gtk_widget_set_visible(ctx->win, TRUE);
+        }
+        /* Paste failed or was superseded: fall through to manual Ctrl+V clipboard fallback! */
+    } else if (tok != EMOCON_TARGET_INVALID && emocon_bridge_paste_clipboard_for_target(tok)) {
         if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
         if (should_close) schedule_post_paste_close(ctx);
         return true;
     }
-    if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), copied_msg);
+    const char *fb_msg = emocon_bridge_is_legacy()
+        ? "Copied. Log out & back in once to activate updated GNOME bridge."
+        : (copied_msg ? copied_msg : "Your selection is on the clipboard. Paste it with " EMOCON_PASTE_KEY ".");
+    if (ctx->footer_label) {
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), fb_msg);
+    }
     if (should_close && ctx->keep_in_background) {
+        send_desktop_notification("Emocon — Copied to clipboard", fb_msg);
         emocon_hide_or_quit(ctx);
         return false;
     }
@@ -961,10 +1441,17 @@ bool emocon_finish_clipboard_paste_delivery(
         ctx->has_pre_unmap_pos = emocon_x11_get_window_pos(ctx->xid, &ctx->pre_unmap_x, &ctx->pre_unmap_y);
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         emocon_x11_withdraw_window(ctx->xid);
-        if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
-        ctx->remap_focus_id = g_timeout_add(90, remap_after_search_cb, ctx);
+        schedule_remap_after_search(ctx, 90);
     }
     return false;
+}
+
+bool emocon_finish_clipboard_paste_delivery(
+    AppCtx *ctx, bool had_focus, bool should_close,
+    const char *pasted_msg, const char *copied_msg)
+{
+    return emocon_finish_clipboard_paste_delivery_for_target(
+        ctx, had_focus, should_close, false, 0, pasted_msg, copied_msg);
 }
 
 static void deliver_clip_image(AppCtx *ctx, const char *path, bool should_close) {
@@ -994,7 +1481,34 @@ static void deliver_clip_image(AppCtx *ctx, const char *path, bool should_close)
     emocon_finish_clipboard_paste_delivery(
         ctx, had_focus, should_close,
         "Image pasted ✓",
-        "Image copied · press Ctrl+V to paste");
+        "Image copied · press " EMOCON_PASTE_KEY " to paste");
+}
+
+bool emocon_text_needs_clipboard_paste(const char *text, size_t len) {
+    if (!text || len == 0) return false;
+    if (len > 2048) return true;
+    return memchr(text, '\n', len) != NULL
+        || memchr(text, '\r', len) != NULL
+        || memchr(text, '\t', len) != NULL;
+}
+
+static void deliver_text_payload(AppCtx *ctx, const char *payload) {
+    if (!ctx || !payload || getenv("EMOCON_SELFTEST")) return;
+    const char *t1 = strchr(payload, '\t');
+    if (!t1) return;
+    const char *t2 = strchr(t1 + 1, '\t');
+    if (!t2) return;
+    bool should_close = (payload[0] == '1');
+    bool want_restore = (t1[1] == '1');
+    const char *txt = t2 + 1;
+    size_t len = strlen(txt);
+    if (len == 0 || !g_utf8_validate(txt, (gssize)len, NULL)) return;
+    if (emocon_text_needs_clipboard_paste(txt, len)) {
+        emocon_deliver_clipboard_text(
+            ctx, txt, should_close, want_restore && ctx->gif_restore_clipboard, "Clean text pasted ✓");
+    } else {
+        emocon_deliver_text(ctx, txt, should_close);
+    }
 }
 
 static void deliver_clip_file(AppCtx *ctx, const char *payload) {
@@ -1010,31 +1524,13 @@ static void deliver_clip_file(AppCtx *ctx, const char *payload) {
         return;
     }
     if (g_utf8_validate(contents, (gssize)len, NULL)) {
-        if (len <= 2048) {
-            /* Short clipboard entries keep zero-clipboard atomic insertion */
+        if (!emocon_text_needs_clipboard_paste(contents, (size_t)len)) {
+            /* Short single-line clipboard entries keep zero-clipboard atomic insertion */
             emocon_deliver_text(ctx, contents, should_close);
         } else {
-            /* Long clipboard entries (>2 KB, e.g. 100k-token chats) exceed Wayland text-input-v3
-             * wire buffer & Win32/macOS keystroke limits — copy & emit native OS paste. */
-            GdkDisplay *disp = gdk_display_get_default();
-            GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
-            if (cb) {
-                emocon_gif_discard_pending_restore(ctx);
-                emocon_arm_clip_suppress(ctx);
-                gdk_clipboard_set_text(cb, contents);
-                if (disp) gdk_display_flush(disp);
-            }
-            bool had_focus = (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win)));
-            if (had_focus) {
-                ctx->search_active = false;
-                ctx->esc_cleared_search = false;
-                gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
-                if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
-            }
-            emocon_finish_clipboard_paste_delivery(
-                ctx, had_focus, should_close,
-                "Pasted ✓",
-                "Copied to clipboard · press Ctrl+V to paste");
+            /* Multiline, tabbed, or >2 KB clipboard entries bypass Wayland IME commit_string
+             * limits/newline mangling via clean text/plain clipboard paste. */
+            emocon_deliver_clipboard_text(ctx, contents, should_close, false, "Pasted ✓");
         }
     }
     g_free(contents);
@@ -1065,15 +1561,15 @@ static gboolean flush_edit_file_changed_cb(gpointer data) {
     if (!ctx->running || !ctx->edit_path || !ctx->edit_watch_key || !ctx->edit_watch_key[0]) return G_SOURCE_REMOVE;
     edit_file_stat(ctx->edit_path, &ctx->edit_last_mtime, &ctx->edit_last_size);
     if (ctx->edit_is_clip) {
-        emocon_queue_cmdf(ctx, "UPDATECLIP_FILE\t%s\t%s", ctx->edit_watch_key, ctx->edit_path);
+        char *ep = emocon_escape_tsv(ctx->edit_path);
+        emocon_queue_cmdf(ctx, "UPDATECLIP_FILE\t%s\t%s", ctx->edit_watch_key, ep);
+        g_free(ep);
     } else {
         char *et = emocon_escape_tsv(ctx->edit_watch_key);
-        emocon_queue_cmdf(ctx, "UPDATESNIP_FILE\t%s\t%s", et, ctx->edit_path);
+        char *ep = emocon_escape_tsv(ctx->edit_path);
+        emocon_queue_cmdf(ctx, "UPDATESNIP_FILE\t%s\t%s", et, ep);
         g_free(et);
-        if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet updated from editor ✓");
-        if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
-            emocon_request_view(ctx, true);
-        }
+        g_free(ep);
     }
     return G_SOURCE_REMOVE;
 }
@@ -1195,7 +1691,7 @@ void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const ch
     }
 }
 
-static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool via_enter, bool shift_held) {
+static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool via_enter, bool shift_held, bool alt_held) {
     if (!d) return;
     if (strncmp(d->kind, "trash_", 6) == 0) {
         if (d->ctx && d->ctx->footer_label) {
@@ -1208,6 +1704,7 @@ static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool via_enter, bool 
         d->ctx->close_on_enter ? 1 : 0,
         via_enter ? 1 : 0,
         shift_held ? 1 : 0) != 0;
+    bool want_strip_md = (d->ctx->strip_markdown_paste != alt_held);
     if (btn) {
         gtk_widget_add_css_class(btn, "emocon-cell-flash");
         g_timeout_add(130, clear_cell_flash_cb, g_object_ref(btn));
@@ -1232,7 +1729,7 @@ static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool via_enter, bool 
     }
     if (strcmp(d->kind, "clip") == 0) {
         emocon_flush_pending_edit(d->ctx);
-        emocon_queue_cmdf(d->ctx, "CLIP_PICK\t%s\t%d", d->val_id, should_close ? 1 : 0);
+        emocon_queue_cmdf(d->ctx, "CLIP_PICK\t%s\t%d\t%d", d->val_id, should_close ? 1 : 0, want_strip_md ? 1 : 0);
         return;
     }
     if (strcmp(d->kind, "clip_img") == 0) {
@@ -1247,6 +1744,25 @@ static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool via_enter, bool 
         return;
     }
     AppCtx *ctx = d->ctx;
+    if (strcmp(d->kind, "snippet") == 0) {
+        if (want_strip_md) {
+            char *ev = emocon_escape_tsv(d->val_id);
+            emocon_queue_cmdf(ctx, "SNIP_PICK_CLEAN\t%s\t%d", ev, should_close ? 1 : 0);
+            g_free(ev);
+            return;
+        }
+        char *ev = emocon_escape_tsv(d->val_id);
+        emocon_queue_cmdf(ctx, "RECENT\tsnippet\t%s", ev);
+        g_free(ev);
+        size_t slen = d->chars ? strlen(d->chars) : 0;
+        if (emocon_text_needs_clipboard_paste(d->chars, slen)) {
+            emocon_deliver_clipboard_text(
+                ctx, d->chars, should_close, ctx->gif_restore_clipboard, "Snippet pasted ✓");
+        } else {
+            emocon_deliver_text(ctx, d->chars, should_close);
+        }
+        return;
+    }
     bool was_default_emoji = (strcmp(ctx->page, "emoji") == 0 && ctx->query[0] == '\0'
         && strcmp(ctx->active_cat, EMOJI_CATS[0]) == 0);
     char *ev = emocon_escape_tsv(d->val_id);
@@ -1261,13 +1777,18 @@ static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool via_enter, bool 
 static void on_cell_clicked(GtkButton *btn, gpointer user_data) {
     CellData *d = (CellData *)user_data;
     bool shift = false;
+    bool alt = false;
     GdkDisplay *disp = gdk_display_get_default();
     if (disp) {
         GdkSeat *seat = gdk_display_get_default_seat(disp);
         GdkDevice *kb = seat ? gdk_seat_get_keyboard(seat) : NULL;
-        if (kb && (gdk_device_get_modifier_state(kb) & GDK_SHIFT_MASK)) shift = true;
+        if (kb) {
+            GdkModifierType m = gdk_device_get_modifier_state(kb);
+            shift = (m & GDK_SHIFT_MASK) != 0;
+            alt = (m & GDK_ALT_MASK) != 0;
+        }
     }
-    trigger_cell_pick(btn ? GTK_WIDGET(btn) : NULL, d, false, shift);
+    trigger_cell_pick(btn ? GTK_WIDGET(btn) : NULL, d, false, shift, alt);
 }
 
 void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view) {
@@ -1406,7 +1927,34 @@ static void on_empty_gif_trash_pill(GtkButton *btn, gpointer data) {
     snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
     emocon_request_chips(ctx, "gifs");
     emocon_request_view(ctx, false);
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "GIF Trash emptied");
+}
+
+static void on_clip_notice_dismiss(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    ctx->clipboard_notice_seen = true;
+    emocon_set_setting(ctx, "clipboard_notice_seen", "1");
+    emocon_request_view(ctx, true);
+}
+
+static void on_clip_notice_turn_off(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || ctx->config_read_only) return;
+    ctx->clipboard_enabled = false;
+    ctx->clipboard_notice_seen = true;
+    emocon_set_setting(ctx, "clipboard_notice_seen", "1");
+    emocon_set_setting(ctx, "clipboard_enabled", "0");
+    emocon_sync_settings_ui(ctx);
+    emocon_request_view(ctx, false);
+}
+
+static void on_clip_notice_manage(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    ctx->clipboard_notice_seen = true;
+    emocon_set_setting(ctx, "clipboard_notice_seen", "1");
+    emocon_show_settings_tab(ctx, "media");
 }
 
 static void on_clear_clip_pill(GtkButton *btn, gpointer data) {
@@ -1416,7 +1964,6 @@ static void on_clear_clip_pill(GtkButton *btn, gpointer data) {
     emocon_clear_thumb_cache(ctx);
     emocon_queue_cmd(ctx, "CLIP_CLEAR");
     emocon_request_view(ctx, false);
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard history cleared");
 }
 
 static void on_empty_trash_pill(GtkButton *btn, gpointer data) {
@@ -1428,7 +1975,6 @@ static void on_empty_trash_pill(GtkButton *btn, gpointer data) {
     snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
     emocon_request_chips(ctx, "snippets");
     emocon_request_view(ctx, false);
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Trash emptied");
 }
 
 static void on_undo_clicked(GtkButton *btn, gpointer data) {
@@ -1452,6 +1998,7 @@ typedef struct {
     char kind[24];
     char *val_id;
     char tip[64];
+    bool target_pinned;
 } CardActionData;
 
 static void card_action_free(gpointer p, GClosure *c) {
@@ -1479,7 +2026,7 @@ static void on_card_pin_clicked(GtkButton *btn, gpointer data) {
     emocon_flush_pending_edit(ad->ctx);
     const char *pk = (strcmp(ad->kind, "snippet_img") == 0) ? "snippet" : ad->kind;
     char *ev = emocon_escape_tsv(ad->val_id);
-    emocon_queue_cmdf(ad->ctx, "PIN\t%s\t%s", pk, ev);
+    emocon_queue_cmdf(ad->ctx, "PIN\t%s\t%s\t%d", pk, ev, ad->target_pinned ? 1 : 0);
     g_free(ev);
     emocon_request_view(ad->ctx, true);
 }
@@ -1767,6 +2314,7 @@ static GtkWidget *make_card_action_icon(
     snprintf(ad->kind, sizeof(ad->kind), "%s", kind);
     ad->val_id = g_strdup(val_id ? val_id : "");
     snprintf(ad->tip, sizeof(ad->tip), "%s", tip);
+    ad->target_pinned = (GPOINTER_TO_INT(draw_data) == 0);
     g_signal_connect_data(b, "clicked", click_cb, ad, card_action_free, 0);
     GtkEventController *mot = gtk_event_controller_motion_new();
     g_signal_connect(mot, "enter", G_CALLBACK(on_card_icon_enter), ad);
@@ -1774,12 +2322,38 @@ static GtkWidget *make_card_action_icon(
     return b;
 }
 
-static void append_empty_gif_notice(AppCtx *ctx, GtkWidget *dest, GtkWidget *masonry) {
+static void append_empty_gif_notice(AppCtx *ctx, GtkWidget *dest, GtkWidget *masonry, const char *sec_kind) {
     if (!ctx || !dest) return;
     if (masonry) gtk_box_remove(GTK_BOX(dest), masonry);
-    const char *msg = "Drop .gif files here or click + Add (file or URL)";
-    if (ctx->query[0] != '\0') msg = "No saved GIFs match your search";
-    else if (strcmp(ctx->active_cat, "Favorites") == 0) msg = "No favorite GIFs yet — pin any GIF with ★";
+    const char *msg = "Drop a GIF here or choose + Add. Your collection works offline.";
+    if (sec_kind && strcmp(sec_kind, "gif_trash") == 0) {
+        msg = "Trash is empty. Deleted GIFs stay here (up to 25) so you can restore them.";
+    } else if (ctx->query[0] != '\0') {
+        msg = "No saved GIFs match your search.";
+    } else if (strcmp(ctx->active_cat, "Favorites") == 0) {
+        msg = "No favorite GIFs yet — pin any GIF with ★.";
+    }
+    GtkWidget *lbl = gtk_label_new(msg);
+    gtk_widget_add_css_class(lbl, "emocon-gif-empty");
+    gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
+    gtk_label_set_justify(GTK_LABEL(lbl), GTK_JUSTIFY_CENTER);
+    gtk_box_append(GTK_BOX(dest), lbl);
+}
+
+static void append_empty_section_notice(AppCtx *ctx, GtkWidget *dest, GtkWidget *grid, const char *sec_kind) {
+    if (!ctx || !dest || !sec_kind) return;
+    const char *msg = NULL;
+    if (strcmp(sec_kind, "snippet") == 0) {
+        msg = "Save text you type often. Choose + Add to create your first snippet.";
+    } else if (strcmp(sec_kind, "clip") == 0) {
+        msg = ctx->clipboard_enabled
+            ? "Copy some text or an image to see it here."
+            : "History is off. Enable it in Settings → GIFs & Clips.";
+    } else if (strcmp(sec_kind, "trash") == 0) {
+        msg = "Trash is empty. Deleted items stay here (up to 25) so you can restore them.";
+    }
+    if (!msg) return;
+    if (grid) gtk_box_remove(GTK_BOX(dest), grid);
     GtkWidget *lbl = gtk_label_new(msg);
     gtk_widget_add_css_class(lbl, "emocon-gif-empty");
     gtk_label_set_wrap(GTK_LABEL(lbl), TRUE);
@@ -1795,11 +2369,14 @@ typedef struct {
     GtkWidget *cur_grid;
     GtkWidget *cur_masonry;
     GtkWidget *cur_gif_dest;
+    GtkWidget *cur_sec_dest;
     GtkWidget *m_cols[8];
     int m_col_h[8];
     int m_ncols;
     int m_col_w;
     int cur_gif_count;
+    int cur_sec_items;
+    int total_items;
     bool cur_is_gif_sec;
     bool cur_sec_in_main;
     char cur_sec_kind[32];
@@ -1829,9 +2406,12 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
     GtkWidget *cur_grid = st->cur_grid;
     GtkWidget *cur_masonry = st->cur_masonry;
     GtkWidget *cur_gif_dest = st->cur_gif_dest;
+    GtkWidget *cur_sec_dest = st->cur_sec_dest;
     int m_ncols = st->m_ncols;
     int m_col_w = st->m_col_w;
     int cur_gif_count = st->cur_gif_count;
+    int cur_sec_items = st->cur_sec_items;
+    int total_items = st->total_items;
     bool cur_is_gif_sec = st->cur_is_gif_sec;
     bool cur_sec_in_main = st->cur_sec_in_main;
     int col = st->col, row = st->row, max_col = st->max_col;
@@ -1857,12 +2437,16 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 }
             }
             if (cur_is_gif_sec && cur_gif_count == 0 && strcmp(ctx->page, "gifs") == 0) {
-                append_empty_gif_notice(ctx, cur_gif_dest, cur_masonry);
+                append_empty_gif_notice(ctx, cur_gif_dest, cur_masonry, st->cur_sec_kind);
+            } else if (cur_grid && cur_sec_items == 0 && cur_sec_dest) {
+                append_empty_section_notice(ctx, cur_sec_dest, cur_grid, st->cur_sec_kind);
             }
             cur_grid = NULL;
             cur_masonry = NULL;
             cur_gif_dest = NULL;
+            cur_sec_dest = NULL;
             cur_gif_count = 0;
+            cur_sec_items = 0;
             cur_is_gif_sec = false;
 
             char *p1 = line + 2;
@@ -1953,8 +2537,9 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 g_signal_connect(add_pill, "clicked", G_CALLBACK(on_add_text_snippet_pill), ctx);
                 gtk_box_append(GTK_BOX(hdr), add_pill);
             } else if (strcmp(skind, "clip") == 0) {
-                GtkWidget *clr_pill = gtk_button_new_with_label("Clear");
+                GtkWidget *clr_pill = gtk_button_new_with_label("Clear unpinned");
                 gtk_widget_add_css_class(clr_pill, "emocon-action-pill");
+                gtk_widget_set_tooltip_text(clr_pill, "Clear unpinned clipboard history (pinned items & Trash kept)");
                 gtk_widget_set_valign(clr_pill, GTK_ALIGN_CENTER);
                 gtk_widget_set_can_focus(clr_pill, FALSE);
                 g_signal_connect(clr_pill, "clicked", G_CALLBACK(on_clear_clip_pill), ctx);
@@ -1968,6 +2553,36 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 gtk_box_append(GTK_BOX(hdr), emp_pill);
             }
             gtk_box_append(GTK_BOX(dest), hdr);
+            if (strcmp(skind, "clip") == 0 && ctx->clipboard_enabled && !ctx->clipboard_notice_seen) {
+                GtkWidget *ncard = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+                gtk_widget_add_css_class(ncard, "emocon-settings-card");
+                gtk_widget_set_margin_start(ncard, 14);
+                gtk_widget_set_margin_end(ncard, 14);
+                gtk_widget_set_margin_bottom(ncard, 6);
+                GtkWidget *nlbl = gtk_label_new("Clipboard history is on. Copies are stored locally while Emocon runs.");
+                gtk_widget_add_css_class(nlbl, "emocon-setting-desc");
+                gtk_label_set_xalign(GTK_LABEL(nlbl), 0.0f);
+                gtk_label_set_wrap(GTK_LABEL(nlbl), TRUE);
+                gtk_box_append(GTK_BOX(ncard), nlbl);
+                GtkWidget *nrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+                GtkWidget *bok = gtk_button_new_with_label("Got it");
+                gtk_widget_add_css_class(bok, "emocon-action-pill");
+                gtk_widget_set_can_focus(bok, FALSE);
+                g_signal_connect(bok, "clicked", G_CALLBACK(on_clip_notice_dismiss), ctx);
+                GtkWidget *boff = gtk_button_new_with_label("Turn off");
+                gtk_widget_add_css_class(boff, "emocon-action-pill");
+                gtk_widget_set_can_focus(boff, FALSE);
+                g_signal_connect(boff, "clicked", G_CALLBACK(on_clip_notice_turn_off), ctx);
+                GtkWidget *bmng = gtk_button_new_with_label("Manage");
+                gtk_widget_add_css_class(bmng, "emocon-action-pill");
+                gtk_widget_set_can_focus(bmng, FALSE);
+                g_signal_connect(bmng, "clicked", G_CALLBACK(on_clip_notice_manage), ctx);
+                gtk_box_append(GTK_BOX(nrow), bok);
+                gtk_box_append(GTK_BOX(nrow), boff);
+                gtk_box_append(GTK_BOX(nrow), bmng);
+                gtk_box_append(GTK_BOX(ncard), nrow);
+                gtk_box_append(GTK_BOX(dest), ncard);
+            }
             if (main_target && ctx->section_widgets && cur_sec_in_main) {
                 g_hash_table_insert(ctx->section_widgets, g_strdup(title), hdr);
             }
@@ -1998,10 +2613,11 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 }
                 gtk_box_append(GTK_BOX(dest), cur_masonry);
                 cur_gif_dest = dest;
-                cur_is_gif_sec = (strcmp(skind, "gif") == 0);
+                cur_is_gif_sec = (strcmp(skind, "gif") == 0 || strcmp(skind, "gif_trash") == 0);
                 continue;
             }
 
+            cur_sec_dest = dest;
             cur_grid = gtk_grid_new();
             gtk_grid_set_column_homogeneous(GTK_GRID(cur_grid), TRUE);
             gtk_grid_set_row_homogeneous(GTK_GRID(cur_grid), TRUE);
@@ -2132,6 +2748,7 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 gtk_box_append(GTK_BOX(st->m_cols[best_c]), card);
                 st->m_col_h[best_c] += th + 8;
                 cur_gif_count++;
+                total_items++;
                 if (append_nav && ctx->nav_cells) {
                     g_ptr_array_add(ctx->nav_cells, card);
                 }
@@ -2342,6 +2959,8 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 }
                 col += span;
                 if (col > max_col) max_col = col;
+                cur_sec_items++;
+                total_items++;
                 continue;
             } else if (strcmp(kind, "snippet") == 0 || strcmp(kind, "snippet_img") == 0) {
                 btn = gtk_button_new();
@@ -2402,14 +3021,19 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
             gtk_grid_attach(GTK_GRID(cur_grid), btn, col, row, span, 1);
             col += span;
             if (col > max_col) max_col = col;
+            cur_sec_items++;
+            total_items++;
             if (cur_sec_in_main) items_done++;
             if (max_items > 0 && items_done >= max_items && cur_sec_in_main && !cur_is_gif_sec && st->cursor && *st->cursor) {
                 st->cur_grid = cur_grid;
                 st->cur_masonry = cur_masonry;
                 st->cur_gif_dest = cur_gif_dest;
+                st->cur_sec_dest = cur_sec_dest;
                 st->m_ncols = m_ncols;
                 st->m_col_w = m_col_w;
                 st->cur_gif_count = cur_gif_count;
+                st->cur_sec_items = cur_sec_items;
+                st->total_items = total_items;
                 st->cur_is_gif_sec = cur_is_gif_sec;
                 st->cur_sec_in_main = cur_sec_in_main;
                 st->col = col;
@@ -2428,8 +3052,17 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
         }
     }
     if (cur_is_gif_sec && cur_gif_count == 0 && strcmp(ctx->page, "gifs") == 0) {
-        append_empty_gif_notice(ctx, cur_gif_dest, cur_masonry);
+        append_empty_gif_notice(ctx, cur_gif_dest, cur_masonry, st->cur_sec_kind);
+    } else if (cur_grid && cur_sec_items == 0 && cur_sec_dest) {
+        append_empty_section_notice(ctx, cur_sec_dest, cur_grid, st->cur_sec_kind);
+    } else if (main_target && ctx->query[0] != '\0' && total_items == 0 && !ctx->gif_online_box) {
+        GtkWidget *nlbl = gtk_label_new("No matches. Try a shorter word or clear your filters.");
+        gtk_widget_add_css_class(nlbl, "emocon-gif-empty");
+        gtk_label_set_wrap(GTK_LABEL(nlbl), TRUE);
+        gtk_label_set_justify(GTK_LABEL(nlbl), GTK_JUSTIFY_CENTER);
+        gtk_box_append(GTK_BOX(main_target), nlbl);
     }
+    st->total_items = total_items;
     return true;
 }
 
@@ -2692,8 +3325,10 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
 
     if (ctx->pending_enter_pick) {
         bool p_shift = ctx->pending_enter_shift;
+        bool p_alt = ctx->pending_enter_alt;
         ctx->pending_enter_pick = false;
         ctx->pending_enter_shift = false;
+        ctx->pending_enter_alt = false;
         bool sheet_open = ctx->sheet_revealer && gtk_revealer_get_reveal_child(GTK_REVEALER(ctx->sheet_revealer));
         if (!preserve_scroll && ctx->win && gtk_widget_get_visible(ctx->win)
             && !ctx->in_settings && !ctx->in_shortcuts && !sheet_open
@@ -2701,7 +3336,7 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
             GtkWidget *btn = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, 0));
             CellData *cd = btn ? (CellData *)g_object_get_data(G_OBJECT(btn), "cell_data") : NULL;
             if (cd) {
-                trigger_cell_pick(btn, cd, true, p_shift);
+                trigger_cell_pick(btn, cd, true, p_shift, p_alt);
             }
         }
     }
@@ -2861,7 +3496,7 @@ static void switch_to_page(AppCtx *ctx, const char *name) {
     if (strcmp(name, "snippets") == 0 || strcmp(name, "gifs") == 0) snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
     else if (strcmp(name, "emoji") == 0) snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", EMOJI_CATS[0]);
     if (ctx->in_settings) {
-        emocon_commit_pending_gif_api_draft(ctx);
+        emocon_discard_pending_gif_api_draft(ctx);
         ctx->gif_api_editing = false;
     }
     ctx->in_settings = false;
@@ -2924,6 +3559,7 @@ static void on_search_changed(GtkEditable *ed, gpointer data) {
     gtk_entry_set_icon_from_icon_name(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, has ? "edit-clear-symbolic" : NULL);
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, has);
     snprintf(ctx->query, sizeof(ctx->query), "%s", t ? t : "");
+    emocon_utf8_truncate(ctx->query, sizeof(ctx->query) - 1);
     if (ctx->search_debounce_id) {
         g_source_remove(ctx->search_debounce_id);
         ctx->search_debounce_id = 0;
@@ -2994,7 +3630,7 @@ static void reset_to_default_on_hide(AppCtx *ctx) {
     }
 
     if (was_overlay) {
-        emocon_commit_pending_gif_api_draft(ctx);
+        emocon_discard_pending_gif_api_draft(ctx);
         ctx->gif_api_editing = false;
         if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
         ctx->in_settings = false;
@@ -3025,10 +3661,15 @@ static void reset_to_default_on_hide(AppCtx *ctx) {
     emocon_request_view(ctx, false);
 }
 
-static bool hide_window_to_bg(AppCtx *ctx) {
+static bool hide_window_to_bg_capturing_target(AppCtx *ctx, bool has_preset_token, uint64_t *io_token) {
     if (!ctx || !ctx->running) return false;
     ctx->pending_enter_pick = false;
     ctx->show_generation++;
+    if (ctx->remap_focus_id) {
+        g_source_remove(ctx->remap_focus_id);
+        ctx->remap_focus_id = 0;
+    }
+    ctx->restoring_focus = false;
     if (ctx->post_paste_close_id) {
         g_source_remove(ctx->post_paste_close_id);
         ctx->post_paste_close_id = 0;
@@ -3063,6 +3704,11 @@ static bool hide_window_to_bg(AppCtx *ctx) {
     ctx->bg_trim_id = g_timeout_add_seconds(2, bg_idle_trim_cb, ctx);
     emocon_save_window_geometry(ctx);
     emocon_dismiss_action_sheet(ctx);
+    /* Capture and focus the intended target BEFORE hiding Emocon so Mutter cannot auto-focus
+     * an unrelated background window when the original target disappeared. When caller already
+     * captured a pick-time token (e.g. async online GIF download), preserve it (even 0 or INVALID)! */
+    uint64_t tok = (has_preset_token && io_token) ? *io_token : emocon_bridge_capture_target();
+    if (io_token) *io_token = tok;
     gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
     ctx->search_active = false;
     ctx->esc_cleared_search = false;
@@ -3075,22 +3721,32 @@ static bool hide_window_to_bg(AppCtx *ctx) {
     ctx->pos_applied = false;
     ctx->pos_settled = false;
     ctx->has_init_target = false;
-    bool focused = emocon_bridge_focus_last();
     /* Never abort an in-flight async IBus commit (e.g. XWayland web browser); let restore_prev_cb finish cleanly */
     if (!emocon_ibus_has_pending()) {
         emocon_ibus_restore_sync();
     }
-    return focused;
+    return tok != 0 && tok != EMOCON_TARGET_INVALID;
+}
+
+static bool hide_window_to_bg(AppCtx *ctx) {
+    return hide_window_to_bg_capturing_target(ctx, false, NULL);
 }
 
 void emocon_hide_or_quit(AppCtx *ctx) {
     if (!ctx->running) return;
+#ifndef __APPLE__
     if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
         hide_window_to_bg(ctx);
         return;
     }
+#endif
     ctx->pending_enter_pick = false;
     ctx->show_generation++;
+    if (ctx->remap_focus_id) {
+        g_source_remove(ctx->remap_focus_id);
+        ctx->remap_focus_id = 0;
+    }
+    ctx->restoring_focus = false;
     if (ctx->post_paste_close_id) {
         g_source_remove(ctx->post_paste_close_id);
         ctx->post_paste_close_id = 0;
@@ -3113,6 +3769,17 @@ void emocon_hide_or_quit(AppCtx *ctx) {
 
 #ifdef __linux__
 static void show_window_from_bg(AppCtx *ctx, const char *target_page) {
+    ctx->show_generation++;
+    ctx->clip_fallback_hold = false;
+    if (ctx->remap_focus_id) {
+        g_source_remove(ctx->remap_focus_id);
+        ctx->remap_focus_id = 0;
+    }
+    ctx->restoring_focus = false;
+    if (ctx->clip_fallback_timeout_id) {
+        g_source_remove(ctx->clip_fallback_timeout_id);
+        ctx->clip_fallback_timeout_id = 0;
+    }
     /* Cancel any delayed post-paste auto-close or idle heap trim on re-show */
     if (ctx->post_paste_close_id) {
         g_source_remove(ctx->post_paste_close_id);
@@ -3257,6 +3924,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
     AppCtx *ctx = (AppCtx *)data;
     bool ctrl_held = (state & GDK_CONTROL_MASK) != 0;
     bool shift_held = (state & GDK_SHIFT_MASK) != 0;
+    bool alt_held = (state & GDK_ALT_MASK) != 0;
     bool sheet_open = (ctx->sheet_revealer && gtk_revealer_get_reveal_child(GTK_REVEALER(ctx->sheet_revealer)));
 
     if (ctrl_held && (keyval == GDK_KEY_q || keyval == GDK_KEY_Q)) {
@@ -3382,13 +4050,14 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
         }
     }
 
-    /* Enter / Shift+Enter inserts the currently selected cell (flushing any pending 20ms search debounce) */
+    /* Enter / Shift+Enter / Alt+Enter inserts the currently selected cell (flushing any pending 20ms search debounce) */
     if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
         if (ctx->search_debounce_id) {
             g_source_remove(ctx->search_debounce_id);
             ctx->search_debounce_id = 0;
             ctx->pending_enter_pick = true;
             ctx->pending_enter_shift = shift_held;
+            ctx->pending_enter_alt = alt_held;
             emocon_request_view(ctx, false);
             return TRUE;
         }
@@ -3397,7 +4066,7 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
             GtkWidget *btn = GTK_WIDGET(g_ptr_array_index(ctx->nav_cells, idx));
             CellData *cd = btn ? (CellData *)g_object_get_data(G_OBJECT(btn), "cell_data") : NULL;
             if (cd) {
-                trigger_cell_pick(btn, cd, true, shift_held);
+                trigger_cell_pick(btn, cd, true, shift_held, alt_held);
                 return TRUE;
             }
         }
@@ -3432,17 +4101,22 @@ static void on_css_changed(GFileMonitor *m, GFile *f, GFile *o, GFileMonitorEven
     }
 }
 
-/* Tighten ~/.config/emocon (0700) and config.json (0600) on POSIX so API keys stay owner-only */
+/* Tighten ~/.config/emocon (0700) and config.json (0600) on POSIX without following symlinks */
 static void tighten_config_dir_perms(void) {
 #ifndef _WIN32
-    const char *xdg = g_getenv("XDG_CONFIG_HOME");
-    char *dir = (xdg && *xdg)
-        ? g_build_filename(xdg, "emocon", NULL)
-        : g_build_filename(g_get_home_dir(), ".config", "emocon", NULL);
+    char *dir = host_storage_subdir("XDG_CONFIG_HOME", NULL, ".config", NULL, NULL);
+    if (g_file_test(dir, G_FILE_TEST_IS_SYMLINK)) {
+        g_free(dir);
+        return;
+    }
     g_mkdir_with_parents(dir, 0700);
+    if (g_file_test(dir, G_FILE_TEST_IS_SYMLINK) || !g_file_test(dir, G_FILE_TEST_IS_DIR)) {
+        g_free(dir);
+        return;
+    }
     g_chmod(dir, 0700);
     char *cfg = g_build_filename(dir, "config.json", NULL);
-    if (g_file_test(cfg, G_FILE_TEST_EXISTS)) {
+    if (g_file_test(cfg, G_FILE_TEST_IS_REGULAR) && !g_file_test(cfg, G_FILE_TEST_IS_SYMLINK)) {
         g_chmod(cfg, 0600);
     }
     g_free(cfg);
@@ -3450,7 +4124,1074 @@ static void tighten_config_dir_perms(void) {
 #endif
 }
 
+static char *resolve_self_exe_dir(void) {
+    char *dir = NULL;
+#ifdef __linux__
+    size_t cap = 4096;
+    while (cap <= 65536) {
+        char *buf = (char *)g_malloc(cap);
+        ssize_t n = readlink("/proc/self/exe", buf, cap - 1);
+        if (n < 0) {
+            g_free(buf);
+            break;
+        }
+        if ((size_t)n < cap - 1) {
+            buf[n] = '\0';
+            dir = g_path_get_dirname(buf);
+            g_free(buf);
+            break;
+        }
+        g_free(buf);
+        cap *= 2;
+    }
+#elif defined(_WIN32)
+    DWORD cap = 4096;
+    while (cap <= 32768) {
+        wchar_t *wbuf = (wchar_t *)g_malloc((size_t)cap * sizeof(wchar_t));
+        DWORD wn = GetModuleFileNameW(NULL, wbuf, cap);
+        if (wn == 0) {
+            g_free(wbuf);
+            break;
+        }
+        if (wn < cap) {
+            char *u8 = g_utf16_to_utf8((const gunichar2 *)wbuf, (glong)wn, NULL, NULL, NULL);
+            g_free(wbuf);
+            if (u8) {
+                dir = g_path_get_dirname(u8);
+                g_free(u8);
+            }
+            break;
+        }
+        g_free(wbuf);
+        cap *= 2;
+    }
+#elif defined(__APPLE__)
+    uint32_t sz = 0;
+    _NSGetExecutablePath(NULL, &sz);
+    if (sz > 0 && sz <= 65536) {
+        char *raw = (char *)g_malloc(sz);
+        if (_NSGetExecutablePath(raw, &sz) == 0) {
+            char *resolved = realpath(raw, NULL);
+            dir = g_path_get_dirname(resolved ? resolved : raw);
+            free(resolved);
+        }
+        g_free(raw);
+    }
+#endif
+    return dir;
+}
+
+#ifdef _WIN32
+static HANDLE g_inst_mutex = NULL;
+static HANDLE g_win32_wake_ev = NULL;
+static HANDLE g_win32_quit_ev = NULL;
+static HANDLE g_win32_stop_ev = NULL;
+static HANDLE g_win32_payload_map = NULL;
+static HANDLE g_win32_ipc_thread = NULL;
+
+static void win32_take_wake_payload(char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return;
+    out[0] = '\0';
+    if (!g_win32_payload_map) return;
+    char *view = (char *)MapViewOfFile(g_win32_payload_map, FILE_MAP_ALL_ACCESS, 0, 0, 1024);
+    if (!view) return;
+    view[511] = '\0';
+    snprintf(out, out_cap, "%s", view);
+    view[0] = '\0';
+    UnmapViewOfFile(view);
+}
+
+static gboolean win32_ipc_wake_idle(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || !ctx->running || !ctx->win) return G_SOURCE_REMOVE;
+    char arg[512];
+    win32_take_wake_payload(arg, sizeof(arg));
+
+    bool is_toggle = (arg[0] == '\0' || strcmp(arg, "__toggle__") == 0);
+    bool is_snips = (strcmp(arg, "snippets") == 0);
+    if (is_toggle && gtk_widget_get_visible(ctx->win)) {
+        hide_window_to_bg(ctx);
+        return G_SOURCE_REMOVE;
+    }
+    if (is_snips && gtk_widget_get_visible(ctx->win)
+        && strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
+        hide_window_to_bg(ctx);
+        return G_SOURCE_REMOVE;
+    }
+
+    const char *req_page = NULL;
+    const char *req_query = NULL;
+    char page_buf[32] = {0};
+    if (is_snips) {
+        req_page = "snippets";
+    } else if (strncmp(arg, "page:", 5) == 0) {
+        const char *p = arg + 5;
+        if (strcmp(p, "emoji") == 0 || strcmp(p, "kaomoji") == 0
+            || strcmp(p, "symbols") == 0 || strcmp(p, "gifs") == 0
+            || strcmp(p, "snippets") == 0) {
+            req_page = p;
+        }
+    } else if (strncmp(arg, "query:", 6) == 0) {
+        const char *rest = arg + 6;
+        const char *tab = strchr(rest, '\t');
+        if (tab) {
+            size_t plen = (size_t)(tab - rest);
+            if (plen < sizeof(page_buf)) {
+                memcpy(page_buf, rest, plen);
+                page_buf[plen] = '\0';
+                if (strcmp(page_buf, "emoji") == 0 || strcmp(page_buf, "kaomoji") == 0
+                    || strcmp(page_buf, "symbols") == 0 || strcmp(page_buf, "gifs") == 0
+                    || strcmp(page_buf, "snippets") == 0) {
+                    req_page = page_buf;
+                }
+            }
+            req_query = tab + 1;
+        } else {
+            req_query = rest;
+        }
+    } else if (strcmp(arg, "emoji") == 0 || strcmp(arg, "kaomoji") == 0
+        || strcmp(arg, "symbols") == 0 || strcmp(arg, "gifs") == 0) {
+        req_page = arg;
+    }
+
+    ctx->show_generation++;
+    ctx->clip_fallback_hold = false;
+    if (ctx->clip_fallback_timeout_id) {
+        g_source_remove(ctx->clip_fallback_timeout_id);
+        ctx->clip_fallback_timeout_id = 0;
+    }
+    if (ctx->bg_trim_id) {
+        g_source_remove(ctx->bg_trim_id);
+        ctx->bg_trim_id = 0;
+    }
+    if (req_page && req_page[0]) {
+        switch_to_page(ctx, req_page);
+    }
+    ctx->search_active = true;
+    ctx->esc_cleared_search = false;
+    if (!gtk_widget_get_visible(ctx->win)) {
+        emocon_prepare_show_pos(ctx);
+        gtk_widget_set_visible(ctx->win, TRUE);
+    }
+    gtk_window_present(GTK_WINDOW(ctx->win));
+    if (ctx->search_entry) {
+        if (req_query && req_query[0]) {
+            gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), req_query);
+            gtk_editable_set_position(GTK_EDITABLE(ctx->search_entry), -1);
+        } else {
+            gtk_widget_grab_focus(ctx->search_entry);
+            gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+        }
+    }
+    if (!ctx->tick_id) {
+        ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
+    }
+    if (ctx->view_needs_reload && !ctx->in_settings && !ctx->in_shortcuts) {
+        ctx->view_needs_reload = false;
+        emocon_request_view(ctx, false);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean win32_ipc_quit_idle(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx && ctx->running) {
+        emocon_flush_pending_edit(ctx);
+        emocon_quit(ctx);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static DWORD WINAPI win32_ipc_thread_proc(LPVOID param) {
+    AppCtx *ctx = (AppCtx *)param;
+    HANDLE evs[3] = { g_win32_stop_ev, g_win32_quit_ev, g_win32_wake_ev };
+    for (;;) {
+        DWORD r = WaitForMultipleObjects(3, evs, FALSE, INFINITE);
+        if (r == WAIT_OBJECT_0) {
+            break;
+        } else if (r == WAIT_OBJECT_0 + 1) {
+            g_idle_add(win32_ipc_quit_idle, ctx);
+            break;
+        } else if (r == WAIT_OBJECT_0 + 2) {
+            g_idle_add(win32_ipc_wake_idle, ctx);
+        } else {
+            break;
+        }
+    }
+    return 0;
+}
+
+static void start_win32_ipc_listener(AppCtx *ctx) {
+    if (!ctx || getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return;
+    g_win32_stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_win32_quit_ev = CreateEventW(NULL, FALSE, FALSE, L"Local\\EmoconQuitEvent");
+    g_win32_wake_ev = CreateEventW(NULL, FALSE, FALSE, L"Local\\EmoconWakeEvent");
+    g_win32_payload_map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 1024, L"Local\\EmoconWakePayload");
+    if (g_win32_stop_ev && g_win32_quit_ev && g_win32_wake_ev) {
+        g_win32_ipc_thread = CreateThread(NULL, 0, win32_ipc_thread_proc, ctx, 0, NULL);
+    }
+}
+
+static void stop_win32_ipc_listener(void) {
+    if (g_win32_stop_ev) SetEvent(g_win32_stop_ev);
+    if (g_win32_ipc_thread) {
+        WaitForSingleObject(g_win32_ipc_thread, 500);
+        CloseHandle(g_win32_ipc_thread);
+        g_win32_ipc_thread = NULL;
+    }
+    if (g_win32_payload_map) { CloseHandle(g_win32_payload_map); g_win32_payload_map = NULL; }
+    if (g_win32_wake_ev) { CloseHandle(g_win32_wake_ev); g_win32_wake_ev = NULL; }
+    if (g_win32_quit_ev) { CloseHandle(g_win32_quit_ev); g_win32_quit_ev = NULL; }
+    if (g_win32_stop_ev) { CloseHandle(g_win32_stop_ev); g_win32_stop_ev = NULL; }
+}
+#else
+static int g_inst_lock_fd = -1;
+static int g_legacy_lock_fd = -1;
+#ifdef __linux__
+static GDBusConnection *g_early_dbus_bus = NULL;
+static const char EMOCON_INST_BUS[] = "io.github.reneromero08.Emocon.Instance";
+#endif
+#endif
+
+static void release_instance_lock(void) {
+#ifdef _WIN32
+    if (g_inst_mutex) {
+        CloseHandle(g_inst_mutex);
+        g_inst_mutex = NULL;
+    }
+#else
+#ifdef __linux__
+    if (g_early_dbus_bus) {
+        GVariant *rel = g_dbus_connection_call_sync(
+            g_early_dbus_bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "ReleaseName", g_variant_new("(s)", EMOCON_INST_BUS),
+            G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 200, NULL, NULL);
+        if (rel) g_variant_unref(rel);
+        g_object_unref(g_early_dbus_bus);
+        g_early_dbus_bus = NULL;
+    }
+#endif
+    if (g_legacy_lock_fd >= 0) {
+        close(g_legacy_lock_fd);
+        g_legacy_lock_fd = -1;
+    }
+    if (g_inst_lock_fd >= 0) {
+        close(g_inst_lock_fd);
+        g_inst_lock_fd = -1;
+    }
+#endif
+}
+
+void emocon_host_release_instance_lock(void) {
+    release_instance_lock();
+}
+
+/* Returns: 1 = reserved (or no session bus), 0 = busy (another owner exists), 2 = ambiguous bus error (fail closed). */
+uint64_t emocon_host_reserve_dbus_instance(void) {
+#ifdef __linux__
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 1;
+    if (g_early_dbus_bus && !g_dbus_connection_is_closed(g_early_dbus_bus)) return 1;
+    if (g_early_dbus_bus) {
+        g_object_unref(g_early_dbus_bus);
+        g_early_dbus_bus = NULL;
+    }
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus) return 1;
+    GError *err = NULL;
+    GVariant *rn = g_dbus_connection_call_sync(
+        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "RequestName", g_variant_new("(su)", EMOCON_INST_BUS, (guint32)0x4),
+        G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 300, NULL, &err);
+    if (err) {
+        g_error_free(err);
+        g_object_unref(bus);
+        return 2;
+    }
+    guint32 reply = 0;
+    if (rn) {
+        g_variant_get(rn, "(u)", &reply);
+        g_variant_unref(rn);
+    }
+    if (reply != 1 && reply != 4) {
+        g_object_unref(bus);
+        return 0;
+    }
+    g_early_dbus_bus = bus;
+    return 1;
+#else
+    return 1;
+#endif
+}
+
+#ifdef __linux__
+static bool read_small_proc_file(const char *path, char *buf, size_t cap, ssize_t *out_len) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    ssize_t total = 0;
+    while (total < (ssize_t)(cap - 1)) {
+        ssize_t n = read(fd, buf + total, (size_t)((ssize_t)(cap - 1) - total));
+        if (n <= 0) break;
+        total += n;
+    }
+    close(fd);
+    buf[total] = '\0';
+    if (out_len) *out_len = total;
+    return total > 0;
+}
+
+static bool paths_same_canonical(const char *a, const char *b) {
+    if (!a || !*a || !b || !*b) return false;
+    char *ra = realpath(a, NULL);
+    char *rb = realpath(b, NULL);
+    const char *pa = ra ? ra : a;
+    const char *pb = rb ? rb : b;
+    size_t la = strlen(pa), lb = strlen(pb);
+    while (la > 1 && pa[la - 1] == '/') la--;
+    while (lb > 1 && pb[lb - 1] == '/') lb--;
+    bool eq = (la == lb && memcmp(pa, pb, la) == 0);
+    free(ra);
+    free(rb);
+    return eq;
+}
+
+static bool proc_uses_same_profile_cfg(pid_t pid, const char *target_cfg_dir) {
+    char pbuf[64];
+    snprintf(pbuf, sizeof(pbuf), "/proc/%ld/comm", (long)pid);
+    char comm[64];
+    if (!read_small_proc_file(pbuf, comm, sizeof(comm), NULL)) return false;
+    size_t clen = strlen(comm);
+    while (clen > 0 && (comm[clen - 1] == '\n' || comm[clen - 1] == '\r')) comm[--clen] = '\0';
+    bool is_emocon = (strcmp(comm, "emocon-blood") == 0 || strcmp(comm, "emocon") == 0);
+    if (!is_emocon) {
+        char exe_link[PATH_MAX];
+        snprintf(pbuf, sizeof(pbuf), "/proc/%ld/exe", (long)pid);
+        ssize_t n = readlink(pbuf, exe_link, sizeof(exe_link) - 1);
+        if (n > 0) {
+            exe_link[n] = '\0';
+            if (n > 10 && strcmp(exe_link + n - 10, " (deleted)") == 0) {
+                exe_link[n - 10] = '\0';
+            }
+            const char *slash = strrchr(exe_link, '/');
+            const char *base = slash ? (slash + 1) : exe_link;
+            is_emocon = (strcmp(base, "emocon-blood") == 0 || strcmp(base, "emocon") == 0);
+        }
+    }
+    if (!is_emocon) return false;
+
+    snprintf(pbuf, sizeof(pbuf), "/proc/%ld/environ", (long)pid);
+    char *env_buf = (char *)g_malloc(65536);
+    ssize_t elen = 0;
+    bool got = read_small_proc_file(pbuf, env_buf, 65536, &elen);
+    if (!got) {
+        g_free(env_buf);
+        return false;
+    }
+    const char *xdg_cfg = NULL;
+    const char *home_v = NULL;
+    bool skip_selftest = false;
+    for (ssize_t off = 0; off < elen; ) {
+        const char *entry = env_buf + off;
+        size_t sl = strlen(entry);
+        if (strncmp(entry, "XDG_CONFIG_HOME=", 16) == 0) xdg_cfg = entry + 16;
+        else if (strncmp(entry, "HOME=", 5) == 0) home_v = entry + 5;
+        else if (strncmp(entry, "EMOCON_SELFTEST=", 16) == 0 && entry[16] != '\0') skip_selftest = true;
+        else if (strncmp(entry, "EMOCON_NO_SINGLE_INSTANCE=", 26) == 0 && entry[26] != '\0') skip_selftest = true;
+        off += (ssize_t)sl + 1;
+    }
+    bool same = false;
+    if (!skip_selftest) {
+        char other_cfg[PATH_MAX];
+        other_cfg[0] = '\0';
+        if (xdg_cfg && xdg_cfg[0] == '/') {
+            snprintf(other_cfg, sizeof(other_cfg), "%s/emocon", xdg_cfg);
+        } else if (home_v && home_v[0] == '/') {
+            snprintf(other_cfg, sizeof(other_cfg), "%s/.config/emocon", home_v);
+        }
+        if (other_cfg[0]) {
+            same = paths_same_canonical(other_cfg, target_cfg_dir);
+        }
+    }
+    g_free(env_buf);
+    return same;
+}
+#endif
+
+/* Returns 1 if an incompatible older Emocon resident (legacy cache_dir/instance.lock or pre-lock process)
+ * is actively using the same profile config_dir; 2 on legacy lock inspection/creation error; 0 if clear. */
+uint64_t emocon_host_check_profile_conflicts(
+    const uint8_t *cfg_dir, size_t cfg_dir_len,
+    const uint8_t *legacy_lock_path, size_t legacy_lock_len)
+{
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 0;
+#ifndef _WIN32
+    if (legacy_lock_path && legacy_lock_len > 0) {
+        char *lp = g_strndup((const char *)legacy_lock_path, legacy_lock_len);
+        char *dir = g_path_get_dirname(lp);
+        if (dir && dir[0] && g_mkdir_with_parents(dir, 0700) != 0) {
+            g_free(dir);
+            g_free(lp);
+            return 2;
+        }
+        g_free(dir);
+        int open_flags = O_RDWR | O_CREAT | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+        open_flags |= O_NOFOLLOW;
+#endif
+        int fd = open(lp, open_flags, 0600);
+        g_free(lp);
+        if (fd < 0) {
+            return 2;
+        }
+        /* Skip when legacy_lock_path resolves to the EXACT SAME inode as our already-held
+         * g_inst_lock_fd (e.g. XDG_CONFIG_HOME == XDG_CACHE_HOME or symlinked roots)! */
+        bool same_inode = false;
+        if (g_inst_lock_fd >= 0) {
+            struct stat st_cur, st_leg;
+            if (fstat(g_inst_lock_fd, &st_cur) != 0 || fstat(fd, &st_leg) != 0) {
+                close(fd);
+                return 2;
+            }
+            if (st_cur.st_dev == st_leg.st_dev && st_cur.st_ino == st_leg.st_ino) {
+                same_inode = true;
+            }
+        }
+        if (!same_inode) {
+            if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+                int saved = errno;
+                close(fd);
+                if (saved == EWOULDBLOCK || saved == EAGAIN) return 1;
+                return 2;
+            }
+            /* Keep any distinct legacy cache lock held for the FULL process lifetime so
+             * an older cache-lock-only Emocon cannot start concurrently alongside us! */
+            if (g_legacy_lock_fd >= 0) close(g_legacy_lock_fd);
+            g_legacy_lock_fd = fd;
+        } else {
+            close(fd);
+        }
+    }
+#endif
+#ifdef __linux__
+    if (cfg_dir && cfg_dir_len > 0) {
+        char *target_cfg = g_strndup((const char *)cfg_dir, cfg_dir_len);
+        struct stat self_exe_st;
+        bool has_self_exe = (stat("/proc/self/exe", &self_exe_st) == 0);
+        DIR *dp = opendir("/proc");
+        if (dp) {
+            uid_t my_uid = getuid();
+            pid_t my_pid = getpid();
+            struct dirent *de;
+            while ((de = readdir(dp)) != NULL) {
+                if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+                char *endp = NULL;
+                long lpid = strtol(de->d_name, &endp, 10);
+                if (!endp || *endp != '\0' || lpid <= 0 || (pid_t)lpid == my_pid) continue;
+                char dir_p[64];
+                snprintf(dir_p, sizeof(dir_p), "/proc/%ld", lpid);
+                struct stat st;
+                if (stat(dir_p, &st) != 0 || st.st_uid != my_uid) continue;
+                /* Any other process running the EXACT SAME lock-aware binary inode cannot mutate
+                 * profile state without holding instance.lock (which we already hold), so skip
+                 * transient forwarding launches while still blocking incompatible older binaries. */
+                if (has_self_exe) {
+                    char exe_p[80];
+                    struct stat other_exe_st;
+                    snprintf(exe_p, sizeof(exe_p), "/proc/%ld/exe", lpid);
+                    if (stat(exe_p, &other_exe_st) == 0
+                        && other_exe_st.st_dev == self_exe_st.st_dev
+                        && other_exe_st.st_ino == self_exe_st.st_ino) {
+                        continue;
+                    }
+                }
+                if (proc_uses_same_profile_cfg((pid_t)lpid, target_cfg)) {
+                    closedir(dp);
+                    g_free(target_cfg);
+                    return 1;
+                }
+            }
+            closedir(dp);
+        }
+        g_free(target_cfg);
+    }
+#else
+    (void)cfg_dir; (void)cfg_dir_len;
+#endif
+    return 0;
+}
+
+/* Returns: 1 = lock is free/absent within timeout_ms, 0 = still held after timeout_ms, 2 = error. */
+uint64_t emocon_host_wait_lock_released(
+    const uint8_t *lock_path, size_t lock_path_len, uint64_t timeout_ms)
+{
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 1;
+    uint64_t waited = 0;
+#ifdef _WIN32
+    (void)lock_path; (void)lock_path_len;
+    for (;;) {
+        HANDLE h = CreateMutexW(NULL, FALSE, L"Local\\EmoconSingleInstance");
+        if (!h) return 2;
+        bool busy = (GetLastError() == ERROR_ALREADY_EXISTS);
+        CloseHandle(h);
+        if (!busy) return 1;
+        if (waited >= timeout_ms) return 0;
+        Sleep(25);
+        waited += 25;
+    }
+#else
+    if (!lock_path || lock_path_len == 0) return 2;
+    char *p = g_strndup((const char *)lock_path, lock_path_len);
+    for (;;) {
+        int fd = open(p, O_RDWR | O_CLOEXEC);
+        if (fd < 0) {
+            int saved = errno;
+            g_free(p);
+            return (saved == ENOENT) ? 1 : 2;
+        }
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            close(fd);
+            g_free(p);
+            return 1;
+        }
+        int saved = errno;
+        close(fd);
+        if (saved != EWOULDBLOCK && saved != EAGAIN) {
+            g_free(p);
+            return 2;
+        }
+        if (waited >= timeout_ms) {
+            g_free(p);
+            return 0;
+        }
+        g_usleep(25000);
+        waited += 25;
+    }
+#endif
+}
+
+/* Returns: 1 = acquired, 0 = busy (held by another instance), 2 = error (fail closed). */
+uint64_t emocon_host_acquire_instance_lock(const uint8_t *lock_path, size_t lock_path_len) {
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 1;
+#ifdef _WIN32
+    (void)lock_path; (void)lock_path_len;
+    if (g_inst_mutex) return 1;
+    HANDLE h = CreateMutexW(NULL, FALSE, L"Local\\EmoconSingleInstance");
+    if (!h) return 2;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(h);
+        return 0;
+    }
+    g_inst_mutex = h;
+    return 1;
+#else
+    if (g_inst_lock_fd >= 0) return 1;
+    if (!lock_path || lock_path_len == 0) return 2;
+    char *p = g_strndup((const char *)lock_path, lock_path_len);
+    char *parent = g_path_get_dirname(p);
+    if (parent && *parent && g_mkdir_with_parents(parent, 0700) != 0) {
+        g_free(parent);
+        g_free(p);
+        return 2;
+    }
+    g_free(parent);
+    int fd = open(p, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    g_free(p);
+    if (fd < 0) return 2;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int saved_err = errno;
+        close(fd);
+        return (saved_err == EWOULDBLOCK || saved_err == EAGAIN) ? 0 : 2;
+    }
+    g_inst_lock_fd = fd;
+    return 1;
+#endif
+}
+
 /* ---- FFI entry points driven by Blood's main loop ---- */
+
+#ifdef __linux__
+static const char EMOCON_INST_PATH[] = "/io/github/reneromero08/Emocon/Instance";
+static const char EMOCON_INST_IFACE[] = "io.github.reneromero08.Emocon.Instance";
+static const char EMOCON_INST_XML[] =
+    "<node>"
+    "  <interface name='io.github.reneromero08.Emocon.Instance'>"
+    "    <method name='Activate'>"
+    "      <arg type='s' name='arg' direction='in'/>"
+    "      <arg type='b' name='ok' direction='out'/>"
+    "    </method>"
+    "  </interface>"
+    "</node>";
+
+static void show_and_focus_page(AppCtx *ctx, const char *page, const char *query_opt) {
+    if (!ctx || !ctx->running || !ctx->win) return;
+    const char *tgt = (page && page[0]) ? page : NULL;
+    if (gtk_widget_get_visible(ctx->win)) {
+        if (tgt) switch_to_page(ctx, tgt);
+        ctx->search_active = true;
+        ctx->esc_cleared_search = false;
+        gtk_window_present(GTK_WINDOW(ctx->win));
+        if (ctx->search_entry) {
+            gtk_widget_grab_focus(ctx->search_entry);
+            gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+        }
+        if (ctx->xid) {
+            emocon_x11_set_accept_input(ctx->xid, true);
+            emocon_x11_activate_window(ctx->xid, 0);
+        }
+    } else {
+        show_window_from_bg(ctx, tgt);
+    }
+    if (query_opt && query_opt[0] && ctx->search_entry) {
+        gtk_editable_set_text(GTK_EDITABLE(ctx->search_entry), query_opt);
+        gtk_editable_set_position(GTK_EDITABLE(ctx->search_entry), -1);
+    }
+}
+
+static bool self_matches_install_dir(const char *target_dir) {
+    if (!target_dir || !*target_dir) return false;
+    char *self_dir = resolve_self_exe_dir();
+    if (!self_dir) return false;
+    char *self_real = realpath(self_dir, NULL);
+    char *tgt_real = realpath(target_dir, NULL);
+    const char *s = self_real ? self_real : self_dir;
+    const char *t = tgt_real ? tgt_real : target_dir;
+    size_t tlen = strlen(t);
+    while (tlen > 1 && t[tlen - 1] == '/') tlen--;
+    bool match = (strncmp(s, t, tlen) == 0 && (s[tlen] == '\0' || s[tlen] == '/'));
+    free(self_real);
+    free(tgt_real);
+    g_free(self_dir);
+    return match;
+}
+
+static void on_instance_dbus_call(
+    GDBusConnection *conn, const gchar *sender, const gchar *obj_path,
+    const gchar *iface_name, const gchar *method_name, GVariant *params,
+    GDBusMethodInvocation *inv, gpointer user_data)
+{
+    (void)conn; (void)sender; (void)obj_path; (void)iface_name;
+    AppCtx *ctx = (AppCtx *)user_data;
+    if (strcmp(method_name, "Activate") == 0) {
+        const char *arg = "";
+        g_variant_get(params, "(&s)", &arg);
+        if (ctx && ctx->running) {
+            if (strcmp(arg, "__quit__") == 0) {
+                emocon_flush_pending_edit(ctx);
+                emocon_quit(ctx);
+                g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", TRUE));
+                return;
+            }
+            if (strncmp(arg, "quit_dir:", 9) == 0) {
+                if (self_matches_install_dir(arg + 9)) {
+                    emocon_flush_pending_edit(ctx);
+                    emocon_quit(ctx);
+                    g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", TRUE));
+                } else {
+                    g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", FALSE));
+                }
+                return;
+            }
+            if (strcmp(arg, "snippets") == 0) {
+                on_sigusr2_snips(ctx);
+            } else if (strncmp(arg, "page:", 5) == 0) {
+                const char *p = arg + 5;
+                if (strcmp(p, "emoji") == 0 || strcmp(p, "kaomoji") == 0
+                    || strcmp(p, "symbols") == 0 || strcmp(p, "gifs") == 0
+                    || strcmp(p, "snippets") == 0) {
+                    show_and_focus_page(ctx, p, NULL);
+                } else {
+                    on_sigusr1_toggle(ctx);
+                }
+            } else if (strncmp(arg, "query:", 6) == 0) {
+                const char *rest = arg + 6;
+                const char *tab = strchr(rest, '\t');
+                if (tab) {
+                    char *pg = g_strndup(rest, (gsize)(tab - rest));
+                    show_and_focus_page(ctx, pg, tab + 1);
+                    g_free(pg);
+                } else {
+                    show_and_focus_page(ctx, NULL, rest);
+                }
+            } else if (strcmp(arg, "emoji") == 0 || strcmp(arg, "kaomoji") == 0
+                    || strcmp(arg, "symbols") == 0 || strcmp(arg, "gifs") == 0) {
+                show_and_focus_page(ctx, arg, NULL);
+            } else {
+                on_sigusr1_toggle(ctx);
+            }
+            g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", TRUE));
+            return;
+        }
+        g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", FALSE));
+        return;
+    }
+    g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", FALSE));
+}
+
+static const GDBusInterfaceVTable EMOCON_INST_VTABLE = {
+    on_instance_dbus_call, NULL, NULL, { 0 }
+};
+
+/* Returns false when a live session bus reports another owner already holds EMOCON_INST_BUS. */
+static bool register_single_instance_dbus(AppCtx *ctx) {
+    if (!ctx || getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return true;
+    GDBusConnection *bus = NULL;
+    bool already_owned = false;
+    if (g_early_dbus_bus && !g_dbus_connection_is_closed(g_early_dbus_bus)) {
+        bus = g_early_dbus_bus;
+        g_early_dbus_bus = NULL;
+        already_owned = true;
+    } else {
+        if (g_early_dbus_bus) {
+            g_object_unref(g_early_dbus_bus);
+            g_early_dbus_bus = NULL;
+        }
+        bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+        if (!bus) return true;
+    }
+    GDBusNodeInfo *node = g_dbus_node_info_new_for_xml(EMOCON_INST_XML, NULL);
+    if (!node) {
+        if (already_owned) {
+            GVariant *rel = g_dbus_connection_call_sync(
+                bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                "ReleaseName", g_variant_new("(s)", EMOCON_INST_BUS),
+                G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 200, NULL, NULL);
+            if (rel) g_variant_unref(rel);
+        }
+        g_object_unref(bus);
+        return true;
+    }
+    ctx->dbus_reg_id = g_dbus_connection_register_object(
+        bus, EMOCON_INST_PATH, node->interfaces[0], &EMOCON_INST_VTABLE, ctx, NULL, NULL);
+    g_dbus_node_info_unref(node);
+    if (!ctx->dbus_reg_id) {
+        if (already_owned) {
+            GVariant *rel = g_dbus_connection_call_sync(
+                bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                "ReleaseName", g_variant_new("(s)", EMOCON_INST_BUS),
+                G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 200, NULL, NULL);
+            if (rel) g_variant_unref(rel);
+        }
+        g_object_unref(bus);
+        return true;
+    }
+    if (!already_owned) {
+        /* Synchronously claim the session bus name with DBUS_NAME_FLAG_DO_NOT_QUEUE (0x4). */
+        GError *err = NULL;
+        GVariant *rn = g_dbus_connection_call_sync(
+            bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "RequestName", g_variant_new("(su)", EMOCON_INST_BUS, (guint32)0x4),
+            G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 300, NULL, &err);
+        if (err) {
+            g_error_free(err);
+            g_dbus_connection_unregister_object(bus, ctx->dbus_reg_id);
+            ctx->dbus_reg_id = 0;
+            g_object_unref(bus);
+            return false;
+        }
+        guint32 reply = 0;
+        if (rn) {
+            g_variant_get(rn, "(u)", &reply);
+            g_variant_unref(rn);
+        }
+        if (reply != 1 && reply != 4) {
+            g_dbus_connection_unregister_object(bus, ctx->dbus_reg_id);
+            ctx->dbus_reg_id = 0;
+            g_object_unref(bus);
+            return false;
+        }
+    }
+    ctx->dbus_bus = bus;
+    return true;
+}
+#endif
+
+uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
+#ifdef __linux__
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 0;
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus) return 0;
+    char *raw_s = (arg && arg_len > 0) ? g_strndup((const char *)arg, arg_len) : g_strdup("");
+    bool retry = false;
+    const char *send_s = raw_s;
+    if (strncmp(raw_s, "__retry__:", 10) == 0) {
+        retry = true;
+        send_s = raw_s + 10;
+    }
+    int attempts = retry ? 20 : 1;
+    gboolean ok = FALSE;
+    for (int i = 0; i < attempts; i++) {
+        GError *err = NULL;
+        GVariant *res = g_dbus_connection_call_sync(
+            bus, EMOCON_INST_BUS, EMOCON_INST_PATH, EMOCON_INST_IFACE, "Activate",
+            g_variant_new("(s)", send_s), G_VARIANT_TYPE("(b)"),
+            G_DBUS_CALL_FLAGS_NO_AUTO_START, 350, NULL, &err);
+        if (!err && res) {
+            g_variant_get(res, "(b)", &ok);
+            g_variant_unref(res);
+            break;
+        }
+        bool retryable = false;
+        if (err) {
+            /* Only retry while cold-starting owner has not registered its D-Bus name/object yet;
+             * NEVER retry on timeout (owner may already have processed a toggle!). */
+            retryable = g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN)
+                || g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER)
+                || g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT)
+                || g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD);
+            g_error_free(err);
+        }
+        if (!retryable) break;
+        if (i + 1 < attempts) g_usleep(50000);
+    }
+    g_free(raw_s);
+    g_object_unref(bus);
+    return ok ? 1 : 0;
+#elif defined(_WIN32)
+    if (getenv("EMOCON_SELFTEST") || getenv("EMOCON_NO_SINGLE_INSTANCE")) return 0;
+    char *raw_s = (arg && arg_len > 0) ? g_strndup((const char *)arg, arg_len) : g_strdup("");
+    bool retry = false;
+    const char *send_s = raw_s;
+    if (strncmp(raw_s, "__retry__:", 10) == 0) {
+        retry = true;
+        send_s = raw_s + 10;
+    }
+    if (strncmp(send_s, "quit_dir:", 9) == 0) {
+        /* Scoped --quit-dir verification is not yet implemented on Windows; never quit an unrelated install. */
+        g_free(raw_s);
+        return 0;
+    }
+    bool is_quit = (strcmp(send_s, "__quit__") == 0);
+    const wchar_t *ev_name = is_quit ? L"Local\\EmoconQuitEvent" : L"Local\\EmoconWakeEvent";
+    int attempts = retry ? 20 : 1;
+    HANDLE ev = NULL;
+    for (int i = 0; i < attempts; i++) {
+        ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, ev_name);
+        if (ev) break;
+        if (i + 1 < attempts) Sleep(50);
+    }
+    bool ok = false;
+    if (ev) {
+        if (!is_quit) {
+            HANDLE fm = OpenFileMappingW(FILE_MAP_WRITE, FALSE, L"Local\\EmoconWakePayload");
+            if (fm) {
+                char *view = (char *)MapViewOfFile(fm, FILE_MAP_WRITE, 0, 0, 1024);
+                if (view) {
+                    size_t n = strlen(send_s);
+                    if (n >= 512) n = 511;
+                    if (n > 0) memcpy(view, send_s, n);
+                    view[n] = '\0';
+                    UnmapViewOfFile(view);
+                }
+                CloseHandle(fm);
+            }
+        }
+        ok = SetEvent(ev) != 0;
+        CloseHandle(ev);
+    }
+    g_free(raw_s);
+    return ok ? 1 : 0;
+#else
+    (void)arg; (void)arg_len;
+    return 0;
+#endif
+}
+
+/* Returns bitmask: bit 0 = text-input-v3 available, bit 1 = virtual keyboard paste available,
+ * bit 2 = legacy bridge Ping() responded without Capabilities() (reload GNOME Shell to verify),
+ * bit 3 = ProtocolVersion() >= 2 verified (target-aware bridge),
+ * bit 4 = outdated v1 bridge (Capabilities() present but ProtocolVersion() < 2 / absent). */
+uint64_t emocon_host_check_bridge_ready(void) {
+#ifdef __linux__
+    if (!getenv("WAYLAND_DISPLAY")) return 0;
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!bus) return 0;
+    GError *err = NULL;
+    GVariant *caps = g_dbus_connection_call_sync(
+        bus, "io.github.reneromero08.Emocon.Bridge",
+        "/io/github/reneromero08/Emocon/Bridge",
+        "io.github.reneromero08.Emocon.Bridge",
+        "Capabilities", NULL, G_VARIANT_TYPE("(bb)"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 300, NULL, &err);
+    if (!err && caps) {
+        gboolean has_im = FALSE, has_seat = FALSE;
+        g_variant_get(caps, "(bb)", &has_im, &has_seat);
+        g_variant_unref(caps);
+        uint64_t bits = (has_im ? 1ULL : 0ULL) | (has_seat ? 2ULL : 0ULL);
+        GError *verr = NULL;
+        GVariant *pv = g_dbus_connection_call_sync(
+            bus, "io.github.reneromero08.Emocon.Bridge",
+            "/io/github/reneromero08/Emocon/Bridge",
+            "io.github.reneromero08.Emocon.Bridge",
+            "ProtocolVersion", NULL, G_VARIANT_TYPE("(u)"),
+            G_DBUS_CALL_FLAGS_NO_AUTO_START, 200, NULL, &verr);
+        if (!verr && pv) {
+            guint32 ver = 0;
+            g_variant_get(pv, "(u)", &ver);
+            g_variant_unref(pv);
+            if (ver >= 2) bits |= 8ULL;
+            else bits |= 16ULL;
+        } else {
+            if (verr) g_error_free(verr);
+            bits |= 16ULL;
+        }
+        g_object_unref(bus);
+        return bits;
+    }
+    if (err) g_error_free(err);
+    err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        bus, "io.github.reneromero08.Emocon.Bridge",
+        "/io/github/reneromero08/Emocon/Bridge",
+        "io.github.reneromero08.Emocon.Bridge",
+        "Ping", NULL, G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 300, NULL, &err);
+    g_object_unref(bus);
+    if (err) {
+        g_error_free(err);
+        return 0;
+    }
+    gboolean ok = FALSE;
+    if (res) {
+        g_variant_get(res, "(b)", &ok);
+        g_variant_unref(res);
+    }
+    /* Legacy Ping() does not prove text-input-v3 or virtual-keyboard availability; report bit 2 only. */
+    return ok ? 4ULL : 0ULL;
+#else
+    return 0;
+#endif
+}
+
+uint64_t emocon_host_hotkey_status(void) {
+    int st = emocon_bridge_hotkey_status();
+    return st > 0 ? (uint64_t)st : 0ULL;
+}
+
+uint64_t emocon_host_check_ibus_ready(void) {
+    return emocon_ibus_probe_readonly() ? 1 : 0;
+}
+
+uint64_t emocon_host_check_wayland_vk_ready(void) {
+    return emocon_bridge_wayland_vk_ready() ? 1 : 0;
+}
+
+uint64_t emocon_host_platform_id(void) {
+#ifdef _WIN32
+    return 1;
+#elif defined(__APPLE__)
+    return 2;
+#else
+    return 0;
+#endif
+}
+
+typedef struct {
+    const uint8_t *data;
+    size_t len;
+    size_t off;
+} EmoconPngMem;
+
+static void emocon_png_read_fn(png_structp png_ptr, png_bytep out, png_size_t count) {
+    EmoconPngMem *m = (EmoconPngMem *)png_get_io_ptr(png_ptr);
+    if (!m || count > m->len - m->off) {
+        png_error(png_ptr, "unexpected EOF");
+        return;
+    }
+    memcpy(out, m->data + m->off, count);
+    m->off += count;
+}
+
+static void emocon_png_error_fn(png_structp png_ptr, png_const_charp msg) {
+    (void)msg;
+    longjmp(png_jmpbuf(png_ptr), 1);
+}
+
+static void emocon_png_warn_fn(png_structp png_ptr, png_const_charp msg) {
+    (void)png_ptr;
+    (void)msg;
+}
+
+/* Bounded genuine direct-libpng streaming decoder verification (P2-C):
+ * verifies signature, chunk CRCs (critical & ancillary), IHDR limits (1..=16384),
+ * full zlib/DEFLATE Huffman & stored decompression, exact Adler-32 checksum, and IEND
+ * while allocating only a single scanline buffer (bounded memory, zero subprocess/Glycin).
+ * Returns packed ((uint64_t)width << 32) | (uint64_t)height on valid decode, or 0 on any failure. */
+uint64_t emocon_host_verify_png(const uint8_t *data, size_t len) {
+    if (!data || len < 33 || len > (50U * 1024U * 1024U)) return 0;
+    if (png_sig_cmp(data, 0, 8) != 0) return 0;
+
+    png_structp png_ptr = png_create_read_struct(
+        PNG_LIBPNG_VER_STRING, NULL, emocon_png_error_fn, emocon_png_warn_fn);
+    if (!png_ptr) return 0;
+    png_infop info_ptr = png_create_info_struct(png_ptr);
+    if (!info_ptr) {
+        png_destroy_read_struct(&png_ptr, NULL, NULL);
+        return 0;
+    }
+
+    uint8_t * volatile row_buf = NULL;
+    volatile uint64_t packed = 0;
+
+    if (setjmp(png_jmpbuf(png_ptr)) != 0) {
+        free(row_buf);
+        png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+        return 0;
+    }
+
+    png_set_user_limits(png_ptr, 16384U, 16384U);
+    png_set_chunk_cache_max(png_ptr, 1000U);
+    png_set_chunk_malloc_max(png_ptr, 8U * 1024U * 1024U);
+    png_set_crc_action(png_ptr, PNG_CRC_ERROR_QUIT, PNG_CRC_ERROR_QUIT);
+#ifdef PNG_BENIGN_ERRORS_SUPPORTED
+    png_set_benign_errors(png_ptr, 0);
+#endif
+
+    EmoconPngMem mem = { data, len, 0 };
+    png_set_read_fn(png_ptr, &mem, emocon_png_read_fn);
+    png_read_info(png_ptr, info_ptr);
+
+    png_uint_32 w = png_get_image_width(png_ptr, info_ptr);
+    png_uint_32 h = png_get_image_height(png_ptr, info_ptr);
+    if (w == 0 || w > 16384U || h == 0 || h > 16384U) {
+        png_error(png_ptr, "invalid dimensions");
+    }
+
+    int passes = png_set_interlace_handling(png_ptr);
+    png_read_update_info(png_ptr, info_ptr);
+    size_t rowbytes = png_get_rowbytes(png_ptr, info_ptr);
+    if (rowbytes == 0 || rowbytes > (1024U * 1024U)) {
+        png_error(png_ptr, "invalid rowbytes");
+    }
+
+    row_buf = (uint8_t *)malloc(rowbytes);
+    if (!row_buf) {
+        png_error(png_ptr, "oom");
+    }
+    for (int p = 0; p < passes; p++) {
+        for (png_uint_32 y = 0; y < h; y++) {
+            png_read_row(png_ptr, row_buf, NULL);
+        }
+    }
+    png_read_end(png_ptr, NULL);
+
+    if (mem.off == len) {
+        packed = (((uint64_t)w) << 32) | (uint64_t)h;
+    }
+
+    free(row_buf);
+    png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
+    return packed;
+}
+
+uint64_t emocon_host_exe_dir(uint8_t *out, size_t out_cap) {
+    char *dir = resolve_self_exe_dir();
+    if (!dir) return 0;
+    size_t len = strlen(dir);
+    if (out && len <= out_cap) {
+        memcpy(out, dir, len);
+    }
+    g_free(dir);
+    return (uint64_t)len;
+}
 
 uint64_t emocon_host_open(
     const uint8_t *css_path, size_t css_path_len,
@@ -3459,12 +5200,26 @@ uint64_t emocon_host_open(
     const uint8_t *config_kv, size_t config_kv_len)
 {
     tighten_config_dir_perms();
+#ifdef _WIN32
+    /* When double-clicked from Explorer, Windows spawns a dedicated console for us.
+     * Detach it so no black CMD window appears behind Emocon, while keeping output in PowerShell/cmd. */
+    {
+        DWORD pids[2];
+        if (GetConsoleProcessList(pids, 2) == 1) {
+            FreeConsole();
+        }
+    }
+#endif
 #ifdef __linux__
     if (getenv("DISPLAY")) {
         setenv("GDK_BACKEND", "x11", 0);
         unsetenv("EGL_PLATFORM");
     }
 #endif
+    /* Establish verified GTK application / Wayland app_id / X11 WM_CLASS identity BEFORE adw_init()
+     * so GNOME Shell recognizes Emocon strictly by app identity rather than window title. */
+    g_set_prgname("io.github.reneromero08.Emocon");
+    g_set_application_name("Emocon");
     adw_init();
 
     AppCtx *ctx = g_new0(AppCtx, 1);
@@ -3614,7 +5369,7 @@ uint64_t emocon_host_open(
 
     /* Search entry */
     ctx->search_entry = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), "Search emojis, GIFs, symbols, snips");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), "Search (e.g. laugh, fire, shrug)");
     gtk_entry_set_icon_from_icon_name(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_PRIMARY, "edit-find-symbolic");
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_PRIMARY, FALSE);
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, TRUE);
@@ -3689,7 +5444,24 @@ uint64_t emocon_host_open(
     /* Footer + corner resize grip */
     GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(footer, "emocon-footer");
-    ctx->footer_label = gtk_label_new("Ctrl+Arrows to move · Enter to pick · Right-click for more");
+    const char *init_footer = "Ctrl+Arrows to move · Enter to pick · Right-click for more";
+    if (ctx->config_read_only && ctx->config_recovery_msg && ctx->config_recovery_msg[0]) {
+        init_footer = ctx->config_recovery_msg;
+    } else if (ctx->clip_index_damaged && ctx->gif_index_damaged) {
+        init_footer = "Clipboard & GIF indexes need repair (existing files are safe). Rebuild in Settings → System.";
+    } else if (ctx->clip_index_damaged) {
+        init_footer = "Clipboard history is paused because its index needs repair. Your existing copies are safe. Rebuild in Settings → System.";
+    } else if (ctx->gif_index_damaged) {
+        init_footer = "GIF Vault index needs repair. Your saved GIFs are safe. Rebuild in Settings → System.";
+    }
+#ifdef __linux__
+    else if (ctx->gnome_login_tip_ok && !ctx->gnome_login_tip_seen && !ctx->config_read_only) {
+        init_footer = "Log out & back in once for GNOME auto-paste (IBus/Ctrl+V works now)";
+        ctx->gnome_login_tip_seen = true;
+        emocon_set_setting(ctx, "gnome_login_tip_seen", "1");
+    }
+#endif
+    ctx->footer_label = gtk_label_new(init_footer);
     gtk_widget_add_css_class(ctx->footer_label, "emocon-footer-label");
     gtk_label_set_xalign(GTK_LABEL(ctx->footer_label), 0.0f);
     gtk_widget_set_hexpand(ctx->footer_label, TRUE);
@@ -3718,10 +5490,19 @@ uint64_t emocon_host_open(
     g_signal_connect(ctx->win, "realize", G_CALLBACK(emocon_on_window_realize), ctx);
     g_signal_connect(ctx->win, "map", G_CALLBACK(emocon_on_window_map), ctx);
     g_signal_connect(ctx->win, "close-request", G_CALLBACK(emocon_on_window_close_request), ctx);
-    ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
+    if (!(ctx->start_hidden && ctx->keep_in_background)) {
+        ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
+    }
+    emocon_ibus_set_fail_cb(on_ibus_commit_failed, ctx);
 #ifdef __linux__
     ctx->sigusr1_id = g_unix_signal_add(SIGUSR1, on_sigusr1_toggle, ctx);
     ctx->sigusr2_id = g_unix_signal_add(SIGUSR2, on_sigusr2_snips, ctx);
+    if (!register_single_instance_dbus(ctx)) {
+        emocon_host_close((uint64_t)(uintptr_t)ctx);
+        return 0;
+    }
+#elif defined(_WIN32)
+    start_win32_ipc_listener(ctx);
 #endif
     {
         GdkDisplay *disp = gdk_display_get_default();
@@ -3745,12 +5526,23 @@ uint64_t emocon_host_open(
         emocon_update_tab_indicators(ctx);
         emocon_request_chips(ctx, ctx->page);
     }
-    emocon_request_view(ctx, false);
-    ctx->search_active = true;
-    ctx->esc_cleared_search = false;
-    gtk_window_present(GTK_WINDOW(ctx->win));
-    gtk_widget_grab_focus(ctx->search_entry);
-    gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+    if (ctx->start_hidden && ctx->keep_in_background) {
+        ctx->search_active = false;
+        ctx->esc_cleared_search = false;
+        ctx->view_needs_reload = true;
+#ifdef _WIN32
+        /* Register Win+Shift+. global hotkey right away even while starting hidden */
+        emocon_ibus_init();
+#endif
+        gtk_widget_set_visible(ctx->win, FALSE);
+    } else {
+        emocon_request_view(ctx, false);
+        ctx->search_active = true;
+        ctx->esc_cleared_search = false;
+        gtk_window_present(GTK_WINDOW(ctx->win));
+        gtk_widget_grab_focus(ctx->search_entry);
+        gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+    }
     return (uint64_t)(uintptr_t)ctx;
 }
 
@@ -3764,25 +5556,72 @@ int32_t emocon_host_pump(uint64_t handle) {
     return ctx->running ? 1 : 0;
 }
 
+uint64_t emocon_host_next_cmd_len(uint64_t handle) {
+    AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
+    if (!ctx || g_queue_is_empty(&ctx->cmd_queue)) return 0;
+    const char *s = (const char *)g_queue_peek_head(&ctx->cmd_queue);
+    return s ? (uint64_t)strlen(s) : 0;
+}
+
 uint64_t emocon_host_take_cmd(uint64_t handle, uint8_t *out, size_t cap) {
     AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
+    /* Consume AT MOST ONE queued entry per invocation so rejecting an oversized command
+     * never drains or mis-sizes subsequent legitimate commands queued behind it! */
     if (!ctx || g_queue_is_empty(&ctx->cmd_queue)) return 0;
     char *s = (char *)g_queue_pop_head(&ctx->cmd_queue);
     if (!s) return 0;
     size_t len = strlen(s);
-    if (len > cap) {
-        /* Never split a UTF-8 codepoint if a huge command ever hits cap */
-        len = cap;
-        while (len > 0 && ((unsigned char)s[len - 1] & 0xC0) == 0x80) len--;
-        if (len > 0) {
-            unsigned char lead = (unsigned char)s[len - 1];
-            size_t need = ((lead & 0x80) == 0) ? 1 : ((lead & 0xE0) == 0xC0) ? 2 : ((lead & 0xF0) == 0xE0) ? 3 : 4;
-            if ((len - 1) + need > cap) len--;
+    if (len > cap || len > EMOCON_MAX_CMD_BYTES) {
+        /* NEVER silently truncate any command (especially persistence or tracked GIF commands)! */
+        if (g_str_has_prefix(s, "GIF_IMPORT_AND_PICK\t")) {
+            const char *p = s + strlen("GIF_IMPORT_AND_PICK\t");
+            const char *tab = strchr(p, '\t');
+            char *id_s = tab ? g_strndup(p, (gsize)(tab - p)) : g_strdup(p);
+            uint64_t req_id = 0;
+            if (id_s && id_s[0] >= '1' && id_s[0] <= '9') {
+                errno = 0;
+                char *ep = NULL;
+                unsigned long long v = strtoull(id_s, &ep, 10);
+                if (errno == 0 && ep && *ep == '\0' && v > 0) req_id = (uint64_t)v;
+            }
+            g_free(id_s);
+            if (req_id > 0) emocon_gif_take_dl_target(ctx, req_id, NULL, NULL);
+            if (ctx->footer_label) {
+                gtk_label_set_text(GTK_LABEL(ctx->footer_label), "GIF command exceeded transport limit and was canceled");
+            }
+        } else if (g_str_has_prefix(s, "ADDSNIP\t") || g_str_has_prefix(s, "ADD\t")) {
+            if (ctx->footer_label) {
+                gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet is too large to save (max 1 MB). Your draft is still here.");
+            }
+        } else if (ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Command exceeded transport limit and was rejected");
         }
+        g_free(s);
+        return 0;
     }
     memcpy(out, s, len);
     g_free(s);
     return (uint64_t)len;
+}
+
+static uint64_t parse_strict_req_id(const char *s) {
+    /* Canonical positive unsigned 64-bit decimal only: no sign, whitespace, leading zeros, or overflow. */
+    if (!s || *s < '1' || *s > '9') return 0;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+    }
+    errno = 0;
+    char *endp = NULL;
+    unsigned long long v = strtoull(s, &endp, 10);
+    if (errno == ERANGE || !endp || *endp != '\0' || v == 0) return 0;
+    return (uint64_t)v;
+}
+
+static bool parse_strict_bool01(const char *s, bool *out) {
+    if (!s || !out) return false;
+    if (s[0] == '0' && s[1] == '\0') { *out = false; return true; }
+    if (s[0] == '1' && s[1] == '\0') { *out = true; return true; }
+    return false;
 }
 
 void emocon_host_apply_response(
@@ -3807,7 +5646,32 @@ void emocon_host_apply_response(
     else if (strcmp(kind, "STATUS") == 0) {
         if (ctx->footer_label && buf[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
     }
+    else if (strcmp(kind, "SNIP_UPDATED") == 0) {
+        if (ctx->footer_label && buf[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
+        if (strcmp(ctx->page, "snippets") == 0 && !ctx->in_settings && !ctx->in_shortcuts) {
+            emocon_request_view(ctx, true);
+        }
+    }
+    else if (strcmp(kind, "SHEET_SAVED") == 0) {
+        char *tab = strchr(buf, '\t');
+        const char *pg = "";
+        const char *msg = buf;
+        if (tab) {
+            *tab = '\0';
+            pg = buf;
+            msg = tab + 1;
+        }
+        emocon_dismiss_action_sheet(ctx);
+        if (pg[0]) emocon_request_chips(ctx, pg);
+        emocon_request_view(ctx, false);
+        if (ctx->footer_label && msg[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
+    }
+    else if (strcmp(kind, "SHEET_SAVE_ERR") == 0) {
+        /* Keep the action sheet open so the user's draft stays intact for correction! */
+        if (ctx->footer_label && buf[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
+    }
     else if (strcmp(kind, "CLIP_DELIVER") == 0) deliver_clip_file(ctx, buf);
+    else if (strcmp(kind, "TEXT_DELIVER") == 0) deliver_text_payload(ctx, buf);
     else if (strcmp(kind, "CLIP_DELIVER_IMG") == 0) {
         const char *tab = strchr(buf, '\t');
         if (tab) deliver_clip_image(ctx, tab + 1, buf[0] == '1');
@@ -3818,9 +5682,34 @@ void emocon_host_apply_response(
         if (t1) {
             char *t2 = strchr(t1 + 1, '\t');
             if (t2) {
-                bool should_close = (buf[0] == '1');
-                bool rest = (t1[1] == '1');
-                emocon_deliver_gif_file(ctx, t2 + 1, should_close, rest);
+                emocon_deliver_gif_file(ctx, t2 + 1, buf[0] == '1', t1[1] == '1');
+            }
+        }
+    }
+    else if (strcmp(kind, "GIF_DELIVER_FILE_TRACKED") == 0) {
+        /* Format: <req_id>\t<close>\t<restore>\t<path> — validate ALL header fields BEFORE
+         * consuming req_id so malformed headers never silently drop or misroute a live request,
+         * and preserve literal tabs inside the final <path> payload! */
+        char *t1 = strchr(buf, '\t');
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+        if (t1 && t2 && t3) {
+            *t1 = '\0';
+            *t2 = '\0';
+            *t3 = '\0';
+            uint64_t req_id = parse_strict_req_id(buf);
+            bool close_flag = false, restore_flag = false;
+            const char *path = t3 + 1;
+            if (req_id > 0
+                && parse_strict_bool01(t1 + 1, &close_flag)
+                && parse_strict_bool01(t2 + 1, &restore_flag)
+                && path[0] != '\0') {
+                uint64_t dl_tok = 0, dl_gen = 0;
+                if (emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen)
+                    && dl_gen == ctx->show_generation
+                    && ctx->win && gtk_widget_get_visible(ctx->win)) {
+                    emocon_deliver_gif_file_for_target(ctx, path, close_flag, restore_flag, true, dl_tok);
+                }
             }
         }
     }
@@ -3828,6 +5717,42 @@ void emocon_host_apply_response(
         char *t1 = strchr(buf, '\t');
         if (t1 && ctx->win && gtk_widget_get_visible(ctx->win)) {
             emocon_deliver_text(ctx, t1 + 1, buf[0] == '1');
+        }
+    }
+    else if (strcmp(kind, "GIF_DELIVER_URL_TRACKED") == 0) {
+        /* Format: <req_id>\t<close>\t<url> — validate ALL header fields BEFORE consuming req_id,
+         * preserving literal tabs in the final <url> payload! */
+        char *t1 = strchr(buf, '\t');
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        if (t1 && t2) {
+            *t1 = '\0';
+            *t2 = '\0';
+            uint64_t req_id = parse_strict_req_id(buf);
+            bool close_flag = false;
+            const char *url = t2 + 1;
+            if (req_id > 0
+                && parse_strict_bool01(t1 + 1, &close_flag)
+                && url[0] != '\0') {
+                uint64_t dl_tok = 0, dl_gen = 0;
+                if (emocon_gif_take_dl_target(ctx, req_id, &dl_tok, &dl_gen)
+                    && dl_gen == ctx->show_generation
+                    && ctx->win && gtk_widget_get_visible(ctx->win)) {
+                    emocon_deliver_text_for_target(ctx, url, close_flag, true, dl_tok);
+                }
+            }
+        }
+    }
+    else if (strcmp(kind, "GIF_IMPORT_FAIL") == 0) {
+        char *t1 = strchr(buf, '\t');
+        if (t1) {
+            *t1 = '\0';
+            uint64_t req_id = parse_strict_req_id(buf);
+            if (req_id > 0) {
+                emocon_gif_take_dl_target(ctx, req_id, NULL, NULL);
+            }
+            if (ctx->footer_label) {
+                gtk_label_set_text(GTK_LABEL(ctx->footer_label), t1 + 1);
+            }
         }
     }
     else if (strcmp(kind, "GIF_HTTP_SEARCH") == 0) {
@@ -3962,6 +5887,62 @@ void emocon_host_apply_response(
             emocon_apply_hotkey_state(ctx, buf[0] == '1', ctx->snips_hotkey_enabled, NULL);
         }
     }
+    else if (strcmp(kind, "AUTOSTART_STATE") == 0) {
+        emocon_apply_autostart_state(ctx, buf[0] == '1', -1, NULL);
+    }
+    else if (strcmp(kind, "AUTOSTART_STATUS") == 0) {
+        char *t1 = strchr(buf, '\t');
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        if (t1 && t2) {
+            *t1 = '\0';
+            *t2 = '\0';
+            emocon_apply_autostart_state(ctx, buf[0] == '1', (t1[1] == '1') ? 1 : 0, t2 + 1);
+        } else if (t1) {
+            *t1 = '\0';
+            emocon_apply_autostart_state(ctx, buf[0] == '1', -1, t1 + 1);
+        } else {
+            emocon_apply_autostart_state(ctx, buf[0] == '1', -1, NULL);
+        }
+    }
+    else if (strcmp(kind, "GIF_PROVIDER_STATE") == 0) {
+        char *t1 = strchr(buf, '\t');
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        char *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+        if (t1 && t2 && t3) {
+            *t1 = '\0';
+            *t2 = '\0';
+            *t3 = '\0';
+            char *t4 = strchr(t3 + 1, '\t');
+            bool pending = false;
+            if (t4) {
+                *t4 = '\0';
+                pending = (t4[1] == '1');
+            }
+            snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "%s", buf);
+            snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "%s", buf);
+            ctx->klipy_key_saved = (t1[1] == '1');
+            ctx->giphy_key_saved = (t2[1] == '1');
+            ctx->legacy_gif_key_pending = pending;
+            ctx->gif_api_editing = false;
+            ctx->view_needs_reload = true;
+            /* Cancel any in-flight online search from the previous provider immediately */
+            emocon_gif_reset_online_view(ctx);
+            emocon_sync_settings_ui(ctx);
+            if (strcmp(ctx->page, "gifs") == 0) {
+                emocon_request_chips(ctx, "gifs");
+            }
+            if (ctx->footer_label && t3[1]) {
+                gtk_label_set_text(GTK_LABEL(ctx->footer_label), t3 + 1);
+            }
+        }
+    }
+    else if (strcmp(kind, "INDEX_HEALTH") == 0) {
+        if (buf[0] && buf[1] == '\t' && buf[2]) {
+            ctx->gif_index_damaged = (buf[0] == '1');
+            ctx->clip_index_damaged = (buf[2] == '1');
+            emocon_sync_settings_ui(ctx);
+        }
+    }
     else if (strcmp(kind, "CONFIG") == 0) {
         emocon_parse_config_kv(ctx, buf);
         emocon_sync_cols_for_width(ctx, ctx->panel_w);
@@ -3969,7 +5950,12 @@ void emocon_host_apply_response(
         emocon_sync_settings_ui(ctx);
         if (strcmp(ctx->page, "emoji") != 0) emocon_request_chips(ctx, ctx->page);
         emocon_request_view(ctx, false);
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Backup imported ✓");
+        const char *msg = (ctx->config_status_msg && ctx->config_status_msg[0])
+            ? ctx->config_status_msg
+            : (ctx->config_read_only && ctx->config_recovery_msg && ctx->config_recovery_msg[0])
+                ? ctx->config_recovery_msg
+                : "Backup imported ✓";
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
     }
     g_free(buf);
 }
@@ -3977,8 +5963,35 @@ void emocon_host_apply_response(
 void emocon_host_close(uint64_t handle) {
     AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
     if (!ctx) return;
+    /* Cancel and collect any delayed DeliverJob timers BEFORE stopping, then combine with any
+     * earlier queued IBus text so neither overwrites the other on clipboard escalation! */
+    GString *delayed_text = take_pending_deliver_jobs_text(ctx);
+    ctx->shutdown_pending_text = g_string_new("");
     ctx->running = false;
+    /* Drain/escalate any pending IBus text BEFORE clearing the failure callback! */
     emocon_ibus_restore_sync();
+    emocon_ibus_set_fail_cb(NULL, NULL);
+    if (delayed_text->len > 0) {
+        g_string_append_len(ctx->shutdown_pending_text, delayed_text->str, (gssize)delayed_text->len);
+    }
+    g_string_free(delayed_text, TRUE);
+    if (ctx->shutdown_pending_text->len > 0) {
+        if (copy_text_fallback(ctx, ctx->shutdown_pending_text->str)) {
+            ctx->shutdown_clip_escalated = true;
+        }
+    }
+    g_string_free(ctx->shutdown_pending_text, TRUE);
+    ctx->shutdown_pending_text = NULL;
+    /* Give clipboard manager a bounded window to store any shutdown-escalated fallback text. */
+    shutdown_flush_clipboard_if_escalated(ctx);
+    if (ctx->pending_deliver_jobs) {
+        g_ptr_array_free(ctx->pending_deliver_jobs, TRUE);
+        ctx->pending_deliver_jobs = NULL;
+    }
+    if (ctx->clip_fallback_timeout_id) {
+        g_source_remove(ctx->clip_fallback_timeout_id);
+        ctx->clip_fallback_timeout_id = 0;
+    }
     {
         GdkDisplay *disp = gdk_display_get_default();
         GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
@@ -3988,6 +6001,26 @@ void emocon_host_close(uint64_t handle) {
     if (ctx->tick_id) g_source_remove(ctx->tick_id);
     if (ctx->sigusr1_id) g_source_remove(ctx->sigusr1_id);
     if (ctx->sigusr2_id) g_source_remove(ctx->sigusr2_id);
+    if (ctx->dbus_owner_id) { g_bus_unown_name(ctx->dbus_owner_id); ctx->dbus_owner_id = 0; }
+    if (ctx->dbus_bus && ctx->dbus_reg_id) {
+        g_dbus_connection_unregister_object(ctx->dbus_bus, ctx->dbus_reg_id);
+        ctx->dbus_reg_id = 0;
+    }
+    if (ctx->dbus_bus) {
+#ifdef __linux__
+        GVariant *rel = g_dbus_connection_call_sync(
+            ctx->dbus_bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "ReleaseName", g_variant_new("(s)", EMOCON_INST_BUS),
+            G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 200, NULL, NULL);
+        if (rel) g_variant_unref(rel);
+#endif
+        g_object_unref(ctx->dbus_bus);
+        ctx->dbus_bus = NULL;
+    }
+#ifdef _WIN32
+    stop_win32_ipc_listener();
+#endif
+    /* Note: instance.lock stays held until main.blood finishes final shutdown pruning! */
     if (ctx->edit_debounce_id) g_source_remove(ctx->edit_debounce_id);
     if (ctx->clip_suppress_id) g_source_remove(ctx->clip_suppress_id);
     if (ctx->post_paste_close_id) g_source_remove(ctx->post_paste_close_id);
@@ -4017,5 +6050,10 @@ void emocon_host_close(uint64_t handle) {
     g_free(ctx->css_path);
     g_free(ctx->logo_path);
     g_free(ctx->initial_query);
+    g_free(ctx->config_recovery_msg);
+    g_free(ctx->config_status_msg);
+    g_free(ctx->clip_dir);
+    g_free(ctx->gif_dir);
+    g_free(ctx->gif_cache_dir);
     g_free(ctx);
 }

@@ -1,0 +1,24 @@
+pkgbase = emocon-bin
+	pkgdesc = Fast emoji, kaomoji, symbol, GIF, snippet, and clipboard picker built in Blood + GTK4
+	pkgver = 2.1.2
+	pkgrel = 1
+	url = https://github.com/Reneromero08/Emocon
+	install = emocon-bin.install
+	arch = x86_64
+	license = MIT
+	license = Unicode-3.0
+	depends = gtk4
+	depends = libadwaita
+	depends = libibus
+	depends = libsoup3
+	depends = libpng
+	depends = wayland
+	depends = libx11
+	depends = procps-ng
+	depends = noto-fonts-emoji
+	provides = emocon
+	conflicts = emocon
+	source = emocon-linux-x86_64-2.1.2.tar.gz::https://github.com/Reneromero08/Emocon/releases/download/v2.1.2/emocon-linux-x86_64.tar.gz
+	sha256sums = SKIP
+
+pkgname = emocon-bin

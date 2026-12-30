@@ -1,0 +1,14 @@
+post_install() {
+    echo ":: Run '/usr/bin/emocon --setup' as your regular user to bind shortcuts"
+    echo "   (GNOME Super+./Super+V + Wayland bridge, KDE Meta+./Meta+V, or Hyprland/Sway snippet)."
+    echo ":: Run '/usr/bin/emocon --doctor' anytime to inspect delivery and setup health."
+}
+
+post_upgrade() {
+    echo ":: If you use GNOME Wayland, run '/usr/bin/emocon --install-bridge' as your user to update the bridge."
+}
+
+pre_remove() {
+    echo ":: Tip: run '/usr/bin/emocon --quit && /usr/bin/emocon --uninstall-user' as your user"
+    echo "   to remove per-user shortcuts, autostart, and GNOME bridge entries."
+}

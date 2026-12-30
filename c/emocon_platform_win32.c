@@ -8,48 +8,92 @@
 #include <windows.h>
 #include <stdlib.h>
 
-static HWND g_emocon_hwnd = NULL;
-static HWND g_last_target_hwnd = NULL;
-static bool g_hotkey_started = false;
+static HWND volatile g_emocon_hwnd = NULL;
+static HWND volatile g_last_target_hwnd = NULL;
+static LONG volatile g_hotkey_started = 0;
+/* 0 = pending/unknown, 1 = registered (Win+Shift+.), 2 = registration failed (conflict/unavailable) */
+static LONG volatile g_hotkey_status = 0;
+
+static HWND load_emocon_hwnd(void) {
+    return (HWND)InterlockedCompareExchangePointer((PVOID volatile *)&g_emocon_hwnd, NULL, NULL);
+}
+
+static void store_emocon_hwnd(HWND h) {
+    InterlockedExchangePointer((PVOID volatile *)&g_emocon_hwnd, (PVOID)h);
+}
+
+static HWND load_target_hwnd(void) {
+    return (HWND)InterlockedCompareExchangePointer((PVOID volatile *)&g_last_target_hwnd, NULL, NULL);
+}
+
+static void store_target_hwnd(HWND h) {
+    InterlockedExchangePointer((PVOID volatile *)&g_last_target_hwnd, (PVOID)h);
+}
+
+static void write_win32_wake_payload_str(const char *msg) {
+    HANDLE fm = OpenFileMappingW(FILE_MAP_WRITE, FALSE, L"Local\\EmoconWakePayload");
+    if (!fm) return;
+    char *view = (char *)MapViewOfFile(fm, FILE_MAP_WRITE, 0, 0, 1024);
+    if (view) {
+        size_t n = msg ? strlen(msg) : 0;
+        if (n >= 512) n = 511;
+        if (n > 0) memcpy(view, msg, n);
+        view[n] = '\0';
+        UnmapViewOfFile(view);
+    }
+    CloseHandle(fm);
+}
 
 static DWORD WINAPI emocon_win32_hotkey_thread(LPVOID param) {
     (void)param;
     /* Register Win+Shift+. (0xBE = VK_OEM_PERIOD) as global toggle hotkey */
     if (!RegisterHotKey(NULL, 1, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, 0xBE)) {
+        InterlockedExchange(&g_hotkey_status, 2);
+        InterlockedExchange(&g_hotkey_started, 0);
         return 0;
     }
+    InterlockedExchange(&g_hotkey_status, 1);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
-        if (msg.message == WM_HOTKEY && msg.wParam == 1 && g_emocon_hwnd && IsWindow(g_emocon_hwnd)) {
-            if (IsWindowVisible(g_emocon_hwnd)) {
-                ShowWindow(g_emocon_hwnd, SW_HIDE);
-                if (g_last_target_hwnd && IsWindow(g_last_target_hwnd)) {
-                    SetForegroundWindow(g_last_target_hwnd);
-                }
-            } else {
+        HWND self_hwnd = load_emocon_hwnd();
+        if (msg.message == WM_HOTKEY && msg.wParam == 1) {
+            /* NEVER hide or foreground windows off-thread! Capture foreground target if currently
+             * hidden (or not yet realized after --background launch), then route the toggle cleanly
+             * through GTK's main loop via EmoconWakeEvent so hide_window_to_bg() invalidates
+             * show_generation and pending operations properly. */
+            if (!self_hwnd || !IsWindow(self_hwnd) || !IsWindowVisible(self_hwnd)) {
                 HWND fg = GetForegroundWindow();
-                if (fg && fg != g_emocon_hwnd) g_last_target_hwnd = fg;
-                ShowWindow(g_emocon_hwnd, SW_SHOW);
-                SetForegroundWindow(g_emocon_hwnd);
+                if (fg && fg != self_hwnd) store_target_hwnd(fg);
+            }
+            write_win32_wake_payload_str("__toggle__");
+            HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\EmoconWakeEvent");
+            if (ev) {
+                SetEvent(ev);
+                CloseHandle(ev);
             }
         }
     }
     UnregisterHotKey(NULL, 1);
+    InterlockedExchange(&g_hotkey_started, 0);
     return 0;
 }
 
 static void ensure_win32_hotkey(void) {
-    if (!g_hotkey_started) {
-        g_hotkey_started = true;
+    if (InterlockedCompareExchange(&g_hotkey_started, 1, 0) == 0) {
         HANDLE th = CreateThread(NULL, 0, emocon_win32_hotkey_thread, NULL, 0, NULL);
-        if (th) CloseHandle(th);
+        if (th) {
+            CloseHandle(th);
+        } else {
+            InterlockedExchange(&g_hotkey_started, 0);
+        }
     }
 }
 
 static void capture_last_target(void) {
     HWND fg = GetForegroundWindow();
-    if (fg && fg != g_emocon_hwnd) {
-        g_last_target_hwnd = fg;
+    HWND self_hwnd = load_emocon_hwnd();
+    if (fg && fg != self_hwnd) {
+        store_target_hwnd(fg);
     }
 }
 
@@ -57,7 +101,7 @@ void emocon_x11_set_window_states(unsigned long xid, bool above, bool sticky) {
     (void)sticky;
     if (!xid) return;
     HWND hwnd = (HWND)(uintptr_t)xid;
-    g_emocon_hwnd = hwnd;
+    store_emocon_hwnd(hwnd);
     capture_last_target();
     SetWindowPos(
         hwnd,
@@ -69,7 +113,7 @@ void emocon_x11_set_window_states(unsigned long xid, bool above, bool sticky) {
 void emocon_x11_set_accept_input(unsigned long xid, bool accept) {
     if (!xid) return;
     HWND hwnd = (HWND)(uintptr_t)xid;
-    g_emocon_hwnd = hwnd;
+    store_emocon_hwnd(hwnd);
     LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     if (accept) {
         ex &= ~WS_EX_NOACTIVATE;
@@ -83,7 +127,7 @@ void emocon_x11_activate_window(unsigned long xid, unsigned long timestamp) {
     (void)timestamp;
     if (!xid) return;
     HWND hwnd = (HWND)(uintptr_t)xid;
-    g_emocon_hwnd = hwnd;
+    store_emocon_hwnd(hwnd);
     capture_last_target();
     SetForegroundWindow(hwnd);
 }
@@ -92,21 +136,21 @@ void emocon_x11_set_position_hint(unsigned long xid, int x, int y, int w, int h,
     (void)min_w; (void)min_h;
     if (!xid) return;
     HWND hwnd = (HWND)(uintptr_t)xid;
-    g_emocon_hwnd = hwnd;
+    store_emocon_hwnd(hwnd);
     SetWindowPos(hwnd, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 void emocon_x11_move_window(unsigned long xid, int x, int y) {
     if (!xid) return;
     HWND hwnd = (HWND)(uintptr_t)xid;
-    g_emocon_hwnd = hwnd;
+    store_emocon_hwnd(hwnd);
     SetWindowPos(hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 void emocon_x11_resize_window(unsigned long xid, int w, int h) {
     if (!xid) return;
     HWND hwnd = (HWND)(uintptr_t)xid;
-    g_emocon_hwnd = hwnd;
+    store_emocon_hwnd(hwnd);
     SetWindowPos(hwnd, NULL, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -149,19 +193,42 @@ bool emocon_ibus_init(void) {
     return true;
 }
 
-bool emocon_ibus_commit(const char *utf8_text) {
-    if (!utf8_text || !*utf8_text) return false;
+bool emocon_ibus_probe_readonly(void) {
+    return true;
+}
+
+void emocon_ibus_set_fail_cb(EmoconIbusFailFn cb, void *user_data) {
+    (void)cb; (void)user_data;
+}
+
+static bool win32_hwnd_is_verified_foreground(HWND expected) {
+    HWND self_hwnd = load_emocon_hwnd();
+    if (!expected || !IsWindow(expected) || expected == self_hwnd) {
+        return false;
+    }
+    return GetForegroundWindow() == expected && load_target_hwnd() == expected;
+}
+
+int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
+    if (!utf8_text || !*utf8_text) return 0;
+    if (target_token == EMOCON_TARGET_INVALID) return -1;
+    /* Use the immutable HWND captured before the host delivery delay when provided;
+     * abort immediately with -1 if foreground or remembered target changed. */
+    HWND target = (target_token != 0) ? (HWND)(uintptr_t)target_token : load_target_hwnd();
+    if (!win32_hwnd_is_verified_foreground(target)) {
+        return -1;
+    }
     int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, NULL, 0);
-    if (wlen <= 1) return false;
+    if (wlen <= 1) return 0;
     wchar_t *wbuf = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
-    if (!wbuf) return false;
+    if (!wbuf) return 0;
     MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, wbuf, wlen);
 
     int n_units = wlen - 1;
     INPUT *inputs = (INPUT *)calloc((size_t)(n_units * 2), sizeof(INPUT));
     if (!inputs) {
         free(wbuf);
-        return false;
+        return 0;
     }
     for (int i = 0; i < n_units; i++) {
         inputs[i * 2].type = INPUT_KEYBOARD;
@@ -174,35 +241,105 @@ bool emocon_ibus_commit(const char *utf8_text) {
         inputs[i * 2 + 1].ki.wScan = (WORD)wbuf[i];
         inputs[i * 2 + 1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
     }
+    /* Revalidate the SAME immutable target immediately before SendInput so a foreground switch
+     * during UTF-16 conversion or hotkey thread update can never inject private text into another app. */
+    if (!win32_hwnd_is_verified_foreground(target)) {
+        free(inputs);
+        free(wbuf);
+        return -1;
+    }
     UINT sent = SendInput((UINT)(n_units * 2), inputs, (int)sizeof(INPUT));
     free(inputs);
     free(wbuf);
-    return sent > 0;
+    return (sent == (UINT)(n_units * 2)) ? 1 : 0;
+}
+
+bool emocon_ibus_commit(const char *utf8_text) {
+    return emocon_ibus_commit_for_target(utf8_text, 0) == 1;
 }
 
 bool emocon_ibus_has_pending(void) { return false; }
 
 void emocon_ibus_restore_sync(void) {}
 
-bool emocon_bridge_focus_last(void) {
-    if (g_last_target_hwnd && IsWindow(g_last_target_hwnd) && g_last_target_hwnd != g_emocon_hwnd) {
-        SetForegroundWindow(g_last_target_hwnd);
-        return true;
+static bool win32_focus_target(HWND target) {
+    HWND self_hwnd = load_emocon_hwnd();
+    if (target && IsWindow(target) && target != self_hwnd) {
+        HWND cur = GetForegroundWindow();
+        if (cur && cur != self_hwnd && cur != target) {
+            return false;
+        }
+        if (!SetForegroundWindow(target)) {
+            return false;
+        }
+        return GetForegroundWindow() == target && load_target_hwnd() == target;
     }
     return false;
 }
 
-bool emocon_bridge_paste_clipboard(void) {
-    if (!emocon_bridge_focus_last()) return false;
+uint64_t emocon_bridge_capture_target(void) {
+    HWND target = load_target_hwnd();
+    if (!win32_focus_target(target)) {
+        return EMOCON_TARGET_INVALID;
+    }
+    return (uint64_t)(uintptr_t)target;
+}
+
+uint64_t emocon_bridge_peek_target(void) {
+    HWND target = load_target_hwnd();
+    HWND self_hwnd = load_emocon_hwnd();
+    if (!target || !IsWindow(target) || target == self_hwnd) {
+        return EMOCON_TARGET_INVALID;
+    }
+    return (uint64_t)(uintptr_t)target;
+}
+
+uint64_t emocon_bridge_capture_online_target(void) {
+    uint64_t tok = emocon_bridge_peek_target();
+    return (tok == 0) ? EMOCON_TARGET_INVALID : tok;
+}
+
+bool emocon_bridge_focus_last(void) {
+    return win32_focus_target(load_target_hwnd());
+}
+
+bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
+    if (target_token == EMOCON_TARGET_INVALID) return false;
+    HWND target = (target_token != 0) ? (HWND)(uintptr_t)target_token : load_target_hwnd();
+    if (!win32_focus_target(target)) return false;
     Sleep(35);
+    /* Revalidate the SAME immutable target after Sleep(35); abort if foreground OR target changed. */
+    if (!win32_hwnd_is_verified_foreground(target)) {
+        return false;
+    }
     INPUT in[4];
     memset(in, 0, sizeof(in));
     in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = VK_CONTROL;
     in[1].type = INPUT_KEYBOARD; in[1].ki.wVk = 'V';
     in[2].type = INPUT_KEYBOARD; in[2].ki.wVk = 'V'; in[2].ki.dwFlags = KEYEVENTF_KEYUP;
     in[3].type = INPUT_KEYBOARD; in[3].ki.wVk = VK_CONTROL; in[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(4, in, sizeof(INPUT));
-    return true;
+    UINT sent = SendInput(4, in, sizeof(INPUT));
+    return sent == 4;
+}
+
+bool emocon_bridge_paste_clipboard(void) {
+    return emocon_bridge_paste_clipboard_for_target(0);
+}
+
+bool emocon_bridge_is_legacy(void) {
+    return false;
+}
+
+bool emocon_bridge_wayland_vk_ready(void) {
+    return false;
+}
+
+bool emocon_bridge_wayland_vk_direct_active(void) {
+    return false;
+}
+
+int emocon_bridge_hotkey_status(void) {
+    return (int)InterlockedCompareExchange(&g_hotkey_status, 0, 0);
 }
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {

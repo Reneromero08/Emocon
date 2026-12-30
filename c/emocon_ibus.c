@@ -1,4 +1,5 @@
 #include "emocon_ibus.h"
+#include "emocon_wayland_vk.h"
 
 #include <gio/gio.h>
 #include <glob.h>
@@ -18,11 +19,111 @@ static IBusFactory *g_factory = NULL;
 static IBusEngine *g_active_engine = NULL;
 static GDBusConnection *g_session_bus = NULL;
 static GQueue g_queue = G_QUEUE_INIT;
-static char g_prev_engine[128] = "xkb:us::eng";
+static char g_prev_engine[128] = {0};
 static bool g_prev_engine_loaded = false;
+static bool g_prev_engine_valid = false;
 static bool g_engine_active_or_pending = false;
+static bool g_restore_in_flight = false;
 static guint g_restore_id = 0;
 static guint g_queue_expire_id = 0;
+static guint g_commit_gen = 0;
+static guint g_restore_gen = 0;
+static EmoconIbusFailFn g_fail_cb = NULL;
+static void *g_fail_user_data = NULL;
+
+static void on_restore_engine_done(GObject *src, GAsyncResult *res, gpointer user_data) {
+    guint gen = GPOINTER_TO_UINT(user_data);
+    GError *err = NULL;
+    gboolean ok = ibus_bus_set_global_engine_async_finish(IBUS_BUS(src), res, &err);
+    if (err) g_error_free(err);
+    if (gen != g_restore_gen) return;
+    g_restore_in_flight = false;
+    if (ok) {
+        g_engine_active_or_pending = false;
+    } else if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine_valid && g_prev_engine[0]) {
+        /* Async restore failed: retry synchronously so the user is never stranded on emocon-commit. */
+        if (ibus_bus_set_global_engine(g_bus, g_prev_engine)) {
+            g_engine_active_or_pending = false;
+        }
+    }
+}
+
+static void request_restore_prev_async(void) {
+    g_active_engine = NULL;
+    if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine_valid && g_prev_engine[0]) {
+        g_restore_in_flight = true;
+        g_restore_gen++;
+        ibus_bus_set_global_engine_async(
+            g_bus, g_prev_engine, -1, NULL,
+            on_restore_engine_done, GUINT_TO_POINTER(g_restore_gen));
+    } else {
+        g_engine_active_or_pending = false;
+        g_restore_in_flight = false;
+    }
+}
+
+void emocon_ibus_set_fail_cb(EmoconIbusFailFn cb, void *user_data) {
+    g_fail_cb = cb;
+    g_fail_user_data = user_data;
+}
+
+typedef struct {
+    char *text;
+    uint64_t target_token;
+} IbusQueuedItem;
+
+static void queued_item_free(IbusQueuedItem *item) {
+    if (!item) return;
+    g_free(item->text);
+    g_free(item);
+}
+
+static char *drain_queue_joined(void) {
+    if (g_queue_is_empty(&g_queue)) return NULL;
+    GString *joined = g_string_new("");
+    while (!g_queue_is_empty(&g_queue)) {
+        IbusQueuedItem *item = (IbusQueuedItem *)g_queue_pop_head(&g_queue);
+        if (item) {
+            if (item->text) g_string_append(joined, item->text);
+            queued_item_free(item);
+        }
+    }
+    if (joined->len == 0) {
+        g_string_free(joined, TRUE);
+        return NULL;
+    }
+    return g_string_free(joined, FALSE);
+}
+
+static void fail_pending_queue(void) {
+    if (g_queue_expire_id) {
+        g_source_remove(g_queue_expire_id);
+        g_queue_expire_id = 0;
+    }
+    char *undelivered = drain_queue_joined();
+    if (g_engine_active_or_pending && !g_restore_id && !g_restore_in_flight) {
+        request_restore_prev_async();
+    }
+    if (undelivered) {
+        if (g_fail_cb) {
+            g_fail_cb(undelivered, g_fail_user_data);
+        }
+        g_free(undelivered);
+    }
+}
+
+static void on_set_global_engine_done(GObject *source, GAsyncResult *res, gpointer user_data) {
+    guint tx_gen = GPOINTER_TO_UINT(user_data);
+    GError *err = NULL;
+    gboolean ok = ibus_bus_set_global_engine_async_finish(IBUS_BUS(source), res, &err);
+    if (err) {
+        g_error_free(err);
+    }
+    /* Ignore stale async completion callbacks belonging to an older commit transaction */
+    if (!ok && tx_gen == g_commit_gen && !g_queue_is_empty(&g_queue)) {
+        fail_pending_queue();
+    }
+}
 
 static GDBusConnection *get_session_bus(void) {
     if (g_session_bus && !g_dbus_connection_is_closed(g_session_bus)) {
@@ -41,25 +142,83 @@ static GDBusConnection *get_session_bus(void) {
     return g_session_bus;
 }
 
-static bool bridge_insert_text_fast(const char *utf8_text) {
-    if (!getenv("WAYLAND_DISPLAY")) return false;
+static bool g_bridge_legacy_detected = false;
+static bool g_bridge_legacy_warned = false;
+
+static bool is_bridge_absent_error(const GError *err) {
+    return err && (g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN)
+                   || g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER));
+}
+
+static void note_bridge_legacy_if_unknown(const GError *err) {
+    if (err && g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD)) {
+        g_bridge_legacy_detected = true;
+        if (!g_bridge_legacy_warned) {
+            g_bridge_legacy_warned = true;
+            fprintf(stderr,
+                "emocon: outdated GNOME bridge is loaded without target verification; "
+                "automatic typing/pasting disabled (falling back to clipboard). "
+                "Log out and back in or re-enable the extension to activate the update.\n");
+        }
+    }
+}
+
+bool emocon_bridge_is_legacy(void) {
+    return g_bridge_legacy_detected;
+}
+
+/* Verifies that a captured GNOME Wayland target window still owns focus immediately before
+ * committing queued text through IBus (returns true when untracked/non-GNOME token == 0). */
+static bool bridge_verify_target_active(uint64_t target_token) {
+    if (target_token == 0) return true;
+    if (target_token == EMOCON_TARGET_INVALID) return false;
+    if (!getenv("WAYLAND_DISPLAY")) return true;
     GDBusConnection *conn = get_session_bus();
     if (!conn) return false;
     GError *err = NULL;
     GVariant *res = g_dbus_connection_call_sync(
-        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "InsertTextV2",
-        g_variant_new("(s)", utf8_text), G_VARIANT_TYPE("(b)"),
-        G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
-    if (err) {
-        g_error_free(err);
-        return false;
-    }
-    gboolean ok = FALSE;
-    if (res) {
-        g_variant_get(res, "(b)", &ok);
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "VerifyTargetActive",
+        g_variant_new("(t)", (guint64)target_token), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NONE, 150, NULL, &err);
+    if (!err && res) {
+        gboolean active = FALSE;
+        g_variant_get(res, "(b)", &active);
         g_variant_unref(res);
+        return active ? true : false;
     }
-    return ok ? true : false;
+    if (err) g_error_free(err);
+    return false;
+}
+
+/* Returns: 1 = committed via GNOME Wayland text-input-v3,
+ *          0 = bridge confirmed absent OR verified intact non-Wayland target (safe for verified IBus),
+ *         -1 = session-bus error, target rejected, disappeared, timed out, or legacy bridge (PROHIBIT IBus!). */
+static int bridge_insert_text_for_target(const char *utf8_text, uint64_t target_token) {
+    if (!getenv("WAYLAND_DISPLAY")) return 0;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return -1;
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "InsertTextForTarget",
+        g_variant_new("(st)", utf8_text, (guint64)target_token), G_VARIANT_TYPE("(i)"),
+        G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
+    if (!err && res) {
+        g_bridge_legacy_detected = false;
+        gint32 rc = 0;
+        g_variant_get(res, "(i)", &rc);
+        g_variant_unref(res);
+        return (int)rc;
+    }
+    bool absent = is_bridge_absent_error(err);
+    note_bridge_legacy_if_unknown(err);
+    if (err) g_error_free(err);
+    if (absent) {
+        /* Bridge service is confirmed not running (e.g. KDE/Hyprland/Sway Wayland); safe to use IBus. */
+        return 0;
+    }
+    /* Timeout, transport ambiguity, OR legacy pre-reload bridge lacking target-aware InsertTextForTarget:
+     * NEVER fall back to target-unaware legacy InsertTextV2 or blind IBus! Escalate to manual clipboard. */
+    return -1;
 }
 
 static void ensure_wayland_ibus_address(bool force) {
@@ -105,26 +264,15 @@ static gboolean restore_prev_cb(gpointer user_data) {
     (void)user_data;
     g_restore_id = 0;
     if (!g_queue_is_empty(&g_queue)) return G_SOURCE_REMOVE;
-    g_active_engine = NULL;
-    g_engine_active_or_pending = false;
-    if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine[0]) {
-        ibus_bus_set_global_engine_async(g_bus, g_prev_engine, -1, NULL, NULL, NULL);
-    }
+    request_restore_prev_async();
     return G_SOURCE_REMOVE;
 }
 
 static gboolean expire_queue_cb(gpointer user_data) {
     (void)user_data;
     g_queue_expire_id = 0;
-    /* Drop undelivered queued text after 1.5s so stale picks never burst out later */
-    g_queue_clear_full(&g_queue, g_free);
-    if (g_engine_active_or_pending && !g_restore_id) {
-        g_active_engine = NULL;
-        g_engine_active_or_pending = false;
-        if (g_bus && ibus_bus_is_connected(g_bus) && g_prev_engine[0]) {
-            ibus_bus_set_global_engine_async(g_bus, g_prev_engine, -1, NULL, NULL, NULL);
-        }
-    }
+    /* Escalate undelivered queued text after 1.5s to clipboard fallback instead of dropping silently */
+    fail_pending_queue();
     return G_SOURCE_REMOVE;
 }
 
@@ -134,13 +282,26 @@ static void flush_queue(void) {
         g_source_remove(g_queue_expire_id);
         g_queue_expire_id = 0;
     }
+    GString *rejected = NULL;
     while (!g_queue_is_empty(&g_queue)) {
-        char *txt = (char *)g_queue_pop_head(&g_queue);
-        if (txt) {
-            IBusText *it = ibus_text_new_from_string(txt);
-            ibus_engine_commit_text(g_active_engine, it);
-            g_free(txt);
+        IbusQueuedItem *item = (IbusQueuedItem *)g_queue_pop_head(&g_queue);
+        if (!item) continue;
+        if (item->text) {
+            if (bridge_verify_target_active(item->target_token)) {
+                IBusText *it = ibus_text_new_from_string(item->text);
+                ibus_engine_commit_text(g_active_engine, it);
+            } else {
+                if (!rejected) rejected = g_string_new("");
+                g_string_append(rejected, item->text);
+            }
         }
+        queued_item_free(item);
+    }
+    if (rejected) {
+        if (g_fail_cb && rejected->len > 0) {
+            g_fail_cb(rejected->str, g_fail_user_data);
+        }
+        g_string_free(rejected, TRUE);
     }
     if (g_restore_id) {
         g_source_remove(g_restore_id);
@@ -150,11 +311,14 @@ static void flush_queue(void) {
 }
 
 static void on_engine_enable(IBusEngine *engine) {
+    /* Ignore late engine-enable signals arriving after expiry/restore began. */
+    if (!g_engine_active_or_pending || g_restore_in_flight) return;
     g_active_engine = engine;
     flush_queue();
 }
 
 static void on_engine_focus_in(IBusEngine *engine) {
+    if (!g_engine_active_or_pending || g_restore_in_flight) return;
     g_active_engine = engine;
     flush_queue();
 }
@@ -178,10 +342,51 @@ static IBusEngine *on_create_engine(IBusFactory *factory, const gchar *name, gpo
     return eng;
 }
 
-static void read_prev_engine_silent(void) {
-    if (!g_bus || !ibus_bus_is_connected(g_bus)) return;
+bool emocon_ibus_extract_engine_name_from_reply(GVariant *res, char *out, size_t out_cap) {
+    if (!res || !out || out_cap == 0) return false;
+    out[0] = '\0';
+    GVariant *cur = NULL;
+    if (g_variant_is_of_type(res, G_VARIANT_TYPE("(v)"))) {
+        g_variant_get(res, "(v)", &cur);
+    } else {
+        cur = g_variant_ref(res);
+    }
+    /* Properties.Get wraps IBus's GlobalEngine property, which is itself a variant
+     * containing the serialized IBusEngineDesc tuple; unwrap nested variant layers. */
+    int depth = 0;
+    while (cur && g_variant_is_of_type(cur, G_VARIANT_TYPE_VARIANT) && depth < 4) {
+        GVariant *next = g_variant_get_variant(cur);
+        g_variant_unref(cur);
+        cur = next;
+        depth++;
+    }
+    bool captured = false;
+    if (cur && g_variant_is_container(cur) && g_variant_n_children(cur) >= 3) {
+        GVariant *type_v = g_variant_get_child_value(cur, 0);
+        GVariant *name_v = g_variant_get_child_value(cur, 2);
+        bool type_ok = (type_v && g_variant_is_of_type(type_v, G_VARIANT_TYPE_STRING)
+                        && strcmp(g_variant_get_string(type_v, NULL), "IBusEngineDesc") == 0);
+        if (type_ok && name_v && g_variant_is_of_type(name_v, G_VARIANT_TYPE_STRING)) {
+            const char *nm = g_variant_get_string(name_v, NULL);
+            /* Reject empty, self-engine, or oversized (> out_cap-1) names instead of truncating! */
+            if (nm && *nm && strcmp(nm, EMOCON_ENGINE_NAME) != 0 && strlen(nm) < out_cap) {
+                snprintf(out, out_cap, "%s", nm);
+                captured = true;
+            }
+        }
+        if (type_v) g_variant_unref(type_v);
+        if (name_v) g_variant_unref(name_v);
+    }
+    if (cur) g_variant_unref(cur);
+    return captured;
+}
+
+static bool read_prev_engine_silent(void) {
+    g_prev_engine_valid = false;
+    g_prev_engine[0] = '\0';
+    if (!g_bus || !ibus_bus_is_connected(g_bus)) return false;
     GDBusConnection *conn = ibus_bus_get_connection(g_bus);
-    if (!conn) return;
+    if (!conn) return false;
     GError *err = NULL;
     GVariant *res = g_dbus_connection_call_sync(
         conn,
@@ -197,24 +402,178 @@ static void read_prev_engine_silent(void) {
         &err);
     if (err) {
         g_error_free(err);
-        return;
+        return false;
     }
+    bool captured = false;
     if (res) {
-        GVariant *inner = NULL;
-        g_variant_get(res, "(v)", &inner);
-        if (inner && g_variant_is_container(inner) && g_variant_n_children(inner) >= 3) {
-            GVariant *name_v = g_variant_get_child_value(inner, 2);
-            if (name_v && g_variant_is_of_type(name_v, G_VARIANT_TYPE_STRING)) {
-                const char *nm = g_variant_get_string(name_v, NULL);
-                if (nm && *nm && strcmp(nm, EMOCON_ENGINE_NAME) != 0) {
-                    snprintf(g_prev_engine, sizeof(g_prev_engine), "%s", nm);
-                }
-            }
-            if (name_v) g_variant_unref(name_v);
+        captured = emocon_ibus_extract_engine_name_from_reply(res, g_prev_engine, sizeof(g_prev_engine));
+        if (captured) {
+            g_prev_engine_valid = true;
         }
-        if (inner) g_variant_unref(inner);
         g_variant_unref(res);
     }
+    return captured;
+}
+
+static bool read_ibus_address_file(const char *path, char *out, size_t out_cap) {
+    FILE *fp = fopen(path, "r");
+    if (!fp) return false;
+    char line[1024];
+    bool found = false;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strncmp(line, "IBUS_ADDRESS=", 13) == 0) {
+            char *val = line + 13;
+            size_t len = strlen(val);
+            while (len > 0 && (val[len - 1] == '\n' || val[len - 1] == '\r' || val[len - 1] == '\'' || val[len - 1] == '"')) {
+                val[--len] = '\0';
+            }
+            if (*val == '\'' || *val == '"') val++;
+            if (*val) {
+                snprintf(out, out_cap, "%s", val);
+                found = true;
+                break;
+            }
+        }
+    }
+    fclose(fp);
+    return found;
+}
+
+typedef struct {
+    GMainLoop *loop;
+    GDBusConnection *conn;
+} AsyncIbusConnProbe;
+
+static void on_ibus_probe_conn_ready(GObject *src, GAsyncResult *res, gpointer ud) {
+    (void)src;
+    AsyncIbusConnProbe *p = (AsyncIbusConnProbe *)ud;
+    GError *err = NULL;
+    p->conn = g_dbus_connection_new_for_address_finish(res, &err);
+    if (err) g_error_free(err);
+    g_main_loop_quit(p->loop);
+}
+
+static gboolean on_ibus_probe_timeout(gpointer ud) {
+    g_cancellable_cancel(G_CANCELLABLE(ud));
+    return G_SOURCE_REMOVE;
+}
+
+static bool probe_dbus_addr_readonly(const char *addr) {
+    if (!addr || !*addr) return false;
+    /* Bound BOTH connection/auth setup AND the NameHasOwner check to 150ms so a hung IBus socket
+     * can never stall --doctor or installer health checks. */
+    GMainContext *pctx = g_main_context_new();
+    g_main_context_push_thread_default(pctx);
+    GCancellable *canc = g_cancellable_new();
+    AsyncIbusConnProbe probe = { g_main_loop_new(pctx, FALSE), NULL };
+    GSource *tsrc = g_timeout_source_new(150);
+    g_source_set_callback(tsrc, on_ibus_probe_timeout, canc, NULL);
+    g_source_attach(tsrc, pctx);
+    g_dbus_connection_new_for_address(
+        addr,
+        G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
+        NULL, canc, on_ibus_probe_conn_ready, &probe);
+    g_main_loop_run(probe.loop);
+    g_source_destroy(tsrc);
+    g_source_unref(tsrc);
+    g_main_loop_unref(probe.loop);
+    g_object_unref(canc);
+    g_main_context_pop_thread_default(pctx);
+    g_main_context_unref(pctx);
+
+    GDBusConnection *c = probe.conn;
+    if (!c || g_dbus_connection_is_closed(c)) {
+        if (c) g_object_unref(c);
+        return false;
+    }
+    /* Verify an actual IBus daemon owns org.freedesktop.IBus on this bus (bounded 150ms). */
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        c,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        g_variant_new("(s)", "org.freedesktop.IBus"),
+        G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NONE,
+        150,
+        NULL,
+        &err);
+    if (err) {
+        g_error_free(err);
+    }
+    gboolean has_owner = FALSE;
+    if (res) {
+        g_variant_get(res, "(b)", &has_owner);
+        g_variant_unref(res);
+    }
+    g_object_unref(c);
+    return has_owner ? true : false;
+}
+
+static bool probe_ibus_glob(const char *pattern) {
+    glob_t gl;
+    if (glob(pattern, 0, NULL, &gl) != 0) return false;
+    bool found = false;
+    for (size_t i = 0; i < gl.gl_pathc; i++) {
+        char addr[1024];
+        if (read_ibus_address_file(gl.gl_pathv[i], addr, sizeof(addr)) && probe_dbus_addr_readonly(addr)) {
+            found = true;
+            break;
+        }
+    }
+    globfree(&gl);
+    return found;
+}
+
+/* 100% side-effect-free IBus connectivity probe: never calls ibus_bus_new() (which creates/chmods socket dirs). */
+bool emocon_ibus_probe_readonly(void) {
+    if (g_bus && ibus_bus_is_connected(g_bus)) return true;
+    const char *env_addr = getenv("IBUS_ADDRESS");
+    if (env_addr && *env_addr && probe_dbus_addr_readonly(env_addr)) return true;
+
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char bus_dir[448];
+    if (xdg && xdg[0] == '/') {
+        snprintf(bus_dir, sizeof(bus_dir), "%s/ibus/bus", xdg);
+    } else if (home && home[0] == '/') {
+        snprintf(bus_dir, sizeof(bus_dir), "%s/.config/ibus/bus", home);
+    } else {
+        return false;
+    }
+
+    char pat[512];
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    if (wl && *wl) {
+        snprintf(pat, sizeof(pat), "%s/*-unix-%s", bus_dir, wl);
+        if (probe_ibus_glob(pat)) return true;
+        snprintf(pat, sizeof(pat), "%s/*-unix-wayland-%s", bus_dir, wl);
+        if (probe_ibus_glob(pat)) return true;
+    }
+    const char *disp = getenv("DISPLAY");
+    if (disp && *disp) {
+        const char *colon = strchr(disp, ':');
+        if (colon && colon[1]) {
+            char dnum[32];
+            size_t n = 0;
+            while (colon[1 + n] && colon[1 + n] != '.' && n < sizeof(dnum) - 1) {
+                dnum[n] = colon[1 + n];
+                n++;
+            }
+            dnum[n] = '\0';
+            if (n > 0) {
+                snprintf(pat, sizeof(pat), "%s/*-unix-%s", bus_dir, dnum);
+                if (probe_ibus_glob(pat)) return true;
+            }
+        }
+    }
+    if (!wl && !disp) {
+        snprintf(pat, sizeof(pat), "%s/*", bus_dir);
+        return probe_ibus_glob(pat);
+    }
+    return false;
 }
 
 bool emocon_ibus_init(void) {
@@ -249,39 +608,76 @@ bool emocon_ibus_init(void) {
     return true;
 }
 
-bool emocon_ibus_commit(const char *utf8_text) {
-    if (!utf8_text || !*utf8_text) return false;
-    /* Fast path on GNOME Wayland: Mutter Clutter.InputMethod.commit (< 3ms, zero engine switch) */
-    if (bridge_insert_text_fast(utf8_text)) {
-        return true;
-    }
+static bool ibus_daemon_commit(const char *utf8_text, uint64_t target_token) {
     if (!emocon_ibus_init()) return false;
+    if (g_restore_in_flight) {
+        /* Keep the outstanding async restoration and g_prev_engine intact until acknowledged;
+         * escalate overlapping deliveries to clipboard fallback instead of clobbering restore state! */
+        return false;
+    }
     if (g_restore_id) {
         g_source_remove(g_restore_id);
         g_restore_id = 0;
     }
+    if (!g_engine_active_or_pending && !g_active_engine) {
+        /* Require a valid previous-engine capture before switching so users are never stranded
+         * on emocon-commit without a restorable keyboard layout (escalates cleanly to clipboard). */
+        if (!read_prev_engine_silent()) {
+            return false;
+        }
+        g_prev_engine_loaded = true;
+    }
     g_engine_active_or_pending = true;
+    IbusQueuedItem *item = g_new0(IbusQueuedItem, 1);
+    item->text = g_strdup(utf8_text);
+    item->target_token = target_token;
     if (g_active_engine) {
-        g_queue_push_tail(&g_queue, g_strdup(utf8_text));
+        g_queue_push_tail(&g_queue, item);
         flush_queue();
         return true;
     }
-    if (!g_prev_engine_loaded) {
-        read_prev_engine_silent();
-        g_prev_engine_loaded = true;
-    }
-    g_queue_push_tail(&g_queue, g_strdup(utf8_text));
+    g_commit_gen++;
+    guint this_gen = g_commit_gen;
+    g_queue_push_tail(&g_queue, item);
     if (g_queue_expire_id) {
         g_source_remove(g_queue_expire_id);
         g_queue_expire_id = 0;
     }
     g_queue_expire_id = g_timeout_add(1500, expire_queue_cb, NULL);
-    ibus_bus_set_global_engine_async(g_bus, EMOCON_ENGINE_NAME, -1, NULL, NULL, NULL);
+    ibus_bus_set_global_engine_async(g_bus, EMOCON_ENGINE_NAME, -1, NULL, on_set_global_engine_done, GUINT_TO_POINTER(this_gen));
     return true;
 }
 
+static bool wayland_vk_direct_enabled(void) {
+    const char *v = getenv("EMOCON_WAYLAND_VK_DIRECT");
+    if (!v) return false;
+    return strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "TRUE") == 0;
+}
+
+int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
+    if (!utf8_text || !*utf8_text) return 0;
+    if (target_token == EMOCON_TARGET_INVALID) return -1;
+    /* Fast path on GNOME Wayland: Mutter Clutter.InputMethod.commit (< 3ms, target-verified).
+     * If bridge explicitly reports mismatch/timeout/ambiguous legacy false (-1), DO NOT fall through to IBus! */
+    int br = bridge_insert_text_for_target(utf8_text, target_token);
+    if (br == 1) return 1;
+    if (br < 0) return -1;
+    if (ibus_daemon_commit(utf8_text, target_token)) return 1;
+    /* On non-GNOME wlroots Wayland compositors (Hyprland, Sway, River, Niri, Wayfire), Wayland
+     * isolates external window focus from clients; default to safe manual clipboard delivery and
+     * allow opt-in direct typing via native zwp_virtual_keyboard_v1 when EMOCON_WAYLAND_VK_DIRECT=1. */
+    if (target_token == 0 && getenv("WAYLAND_DISPLAY") && !g_bridge_legacy_detected && wayland_vk_direct_enabled()) {
+        if (emocon_wayland_vk_type_utf8(utf8_text)) return 1;
+    }
+    return 0;
+}
+
+bool emocon_ibus_commit(const char *utf8_text) {
+    return emocon_ibus_commit_for_target(utf8_text, 0) == 1;
+}
+
 bool emocon_ibus_has_pending(void) {
-    return !g_queue_is_empty(&g_queue) || g_restore_id != 0;
+    return !g_queue_is_empty(&g_queue) || g_restore_id != 0 || g_restore_in_flight;
 }
 
 void emocon_ibus_restore_sync(void) {
@@ -293,14 +689,60 @@ void emocon_ibus_restore_sync(void) {
         g_source_remove(g_queue_expire_id);
         g_queue_expire_id = 0;
     }
-    g_queue_clear_full(&g_queue, g_free);
-    if (!g_engine_active_or_pending) return;
+    char *undelivered = drain_queue_joined();
+    if (undelivered) {
+        if (g_fail_cb) g_fail_cb(undelivered, g_fail_user_data);
+        g_free(undelivered);
+    }
+    if (!g_engine_active_or_pending && !g_restore_in_flight) return;
+    g_restore_gen++;
+    g_restore_in_flight = false;
     g_active_engine = NULL;
     g_engine_active_or_pending = false;
     if (!g_bus || !ibus_bus_is_connected(g_bus)) return;
-    if (g_prev_engine[0]) {
+    if (g_prev_engine_valid && g_prev_engine[0]) {
         ibus_bus_set_global_engine(g_bus, g_prev_engine);
     }
+}
+
+static uint64_t bridge_capture_method(const char *method_name) {
+    if (!getenv("WAYLAND_DISPLAY")) return 0;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return EMOCON_TARGET_INVALID;
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, method_name,
+        NULL, G_VARIANT_TYPE("(t)"), G_DBUS_CALL_FLAGS_NONE, 150, NULL, &err);
+    if (!err && res) {
+        g_bridge_legacy_detected = false;
+        guint64 tok = 0;
+        g_variant_get(res, "(t)", &tok);
+        g_variant_unref(res);
+        /* Bridge is live: tok == 0 means the user's intended target disappeared/cannot be focused! */
+        return (tok != 0) ? (uint64_t)tok : EMOCON_TARGET_INVALID;
+    }
+    bool absent = is_bridge_absent_error(err);
+    note_bridge_legacy_if_unknown(err);
+    if (err) g_error_free(err);
+    if (absent) {
+        return 0;
+    }
+    /* Timeout, transport ambiguity, OR legacy pre-reload bridge lacking target-aware capture:
+     * NEVER manufacture a token or downgrade to unrestricted token 0! */
+    return EMOCON_TARGET_INVALID;
+}
+
+uint64_t emocon_bridge_capture_target(void) {
+    return bridge_capture_method("CaptureAndFocusTarget");
+}
+
+uint64_t emocon_bridge_peek_target(void) {
+    return bridge_capture_method("CaptureTarget");
+}
+
+uint64_t emocon_bridge_capture_online_target(void) {
+    uint64_t tok = emocon_bridge_peek_target();
+    return (tok == 0) ? EMOCON_TARGET_INVALID : tok;
 }
 
 bool emocon_bridge_focus_last(void) {
@@ -323,6 +765,45 @@ bool emocon_bridge_focus_last(void) {
     return ok ? true : false;
 }
 
+bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
+    if (target_token == EMOCON_TARGET_INVALID) return false;
+    if (!getenv("WAYLAND_DISPLAY")) return false;
+    if (target_token == 0) {
+        /* Opt-in non-GNOME Wayland (bridge absent, never legacy, EMOCON_WAYLAND_VK_DIRECT=1):
+         * use native wlroots zwp_virtual_keyboard_v1 Ctrl+V when supported by the compositor. */
+        if (!g_bridge_legacy_detected && wayland_vk_direct_enabled() && emocon_wayland_vk_paste_ctrl_v()) {
+            return true;
+        }
+        return false;
+    }
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return false;
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "PasteClipboardForTarget",
+        g_variant_new("(t)", (guint64)target_token), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NONE, 1500, NULL, &err);
+    if (!err && res) {
+        g_bridge_legacy_detected = false;
+        gboolean ok = FALSE;
+        g_variant_get(res, "(b)", &ok);
+        g_variant_unref(res);
+        return ok ? true : false;
+    }
+    note_bridge_legacy_if_unknown(err);
+    if (err) g_error_free(err);
+    /* Never fall back to target-unaware legacy PasteClipboard() — leave on clipboard for manual paste. */
+    return false;
+}
+
+bool emocon_bridge_wayland_vk_ready(void) {
+    return emocon_wayland_vk_probe();
+}
+
+bool emocon_bridge_wayland_vk_direct_active(void) {
+    return wayland_vk_direct_enabled() && emocon_wayland_vk_probe();
+}
+
 bool emocon_bridge_paste_clipboard(void) {
     if (!getenv("WAYLAND_DISPLAY")) return false;
     GDBusConnection *conn = get_session_bus();
@@ -341,6 +822,10 @@ bool emocon_bridge_paste_clipboard(void) {
         g_variant_unref(res);
     }
     return ok ? true : false;
+}
+
+int emocon_bridge_hotkey_status(void) {
+    return 0;
 }
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {

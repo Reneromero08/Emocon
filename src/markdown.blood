@@ -1,0 +1,829 @@
+namespace emocon
+
+fn is_word_ascii(c: u8) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 128
+}
+
+fn is_md_escapable(c: u8) -> bool {
+    c == 92 || c == 96 || c == 42 || c == 95 || c == 123 || c == 125
+        || c == 91 || c == 93 || c == 40 || c == 41 || c == 35
+        || c == 43 || c == 45 || c == 46 || c == 33 || c == 124 || c == 126 || c == 62
+}
+
+fn is_fence_delim(t: str) -> u8 {
+    if t.len() < 3 {
+        return 0
+    }
+    let ch = t.byte(0)
+    if ch != 96 && ch != 126 {
+        return 0
+    }
+    if t.byte(1) == ch && t.byte(2) == ch {
+        return ch
+    }
+    0
+}
+
+fn fence_run_len(t: str, ch: u8) -> u64 {
+    let n: u64 = 0
+    while n < t.len() && t.byte(n) == ch {
+        n += 1
+    }
+    n
+}
+
+fn is_closing_fence(t: str, ch: u8, min_len: u64) -> bool {
+    let n = fence_run_len(t, ch)
+    if n < min_len {
+        return false
+    }
+    for i in n..t.len() {
+        let c = t.byte(i)
+        if c != 32 && c != 9 {
+            return false
+        }
+    }
+    true
+}
+
+fn is_horizontal_rule(t: str) -> bool {
+    if t.len() < 3 {
+        return false
+    }
+    let marker: u8 = 0
+    let count: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == 32 || c == 9 {
+            continue
+        }
+        if c == 45 || c == 42 || c == 95 {
+            if marker == 0 {
+                marker = c
+            } else if marker != c {
+                return false
+            }
+            count += 1
+        } else {
+            return false
+        }
+    }
+    count >= 3
+}
+
+/// True only for real GFM table alignment separator lines such as `| --- | :---: |` or `---|---`.
+fn is_table_separator_row(t: str) -> bool {
+    if t.len() < 3 || !t.contains("-") || !t.contains("|") {
+        return false
+    }
+    let has_dash = false
+    let pipe_cnt: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == 45 {
+            has_dash = true
+        } else if c == 124 {
+            pipe_cnt += 1
+        } else if c != 58 && c != 32 && c != 9 {
+            return false
+        }
+    }
+    has_dash && pipe_cnt >= 1
+}
+
+/// True when `t` contains at least one unescaped `|` outside matched backtick inline code spans.
+fn has_unquoted_table_pipe(t: str) -> bool {
+    let i: u64 = 0
+    let n = t.len()
+    let st = InlineScanState { budget: (n * 4) + 256 }
+    while i < n {
+        let c = t.byte(i)
+        if c == 92 && i + 1 < n {
+            i += 2
+            continue
+        }
+        if c == 96 {
+            let run: u64 = 0
+            while i + run < n && t.byte(i + run) == 96 {
+                run += 1
+            }
+            if find_closing_ticks(t, i + run, run, mut st) is .Some(end_t) {
+                i = end_t + run
+            } else {
+                i += run
+            }
+            continue
+        }
+        if c == 124 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn str_slice_bytes(s: str, start: u64, end: u64) -> str {
+    if start >= end || start >= s.len() {
+        return ""
+    }
+    let hi = if end > s.len() { s.len() } else { end }
+    let b = std.bytes.Bytes.with_capacity(hi - start)
+    for i in start..hi {
+        b.push_byte(s.byte(i))
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn strip_trailing_ws_bytes(s: str) -> str {
+    let end = s.len()
+    while end > 0 && (s.byte(end - 1) == 32 || s.byte(end - 1) == 9) {
+        end -= 1
+    }
+    str_slice_bytes(s, 0, end)
+}
+
+fn match_html_br_len(s: str, i: u64) -> u64 {
+    if i + 4 > s.len() || s.byte(i) != 60 {
+        return 0
+    }
+    let c1 = s.byte(i + 1)
+    let c2 = s.byte(i + 2)
+    if !((c1 == 98 || c1 == 66) && (c2 == 114 || c2 == 82)) {
+        return 0
+    }
+    let j = i + 3
+    while j < s.len() && (s.byte(j) == 32 || s.byte(j) == 9) {
+        j += 1
+    }
+    if j < s.len() && s.byte(j) == 47 {
+        j += 1
+        while j < s.len() && (s.byte(j) == 32 || s.byte(j) == 9) {
+            j += 1
+        }
+    }
+    if j < s.len() && s.byte(j) == 62 {
+        return (j + 1) - i
+    }
+    0
+}
+
+@derive(Copy)
+struct InlineScanState {
+    budget: u64 = 0
+    no_close_bracket: bool = false
+    no_close_paren: bool = false
+    no_tick1: bool = false
+    no_tick2: bool = false
+    no_star3: bool = false
+    no_star2: bool = false
+    no_star1: bool = false
+    no_under3: bool = false
+    no_under2: bool = false
+    no_under1: bool = false
+    no_tilde2: bool = false
+}
+
+fn find_closing_ticks(s: str, start: u64, tick_len: u64, mut st: InlineScanState) -> Option<u64> {
+    if st.budget == 0 || (tick_len == 1 && st.no_tick1) || (tick_len == 2 && st.no_tick2) {
+        return .None
+    }
+    let i = start
+    while i + tick_len <= s.len() {
+        if st.budget == 0 {
+            return .None
+        }
+        st.budget -= 1
+        if s.byte(i) == 96 {
+            let run: u64 = 0
+            while i + run < s.len() && s.byte(i + run) == 96 {
+                run += 1
+            }
+            if run == tick_len {
+                return .Some(i)
+            }
+            i += run
+        } else {
+            i += 1
+        }
+    }
+    if tick_len == 1 {
+        st.no_tick1 = true
+    } else if tick_len == 2 {
+        st.no_tick2 = true
+    }
+    .None
+}
+
+fn find_closing_delim2(s: str, start: u64, ch: u8, mut st: InlineScanState) -> Option<u64> {
+    if st.budget == 0 {
+        return .None
+    }
+    if (ch == 42 && st.no_star2) || (ch == 95 && st.no_under2) || (ch == 126 && st.no_tilde2) {
+        return .None
+    }
+    let i = start
+    while i + 1 < s.len() {
+        if st.budget == 0 {
+            return .None
+        }
+        st.budget -= 1
+        if s.byte(i) == 92 && i + 2 < s.len() {
+            i += 2
+            continue
+        }
+        if s.byte(i) == ch && s.byte(i + 1) == ch {
+            if i > start && s.byte(i - 1) != 32 && s.byte(i - 1) != 9 {
+                return .Some(i)
+            }
+        }
+        i += 1
+    }
+    if ch == 42 {
+        st.no_star2 = true
+    } else if ch == 95 {
+        st.no_under2 = true
+    } else if ch == 126 {
+        st.no_tilde2 = true
+    }
+    .None
+}
+
+fn find_closing_delim3(s: str, start: u64, ch: u8, mut st: InlineScanState) -> Option<u64> {
+    if st.budget == 0 {
+        return .None
+    }
+    if (ch == 42 && st.no_star3) || (ch == 95 && st.no_under3) {
+        return .None
+    }
+    let i = start
+    while i + 2 < s.len() {
+        if st.budget == 0 {
+            return .None
+        }
+        st.budget -= 1
+        if s.byte(i) == 92 && i + 2 < s.len() {
+            i += 2
+            continue
+        }
+        if s.byte(i) == ch && s.byte(i + 1) == ch && s.byte(i + 2) == ch {
+            if i > start && s.byte(i - 1) != 32 && s.byte(i - 1) != 9 {
+                return .Some(i)
+            }
+        }
+        i += 1
+    }
+    if ch == 42 {
+        st.no_star3 = true
+    } else if ch == 95 {
+        st.no_under3 = true
+    }
+    .None
+}
+
+fn find_closing_delim1(s: str, start: u64, ch: u8, word_boundary: bool, mut st: InlineScanState) -> Option<u64> {
+    if st.budget == 0 {
+        return .None
+    }
+    if (ch == 42 && st.no_star1) || (ch == 95 && st.no_under1) {
+        return .None
+    }
+    let i = start
+    while i < s.len() {
+        if st.budget == 0 {
+            return .None
+        }
+        st.budget -= 1
+        if s.byte(i) == 92 && i + 1 < s.len() {
+            i += 2
+            continue
+        }
+        if s.byte(i) == ch {
+            // Do not match a doubled delimiter as a single closing delimiter
+            if i + 1 < s.len() && s.byte(i + 1) == ch {
+                i += 2
+                continue
+            }
+            if i > start && s.byte(i - 1) != 32 && s.byte(i - 1) != 9 {
+                if !word_boundary || i + 1 >= s.len() || !is_word_ascii(s.byte(i + 1)) {
+                    return .Some(i)
+                }
+            }
+        }
+        i += 1
+    }
+    if ch == 42 {
+        st.no_star1 = true
+    } else if ch == 95 {
+        st.no_under1 = true
+    }
+    .None
+}
+
+fn parse_md_link_at(s: str, i: u64, mut st: InlineScanState) -> Option<(str, str, u64)> {
+    // Matches `[label](url)` or `[label](url "title")` starting at `[` in bounded O(n) total work.
+    if st.no_close_bracket || st.no_close_paren || st.budget == 0 || i >= s.len() || s.byte(i) != 91 {
+        return .None
+    }
+    let j = i + 1
+    let depth: u64 = 0
+    let close_br: u64 = 0
+    let found_br = false
+    let saw_any_close_br = false
+    while j < s.len() {
+        if st.budget == 0 {
+            return .None
+        }
+        st.budget -= 1
+        let c = s.byte(j)
+        if c == 92 && j + 1 < s.len() {
+            j += 2
+            continue
+        }
+        if c == 91 {
+            // Allow balanced nested brackets inside link labels (e.g. `[see [draft] notes](url)`);
+            // total work remains O(n) via `st.budget` and `st.no_close_bracket`.
+            depth += 1
+        } else if c == 93 {
+            saw_any_close_br = true
+            if depth == 0 {
+                close_br = j
+                found_br = true
+                break
+            }
+            depth -= 1
+        }
+        j += 1
+    }
+    if !found_br {
+        if !saw_any_close_br {
+            st.no_close_bracket = true
+        }
+        return .None
+    }
+    if close_br + 1 >= s.len() || s.byte(close_br + 1) != 40 {
+        return .None
+    }
+    let k = close_br + 2
+    let pdepth: u64 = 0
+    let close_p: u64 = 0
+    let found_p = false
+    let saw_any_close_p = false
+    while k < s.len() {
+        if st.budget == 0 {
+            return .None
+        }
+        st.budget -= 1
+        let c = s.byte(k)
+        if c == 92 && k + 1 < s.len() {
+            k += 2
+            continue
+        }
+        if c == 40 {
+            pdepth += 1
+        } else if c == 41 {
+            saw_any_close_p = true
+            if pdepth == 0 {
+                close_p = k
+                found_p = true
+                break
+            }
+            pdepth -= 1
+        }
+        k += 1
+    }
+    if !found_p {
+        if !saw_any_close_p {
+            st.no_close_paren = true
+        }
+        return .None
+    }
+    let label = str_slice_bytes(s, i + 1, close_br)
+    let raw_target = str_slice_bytes(s, close_br + 2, close_p).trim()
+    // Strip optional title (`url "title"`) and angle brackets (`<url>`)
+    let url = raw_target
+    if url.len() >= 2 && url.byte(0) == 60 {
+        let gt: u64 = 0
+        for u in 1..url.len() {
+            if url.byte(u) == 62 {
+                gt = u
+                break
+            }
+        }
+        if gt > 1 {
+            url = str_slice_bytes(url, 1, gt)
+        }
+    } else {
+        let sp = url.len()
+        for u in 0..url.len() {
+            if url.byte(u) == 32 || url.byte(u) == 9 {
+                sp = u
+                break
+            }
+        }
+        url = str_slice_bytes(url, 0, sp)
+    }
+    .Some((label, url, close_p + 1))
+}
+
+fn strip_inline_markdown_depth(s: str, depth: u64) -> str {
+    if s.is_empty() || depth > 8 {
+        return s.clone()
+    }
+    let n = s.len()
+    let st = InlineScanState { budget: (n * 4) + 256 }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let c = s.byte(i)
+        // 1. Backslash escape of Markdown punctuation
+        if c == 92 && i + 1 < n && is_md_escapable(s.byte(i + 1)) {
+            out.push_byte(s.byte(i + 1))
+            i += 2
+            continue
+        }
+        // 2. HTML <br> / <br/> -> newline
+        if c == 60 {
+            let br_len = match_html_br_len(s, i)
+            if br_len > 0 {
+                out.push_byte(10)
+                i += br_len
+                continue
+            }
+        }
+        // 3. Inline code span (`code` or ``code``) — preserve inner text verbatim!
+        if c == 96 {
+            let ticks: u64 = 0
+            while i + ticks < n && s.byte(i + ticks) == 96 {
+                ticks += 1
+            }
+            if find_closing_ticks(s, i + ticks, ticks, mut st) is .Some(end_t) {
+                let inner = str_slice_bytes(s, i + ticks, end_t)
+                // CommonMark strips one leading+trailing space if both are present and content isn't all spaces
+                if inner.len() >= 2 && inner.byte(0) == 32 && inner.byte(inner.len() - 1) == 32 && !inner.trim().is_empty() {
+                    inner = str_slice_bytes(inner, 1, inner.len() - 1)
+                }
+                out.push_str(inner)
+                i = end_t + ticks
+                continue
+            }
+            // Emit the unmatched run of backticks verbatim in O(ticks)
+            for t in 0..ticks {
+                out.push_byte(96)
+            }
+            i += ticks
+            continue
+        }
+        // 4. Image: ![alt](url) -> alt
+        if c == 33 && i + 1 < n && s.byte(i + 1) == 91 {
+            if parse_md_link_at(s, i + 1, mut st) is .Some((alt, _url, next_i)) {
+                if !alt.trim().is_empty() {
+                    out.push_str(strip_inline_markdown_depth(alt, depth + 1))
+                }
+                i = next_i
+                continue
+            }
+        }
+        // 5. Link: [label](url) -> `label (url)` (or `label` / `url` when equal or empty)
+        if c == 91 {
+            if parse_md_link_at(s, i, mut st) is .Some((label, url, next_i)) {
+                let clean_lbl = strip_inline_markdown_depth(label, depth + 1).trim()
+                if clean_lbl.is_empty() {
+                    out.push_str(url)
+                } else if url.is_empty() || clean_lbl == url {
+                    out.push_str(clean_lbl)
+                } else {
+                    out.push_str(clean_lbl)
+                    out.push_str(" (")
+                    out.push_str(url)
+                    out.push_str(")")
+                }
+                i = next_i
+                continue
+            }
+        }
+        // 6. Bold+Italic: ***text*** or ___text___
+        if (c == 42 || c == 95) && i + 2 < n && s.byte(i + 1) == c && s.byte(i + 2) == c {
+            let boundary_ok = (c == 42) || i == 0 || !is_word_ascii(s.byte(i - 1))
+            if boundary_ok && i + 3 < n && s.byte(i + 3) != 32 && s.byte(i + 3) != 9 {
+                if find_closing_delim3(s, i + 3, c, mut st) is .Some(end3) {
+                    let close_ok = (c == 42) || end3 + 3 >= n || !is_word_ascii(s.byte(end3 + 3))
+                    if close_ok {
+                        out.push_str(strip_inline_markdown_depth(str_slice_bytes(s, i + 3, end3), depth + 1))
+                        i = end3 + 3
+                        continue
+                    }
+                }
+            }
+        }
+        // 7. Bold / Strikethrough: **text**, __text__, ~~text~~
+        if (c == 42 || c == 95 || c == 126) && i + 1 < n && s.byte(i + 1) == c {
+            let boundary_ok = (c != 95) || i == 0 || !is_word_ascii(s.byte(i - 1))
+            if boundary_ok && i + 2 < n && s.byte(i + 2) != 32 && s.byte(i + 2) != 9 {
+                if find_closing_delim2(s, i + 2, c, mut st) is .Some(end2) {
+                    let close_ok = (c != 95) || end2 + 2 >= n || !is_word_ascii(s.byte(end2 + 2))
+                    if close_ok {
+                        out.push_str(strip_inline_markdown_depth(str_slice_bytes(s, i + 2, end2), depth + 1))
+                        i = end2 + 2
+                        continue
+                    }
+                }
+            }
+        }
+        // 8. Italic: *text* or _text_ (respecting word boundaries for `_` so snake_case is preserved!)
+        if c == 42 || c == 95 {
+            let is_under = (c == 95)
+            let boundary_ok = !is_under || i == 0 || !is_word_ascii(s.byte(i - 1))
+            if boundary_ok && i + 1 < n && s.byte(i + 1) != 32 && s.byte(i + 1) != 9 && s.byte(i + 1) != c {
+                if find_closing_delim1(s, i + 1, c, is_under, mut st) is .Some(end1) {
+                    out.push_str(strip_inline_markdown_depth(str_slice_bytes(s, i + 1, end1), depth + 1))
+                    i = end1 + 1
+                    continue
+                }
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Split a verified Markdown table row into tab-separated cleaned cells while leaving pipes
+/// inside matched inline code spans (e.g. `` `a | b` ``) intact and keeping escaped/unmatched
+/// backticks from swallowing later column separators.
+fn clean_markdown_table_row(t: str) -> str {
+    let start: u64 = 0
+    let end = t.len()
+    if start < end && t.byte(start) == 124 {
+        start += 1
+    }
+    if end > start && t.byte(end - 1) == 124 && (end < start + 2 || t.byte(end - 2) != 92) {
+        end -= 1
+    }
+    let body = str_slice_bytes(t, start, end)
+    let out = std.bytes.Bytes.with_capacity(body.len())
+    let cell_start: u64 = 0
+    let first = true
+    let n = body.len()
+    let st = InlineScanState { budget: (n * 4) + 256 }
+    let i: u64 = 0
+    while i < n {
+        let c = body.byte(i)
+        if c == 92 && i + 1 < n {
+            i += 2
+            continue
+        }
+        if c == 96 {
+            let run: u64 = 0
+            while i + run < n && body.byte(i + run) == 96 {
+                run += 1
+            }
+            if find_closing_ticks(body, i + run, run, mut st) is .Some(end_t) {
+                i = end_t + run
+            } else {
+                i += run
+            }
+            continue
+        }
+        if c == 124 {
+            let raw_cell = str_slice_bytes(body, cell_start, i).trim()
+            let clean_cell = strip_inline_markdown_depth(raw_cell, 0).trim()
+            if !first {
+                out.push_byte(9)
+            }
+            out.push_str(clean_cell)
+            first = false
+            cell_start = i + 1
+        }
+        i += 1
+    }
+    let last_raw = str_slice_bytes(body, cell_start, n).trim()
+    let last_clean = strip_inline_markdown_depth(last_raw, 0).trim()
+    if !first {
+        out.push_byte(9)
+    }
+    out.push_str(last_clean)
+    try { out.to_str()? } catch { std.Malformed { .. } => t.clone() }
+}
+
+fn clean_markdown_line(line: str) -> str {
+    // Strip leading blockquote markers (`> `, `>> `)
+    let cur = line.clone()
+    let lead_ws: u64 = 0
+    while lead_ws < cur.len() && (cur.byte(lead_ws) == 32 || cur.byte(lead_ws) == 9) {
+        lead_ws += 1
+    }
+    if lead_ws < cur.len() && cur.byte(lead_ws) == 62 {
+        let p = lead_ws
+        while p < cur.len() {
+            if cur.byte(p) == 62 {
+                p += 1
+                if p < cur.len() && cur.byte(p) == 32 {
+                    p += 1
+                }
+            } else {
+                break
+            }
+        }
+        cur = str_slice_bytes(cur, p, cur.len())
+    }
+
+    // Recompute indentation for headings / lists
+    let indent_len: u64 = 0
+    while indent_len < cur.len() && (cur.byte(indent_len) == 32 || cur.byte(indent_len) == 9) {
+        indent_len += 1
+    }
+    let indent = str_slice_bytes(cur, 0, indent_len)
+    let rest = str_slice_bytes(cur, indent_len, cur.len())
+    let trimmed = rest.trim()
+
+    if trimmed.is_empty() {
+        return ""
+    }
+
+    // ATX Heading: `### Title ###` -> `Title`
+    if rest.byte(0) == 35 {
+        let hashes: u64 = 0
+        while hashes < rest.len() && hashes < 6 && rest.byte(hashes) == 35 {
+            hashes += 1
+        }
+        if hashes > 0 && hashes < rest.len() && (rest.byte(hashes) == 32 || rest.byte(hashes) == 9) {
+            let htxt = str_slice_bytes(rest, hashes + 1, rest.len()).trim()
+            // Strip optional closing ATX hashes (` ##`)
+            let hend = htxt.len()
+            while hend > 0 && htxt.byte(hend - 1) == 35 {
+                hend -= 1
+            }
+            if hend < htxt.len() && hend > 0 && (htxt.byte(hend - 1) == 32 || htxt.byte(hend - 1) == 9) {
+                htxt = str_slice_bytes(htxt, 0, hend).trim()
+            }
+            return strip_inline_markdown_depth(htxt, 0)
+        }
+    }
+
+    // Unordered list / task list: `- item`, `* item`, `+ item`, `- [x] done`
+    if (rest.byte(0) == 45 || rest.byte(0) == 42 || rest.byte(0) == 43)
+        && rest.len() >= 2 && (rest.byte(1) == 32 || rest.byte(1) == 9) {
+        let item = str_slice_bytes(rest, 2, rest.len()).trim()
+        let prefix = "• "
+        if item.len() >= 4 && item.byte(0) == 91 && item.byte(2) == 93 && (item.byte(3) == 32 || item.byte(3) == 9) {
+            let box_c = item.byte(1)
+            if box_c == 120 || box_c == 88 {
+                prefix = "[x] "
+                item = str_slice_bytes(item, 4, item.len()).trim()
+            } else if box_c == 32 {
+                prefix = "[ ] "
+                item = str_slice_bytes(item, 4, item.len()).trim()
+            }
+        }
+        let out = indent.clone()
+        out.push(prefix)
+        out.push(strip_inline_markdown_depth(item, 0))
+        return out
+    }
+
+    // Ordered list: `1. item` or `1) item`
+    let d: u64 = 0
+    while d < rest.len() && rest.byte(d) >= 48 && rest.byte(d) <= 57 {
+        d += 1
+    }
+    if d > 0 && d + 1 < rest.len()
+        && (rest.byte(d) == 46 || rest.byte(d) == 41)
+        && (rest.byte(d + 1) == 32 || rest.byte(d + 1) == 9) {
+        let num_pfx = str_slice_bytes(rest, 0, d + 2)
+        let item = str_slice_bytes(rest, d + 2, rest.len())
+        let out = indent.clone()
+        out.push(num_pfx)
+        out.push(strip_inline_markdown_depth(item, 0))
+        return out
+    }
+
+    let out = indent.clone()
+    out.push(strip_inline_markdown_depth(rest, 0))
+    strip_trailing_ws_bytes(out)
+}
+
+/// Convert Markdown / AI chat text into clean, readable plain text in bounded linear time,
+/// preserving code block contents verbatim, inline code pipes, paragraph breaks, lists, and URLs.
+pub fn strip_markdown_plain_text(raw: str) -> str {
+    if raw.is_empty() {
+        return ""
+    }
+    // Normalize CRLF / CR line endings to LF
+    let norm_b = std.bytes.Bytes.with_capacity(raw.len())
+    let idx: u64 = 0
+    while idx < raw.len() {
+        let c = raw.byte(idx)
+        if c == 13 {
+            norm_b.push_byte(10)
+            if idx + 1 < raw.len() && raw.byte(idx + 1) == 10 {
+                idx += 2
+            } else {
+                idx += 1
+            }
+        } else {
+            norm_b.push_byte(c)
+            idx += 1
+        }
+    }
+    let norm = try { norm_b.to_str()? } catch { std.Malformed { .. } => raw.clone() }
+
+    let raw_lines: Vec<str> = []
+    for ln in norm.lines() {
+        raw_lines.push(ln.clone())
+    }
+
+    let out_lines: Vec<str> = []
+    let in_fence = false
+    let fence_ch: u8 = 0
+    let fence_len: u64 = 0
+    let in_table = false
+    let blank_run: u64 = 0
+
+    let li: u64 = 0
+    while li < raw_lines.len() {
+        let ln = raw_lines[li]
+        let t = ln.trim()
+        if in_fence {
+            if is_closing_fence(t, fence_ch, fence_len) {
+                in_fence = false
+                fence_ch = 0
+                fence_len = 0
+            } else {
+                out_lines.push(ln.clone())
+                blank_run = 0
+            }
+            li += 1
+            continue
+        }
+
+        let fd = is_fence_delim(t)
+        if fd != 0 {
+            in_fence = true
+            in_table = false
+            fence_ch = fd
+            fence_len = fence_run_len(t, fd)
+            li += 1
+            continue
+        }
+
+        if is_horizontal_rule(t) {
+            in_table = false
+            li += 1
+            continue
+        }
+
+        // Only treat pipe lines as Markdown table rows when anchored by a real `|---|` separator row!
+        if in_table {
+            if t.is_empty() || !has_unquoted_table_pipe(t) {
+                in_table = false
+            } else if is_table_separator_row(t) {
+                li += 1
+                continue
+            } else {
+                out_lines.push(clean_markdown_table_row(t))
+                blank_run = 0
+                li += 1
+                continue
+            }
+        }
+
+        if has_unquoted_table_pipe(t) && li + 1 < raw_lines.len() && is_table_separator_row(raw_lines[li + 1].trim()) {
+            out_lines.push(clean_markdown_table_row(t))
+            blank_run = 0
+            in_table = true
+            li += 2
+            continue
+        }
+
+        let cleaned = clean_markdown_line(ln)
+        if cleaned.trim().is_empty() {
+            if !out_lines.is_empty() && blank_run == 0 {
+                out_lines.push("")
+                blank_run = 1
+            }
+        } else {
+            out_lines.push(move cleaned)
+            blank_run = 0
+        }
+        li += 1
+    }
+
+    // Trim trailing blank lines
+    let keep_len = out_lines.len()
+    while keep_len > 0 && out_lines[keep_len - 1].is_empty() {
+        keep_len -= 1
+    }
+
+    if keep_len == 0 {
+        return raw.clone()
+    }
+
+    let res = std.bytes.Bytes.with_capacity(norm.len())
+    for k in 0..keep_len {
+        if k > 0 {
+            res.push_byte(10)
+        }
+        res.push_str(out_lines[k])
+    }
+    try { res.to_str()? } catch { std.Malformed { .. } => raw.clone() }
+}

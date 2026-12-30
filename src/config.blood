@@ -38,16 +38,27 @@ pub struct Config {
     pub close_on_enter: bool = true
     pub always_on_top: bool = true
     pub keep_in_background: bool = true
+    pub start_on_login: bool = false
     pub snips_hotkey_enabled: bool = true
     pub snips_hotkey_synced: bool = false
     pub clipboard_enabled: bool = true
     pub clipboard_clear_on_startup: bool = false
+    pub clipboard_auto_gif_url: bool = false
+    pub strip_markdown_paste: bool = false
+    pub clipboard_notice_seen: bool = false
+    pub gnome_login_tip_seen: bool = false
     pub clipboard_limit: u64 = 25
     pub gif_paste_mode: str = "file"
     pub gif_animate_mode: str = "visible"
     pub gif_restore_clipboard: bool = true
     pub gif_provider: str = "klipy"
     pub gif_api_key: str = ""
+    pub klipy_api_key: str = ""
+    pub giphy_api_key: str = ""
+    pub klipy_key_confirmed: bool = false
+    pub giphy_key_confirmed: bool = false
+    pub gif_keys_confirmed: bool = false
+    pub gif_key_schema: u64 = 0
     pub gif_content_filter: str = "medium"
     pub window_x: Option<i64> = .None
     pub window_y: Option<i64> = .None
@@ -59,6 +70,7 @@ pub struct Config {
     pub custom_kaomoji: Vec<CustomSnippet> = []
     pub text_snippets: Vec<TextSnippet> = []
     pub snippet_trash: Vec<TextSnippet> = []
+    pub pending_snippet_img_evictions: Vec<str> = []
     pub seeded_default_snippets: bool = false
     pub recent_items: Vec<RecentItem> = []
     pub emoji_recent: Vec<str> = []
@@ -114,13 +126,59 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     if cfg.gif_animate_mode != "visible" && cfg.gif_animate_mode != "hover" {
         cfg.gif_animate_mode = "visible"
     }
-    if cfg.gif_provider != "klipy" && cfg.gif_provider != "giphy" {
+    let raw_prov = cfg.gif_provider.clone()
+    let prov_recognized = (raw_prov == "klipy" || raw_prov == "giphy")
+    if !prov_recognized {
         cfg.gif_provider = "klipy"
     }
     if cfg.gif_content_filter != "off" && cfg.gif_content_filter != "low" && cfg.gif_content_filter != "medium" && cfg.gif_content_filter != "high" {
         cfg.gif_content_filter = "medium"
     }
+    cfg.klipy_api_key = cfg.klipy_api_key.trim()
+    cfg.giphy_api_key = cfg.giphy_api_key.trim()
     cfg.gif_api_key = cfg.gif_api_key.trim()
+    // Never auto-activate an ambiguous legacy `gif_api_key` OR any unconfirmed pre-schema-2
+    // credential (including `32d4656`, `fbdb201`, OR historical global `gif_keys_confirmed: true`
+    // from `a07c03b`, which could be set while removing or switching providers!).
+    // Per-provider confirmation flags (`klipy_key_confirmed` / `giphy_key_confirmed`) are the
+    // SOLE authorization to send credentials over the network!
+    cfg.gif_keys_confirmed = false
+    if !prov_recognized {
+        cfg.gif_api_key = ""
+    } else if !cfg.gif_api_key.is_empty() {
+        // Deduplicate intermediate `32d4656` unconfirmed mirror back into dormant `gif_api_key`
+        if !cfg.klipy_key_confirmed && cfg.klipy_api_key == cfg.gif_api_key {
+            cfg.klipy_api_key = ""
+        }
+        if !cfg.giphy_key_confirmed && cfg.giphy_api_key == cfg.gif_api_key {
+            cfg.giphy_api_key = ""
+        }
+    }
+    if cfg.klipy_api_key.is_empty() {
+        cfg.klipy_key_confirmed = false
+    }
+    if cfg.giphy_api_key.is_empty() {
+        cfg.giphy_key_confirmed = false
+    }
+    // Pre-schema-3 single-key migration (`32d4656 -> fbdb201` or `a07c03b` global-flag removal):
+    // when `gif_key_schema < 3`, `gif_api_key` is empty, neither per-provider flag is confirmed,
+    // and EXACTLY ONE slot is populated, demote that single ambiguous pre-schema-3 key into
+    // dormant generic `gif_api_key` so the user can explicitly assign it to KLIPY or GIPHY.
+    // Once upgraded (`gif_key_schema >= 3`), provider-specific slots NEVER move across providers!
+    if cfg.gif_key_schema < 3 {
+        let has_k = !cfg.klipy_api_key.is_empty()
+        let has_g = !cfg.giphy_api_key.is_empty()
+        if prov_recognized && cfg.gif_api_key.is_empty() && !cfg.klipy_key_confirmed && !cfg.giphy_key_confirmed {
+            if has_k && !has_g {
+                cfg.gif_api_key = cfg.klipy_api_key.clone()
+                cfg.klipy_api_key = ""
+            } else if has_g && !has_k {
+                cfg.gif_api_key = cfg.giphy_api_key.clone()
+                cfg.giphy_api_key = ""
+            }
+        }
+        cfg.gif_key_schema = 3
+    }
     if cfg.window_w is .Some(w) {
         cfg.window_w = .Some(std.num.clamp(w, 320, 1200))
     }
@@ -193,7 +251,7 @@ pub fn sanitize_config(move cfg: Config) -> Config {
         if cfg.text_snippets.is_empty() {
             cfg.text_snippets = [TextSnippet {
                 title: "Step back",
-                text: "Lets take a step back, is there anything we're not seeing? What is the big picture?",
+                text: "Let's take a step back. What might we be missing? What's the bigger picture?",
                 category: "Prompts",
                 tags: ["prompt", "perspective", "review", "big picture"],
             }]
@@ -203,13 +261,97 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     cfg
 }
 
-pub fn config_dir() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
-    std.path.join(xdg, "emocon")
+pub fn is_abs_dir_path(p: str) -> bool {
+    if p.is_empty() {
+        return false
+    }
+    if p.byte(0) == 47 { // '/'
+        return true
+    }
+    if p.len() >= 3 {
+        let c0 = p.byte(0)
+        let is_alpha = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)
+        if is_alpha && p.byte(1) == 58 && (p.byte(2) == 47 || p.byte(2) == 92) { // C:/ or C:\
+            return true
+        }
+    }
+    false
 }
 
-pub fn config_path() -> str needs { std.sys.Env } {
+pub fn resolve_home_dir() -> str needs { std.sys.Env } {
+    let h = std.sys.Env.var("HOME") ?? ""
+    if is_abs_dir_path(h) {
+        return h
+    }
+    let up = std.sys.Env.var("USERPROFILE") ?? ""
+    if is_abs_dir_path(up) {
+        return up
+    }
+    let hd = std.sys.Env.var("HOMEDRIVE") ?? ""
+    let hp = std.sys.Env.var("HOMEPATH") ?? ""
+    if !hd.is_empty() && !hp.is_empty() {
+        let joined = hd.clone()
+        joined.push(hp)
+        if is_abs_dir_path(joined) {
+            return joined
+        }
+    }
+    "/tmp"
+}
+
+/// Preserve pre-existing Windows user data saved under legacy `HOME/.config/emocon`
+/// or `HOME/.local/share/emocon` when upgrading to APPDATA/LOCALAPPDATA roots.
+/// Uses per-payload sentinels (e.g. `emocon/config.json`, `emocon/gifs/index.json`)
+/// so creating a cache file like `catalog-v2.bin` never hides a legacy GIF Vault.
+pub fn resolve_storage_root_with_legacy(xdg: str, win_root: str, legacy_root: str, sentinel_rel: str) -> str needs { std.sys.Fs } {
+    if is_abs_dir_path(xdg) {
+        return xdg.clone()
+    }
+    if is_abs_dir_path(win_root) {
+        if is_abs_dir_path(legacy_root) && win_root != legacy_root {
+            let new_sentinel = std.path.join(win_root, sentinel_rel)
+            let old_sentinel = std.path.join(legacy_root, sentinel_rel)
+            let has_new = try { std.sys.Fs.exists(new_sentinel)? } catch { std.sys.IoError { .. } => false }
+            let has_old = try { std.sys.Fs.exists(old_sentinel)? } catch { std.sys.IoError { .. } => false }
+            if !has_new && has_old {
+                return legacy_root.clone()
+            }
+        }
+        return win_root.clone()
+    }
+    legacy_root.clone()
+}
+
+pub fn xdg_config_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = resolve_home_dir()
+    let legacy_home = std.sys.Env.var("HOME") ?? ""
+    let legacy_root = if is_abs_dir_path(legacy_home) { std.path.join(legacy_home, ".config") } else { std.path.join(home, ".config") }
+    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_CONFIG_HOME") ?? "", std.sys.Env.var("APPDATA") ?? "", legacy_root, "emocon/config.json")
+}
+
+pub fn xdg_cache_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = resolve_home_dir()
+    let legacy_home = std.sys.Env.var("HOME") ?? ""
+    let legacy_root = if is_abs_dir_path(legacy_home) { std.path.join(legacy_home, ".cache") } else { std.path.join(home, ".cache") }
+    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_CACHE_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", legacy_root, "emocon/clip/index.json")
+}
+
+pub fn xdg_data_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = resolve_home_dir()
+    let legacy_home = std.sys.Env.var("HOME") ?? ""
+    let legacy_root = if is_abs_dir_path(legacy_home) {
+        std.path.join(std.path.join(legacy_home, ".local"), "share")
+    } else {
+        std.path.join(std.path.join(home, ".local"), "share")
+    }
+    resolve_storage_root_with_legacy(std.sys.Env.var("XDG_DATA_HOME") ?? "", std.sys.Env.var("LOCALAPPDATA") ?? "", legacy_root, "emocon/gifs/index.json")
+}
+
+pub fn config_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    std.path.join(xdg_config_root(), "emocon")
+}
+
+pub fn config_path() -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(config_dir(), "config.json")
 }
 
@@ -219,7 +361,7 @@ pub struct NextPosHint {
     pub y: i64
 }
 
-pub fn next_pos_hint_path() -> str needs { std.sys.Env } {
+pub fn next_pos_hint_path() -> str needs { std.sys.Env, std.sys.Fs } {
     std.path.join(config_dir(), "next_pos.json")
 }
 
@@ -237,15 +379,46 @@ pub fn write_next_pos_hint(x: i64, y: i64) needs { std.sys.Env, std.sys.Fs } {
     write_next_pos_hint_to(next_pos_hint_path(), x, y)
 }
 
-pub fn load_config_from(p: str) -> Config needs { std.sys.Fs } {
+pub enum ConfigLoadStatus {
+    Absent,
+    Valid(Config),
+    Unreadable,
+    Malformed,
+}
+
+pub fn inspect_config_from(p: str) -> ConfigLoadStatus needs { std.sys.Fs } {
+    let exists = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => return .Unreadable }
+    if !exists {
+        return .Absent
+    }
     let raw = try { std.sys.Fs.read_text(p)? } catch {
-        std.sys.IoError { .. } => return sanitize_config(Config {}),
-        std.Malformed { .. } => return sanitize_config(Config {}),
+        std.sys.IoError { .. } => return .Unreadable,
+        std.Malformed { .. } => return .Malformed,
     }
     let decoded = try { std.json.decode<Config>(raw)? } catch {
-        std.json.Bad { .. } => return sanitize_config(Config {}),
+        std.json.Bad { .. } => return .Malformed,
     }
-    sanitize_config(move decoded)
+    let had_per_prov_flags = raw.contains("\"klipy_key_confirmed\"") || raw.contains("\"giphy_key_confirmed\"")
+    if decoded.gif_key_schema < 3 && (had_per_prov_flags || decoded.gif_key_schema == 2) {
+        // Pre-schema-3 intermediate profile (`c8ba3c9`/`5054b28`/`c3594a4`):
+        // 1. Require renewed explicit per-provider confirmation (never trust inferred flags
+        //    converted from historical global `gif_keys_confirmed` — P1-B).
+        // 2. Preserve per-provider slot ownership (`gif_key_schema = 3` before `sanitize_config`)
+        //    so a remaining pending slot after removing the opposite provider is NEVER demoted
+        //    to generic `gif_api_key` (P1-3).
+        decoded.klipy_key_confirmed = false
+        decoded.giphy_key_confirmed = false
+        decoded.gif_keys_confirmed = false
+        decoded.gif_key_schema = 3
+    }
+    .Valid(sanitize_config(move decoded))
+}
+
+pub fn load_config_from(p: str) -> Config needs { std.sys.Fs } {
+    match inspect_config_from(p) {
+        .Valid(cfg) => cfg,
+        _ => sanitize_config(Config {}),
+    }
 }
 
 pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } {
@@ -271,25 +444,442 @@ pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { std.sy
     save_config_to(cfg, config_path())?
 }
 
+pub fn active_gif_api_key(cfg: Config) -> str {
+    // Only return explicitly confirmed provider-scoped credentials; NEVER auto-send dormant or
+    // unconfirmed legacy/intermediate keys!
+    if cfg.gif_provider == "giphy" {
+        return if cfg.giphy_key_confirmed { cfg.giphy_api_key.trim() } else { "" }
+    }
+    if cfg.klipy_key_confirmed { cfg.klipy_api_key.trim() } else { "" }
+}
+
+pub fn has_pending_legacy_gif_key(cfg: Config) -> bool {
+    !cfg.gif_api_key.trim().is_empty()
+        || (!cfg.klipy_api_key.trim().is_empty() && !cfg.klipy_key_confirmed)
+        || (!cfg.giphy_api_key.trim().is_empty() && !cfg.giphy_key_confirmed)
+}
+
+pub fn is_hex16(s: str) -> bool {
+    if s.len() != 16 {
+        return false
+    }
+    for i in 0..16 {
+        let c = s.byte(i)
+        let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Outcome of a staged durable atomic file write distinguishing pre-rename failures from a
+/// post-rename parent-directory sync failure (`SyncDir` = new file IS already published!).
+@derive(Copy, Eq)
+pub enum AtomicWriteOutcome {
+    Committed,
+    FailedBeforePublish,
+    PublishedSyncDirFailed,
+}
+
+pub fn write_atomic_text_staged(path: str, content: str) -> AtomicWriteOutcome needs { std.sys.Fs } {
+    let af = try { std.sys.AtomicFile.create(path, 0o600u32)? } catch {
+        std.sys.IoError { .. } => return .FailedBeforePublish,
+    }
+    let write_ok = try {
+        std.sys.AtomicFile.write_all(af, std.bytes.of_str(content))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !write_ok {
+        std.sys.AtomicFile.abort(move af)
+        return .FailedBeforePublish
+    }
+    try {
+        std.sys.AtomicFile.commit_durable_staged(move af, std.os.SyncMode.Stable)?
+        .Committed
+    } catch {
+        e => if std.sys.AtomicCommitError.is_published(e) {
+            .PublishedSyncDirFailed
+        } else {
+            .FailedBeforePublish
+        },
+    }
+}
+
+/// Strict directory equality predicate for DESTRUCTIVE cleanup (temp/search file removal).
+/// Requires exact canonical path equality OR positively matching OS filesystem identity
+/// (`Stat.file_id`). NEVER uses case-folded string comparison, so distinct sibling directories
+/// like `gif-cache` and `GIF-CACHE` on case-sensitive POSIX filesystems NEVER collide!
+pub fn dirs_strictly_same_for_cleanup(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a.is_empty() || b.is_empty() {
+        return false
+    }
+    let a_canon = try { std.path.resolve(a)? } catch { std.sys.IoError { .. } => a.clone() }
+    let b_canon = try { std.path.resolve(b)? } catch { std.sys.IoError { .. } => b.clone() }
+    if a_canon == b_canon {
+        return true
+    }
+    let sa_opt = try { Option.Some(std.sys.Fs.stat(a)?) } catch { std.sys.IoError { .. } => .None }
+    let sb_opt = try { Option.Some(std.sys.Fs.stat(b)?) } catch { std.sys.IoError { .. } => .None }
+    if sa_opt is .Some(sa) && sb_opt is .Some(sb) {
+        if std.sys.Stat.file_id(sa) is .Some(fa) && std.sys.Stat.file_id(sb) is .Some(fb) {
+            return fa == fb
+        }
+    }
+    false
+}
+
+/// True when `a` and `b` refer to the same destination file via exact path, canonical path,
+/// OS filesystem identity (`Stat.file_id`, covering symlinks, hard links, NTFS/APFS aliases),
+/// or case-folded leaf inside the same parent directory (protecting not-yet-created files on
+/// case-insensitive volumes too).
+pub fn paths_refer_to_same_target(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a.is_empty() || b.is_empty() {
+        return false
+    }
+    if a == b {
+        return true
+    }
+    let a_canon = try { std.path.resolve(a)? } catch { std.sys.IoError { .. } => a.clone() }
+    let b_canon = try { std.path.resolve(b)? } catch { std.sys.IoError { .. } => b.clone() }
+    if a_canon == b_canon {
+        return true
+    }
+    let sa_opt = try { Option.Some(std.sys.Fs.stat(a)?) } catch { std.sys.IoError { .. } => .None }
+    let sb_opt = try { Option.Some(std.sys.Fs.stat(b)?) } catch { std.sys.IoError { .. } => .None }
+    if sa_opt is .Some(sa) && sb_opt is .Some(sb) {
+        if std.sys.Stat.file_id(sa) is .Some(fa) && std.sys.Stat.file_id(sb) is .Some(fb) {
+            if fa == fb {
+                return true
+            }
+        }
+    }
+    let la = try { std.path.file_name(a_canon)? } catch { std.NotFound { .. } => "" }
+    let lb = try { std.path.file_name(b_canon)? } catch { std.NotFound { .. } => "" }
+    if la.is_empty() || lb.is_empty() || ascii_lower(la) != ascii_lower(lb) {
+        return false
+    }
+    let pa = try { std.path.parent(a_canon)? } catch { std.NotFound { .. } => "" }
+    let pb = try { std.path.parent(b_canon)? } catch { std.NotFound { .. } => "" }
+    if pa.is_empty() || pb.is_empty() {
+        return false
+    }
+    let pa_c = try { std.path.resolve(pa)? } catch { std.sys.IoError { .. } => pa.clone() }
+    let pb_c = try { std.path.resolve(pb)? } catch { std.sys.IoError { .. } => pb.clone() }
+    if pa_c == pb_c || ascii_lower(pa_c) == ascii_lower(pb_c) {
+        return true
+    }
+    let spa_opt = try { Option.Some(std.sys.Fs.stat(pa_c)?) } catch { std.sys.IoError { .. } => .None }
+    let spb_opt = try { Option.Some(std.sys.Fs.stat(pb_c)?) } catch { std.sys.IoError { .. } => .None }
+    if spa_opt is .Some(spa) && spb_opt is .Some(spb) {
+        if std.sys.Stat.file_id(spa) is .Some(fpa) && std.sys.Stat.file_id(spb) is .Some(fpb) {
+            return fpa == fpb
+        }
+    }
+    false
+}
+
+/// Standard IEEE 802.3 CRC-32 used by PNG chunks (`type + data`).
+pub fn png_crc32(raw: [u8], start: u64, len: u64) -> u64 {
+    let crc: u64 = 0xFFFFFFFFu64
+    for i in 0..len {
+        crc = crc ^ raw[start + i].to_u64()
+        for _ in 0..8 {
+            if (crc & 1u64) != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320u64
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 0xFFFFFFFFu64
+}
+
+/// Strict structural PNG validator: checks 8-byte PNG signature, mandatory leading `IHDR`
+/// (13 bytes, valid 1..=16384 dimensions, exact PNG-spec bit-depth/color-type combinations),
+/// IEEE CRC-32 on EVERY chunk, mandatory `PLTE` for indexed color (`ct == 3`), non-empty RFC 1950
+/// zlib `IDAT` stream (rejects empty 6-byte header+checksum streams and reserved `BTYPE=11`, and
+/// fully validates stored-deflate `BTYPE=00` blocks including `LEN/~NLEN`, exact scanline size,
+/// and exact Adler-32 checksum!), and terminating `IEND` (len 0) at exact EOF.
+pub fn is_valid_png_structure(raw: [u8]) -> bool {
+    // Minimal valid PNG is 8 sig + 25 IHDR + 19 IDAT(>=7B zlib) + 12 IEND = 64 bytes;
+    // cap matches MAX_CLIP_CACHE_BYTES (50 MiB) so large valid clipboard PNGs recover cleanly.
+    if raw.len() < 64 || raw.len() > 52428800u64 {
+        return false
+    }
+    if !(raw[0] == 0x89u8 && raw[1] == 0x50u8 && raw[2] == 0x4eu8 && raw[3] == 0x47u8
+        && raw[4] == 0x0du8 && raw[5] == 0x0au8 && raw[6] == 0x1au8 && raw[7] == 0x0au8) {
+        return false
+    }
+    let pos: u64 = 8
+    let saw_ihdr = false
+    let saw_plte = false
+    let need_plte = false
+    let saw_idat = false
+    let saw_iend = false
+    let ihdr_w: u64 = 0
+    let ihdr_h: u64 = 0
+    let ihdr_bd: u64 = 0
+    let ihdr_ct: u64 = 0
+    let ihdr_inter: u64 = 0
+    let idat_buf: Vec<u8> = []
+    while pos < raw.len() {
+        if pos + 12 > raw.len() {
+            return false
+        }
+        let clen = (raw[pos].to_u64() << 24)
+            | (raw[pos + 1].to_u64() << 16)
+            | (raw[pos + 2].to_u64() << 8)
+            | raw[pos + 3].to_u64()
+        let t0 = raw[pos + 4]
+        let t1 = raw[pos + 5]
+        let t2 = raw[pos + 6]
+        let t3 = raw[pos + 7]
+        let alpha_ok = ((t0 >= 65 && t0 <= 90) || (t0 >= 97 && t0 <= 122))
+            && ((t1 >= 65 && t1 <= 90) || (t1 >= 97 && t1 <= 122))
+            && ((t2 >= 65 && t2 <= 90) || (t2 >= 97 && t2 <= 122))
+            && ((t3 >= 65 && t3 <= 90) || (t3 >= 97 && t3 <= 122))
+        if !alpha_ok {
+            return false
+        }
+        if clen > raw.len() - (pos + 12) {
+            return false
+        }
+        let data_off = pos + 8
+        let crc_off = data_off + clen
+        let stored_crc = (raw[crc_off].to_u64() << 24)
+            | (raw[crc_off + 1].to_u64() << 16)
+            | (raw[crc_off + 2].to_u64() << 8)
+            | raw[crc_off + 3].to_u64()
+        let calc_crc = png_crc32(raw, pos + 4, 4 + clen)
+        if stored_crc != calc_crc {
+            return false
+        }
+        if !saw_ihdr {
+            // First chunk MUST be IHDR (73, 72, 68, 82) with length 13
+            if !(t0 == 73 && t1 == 72 && t2 == 68 && t3 == 82 && clen == 13) {
+                return false
+            }
+            let w = (raw[data_off].to_u64() << 24)
+                | (raw[data_off + 1].to_u64() << 16)
+                | (raw[data_off + 2].to_u64() << 8)
+                | raw[data_off + 3].to_u64()
+            let h = (raw[data_off + 4].to_u64() << 24)
+                | (raw[data_off + 5].to_u64() << 16)
+                | (raw[data_off + 6].to_u64() << 8)
+                | raw[data_off + 7].to_u64()
+            let bd = raw[data_off + 8]
+            let ct = raw[data_off + 9]
+            let comp = raw[data_off + 10]
+            let filt = raw[data_off + 11]
+            let inter = raw[data_off + 12]
+            if w == 0 || w > 16384 || h == 0 || h > 16384 { return false }
+            let combo_ok = if ct == 0 {
+                bd == 1 || bd == 2 || bd == 4 || bd == 8 || bd == 16
+            } else if ct == 2 || ct == 4 || ct == 6 {
+                bd == 8 || bd == 16
+            } else if ct == 3 {
+                bd == 1 || bd == 2 || bd == 4 || bd == 8
+            } else {
+                false
+            }
+            if !combo_ok || comp != 0 || filt != 0 || inter > 1 { return false }
+            if ct == 3 { need_plte = true }
+            ihdr_w = w
+            ihdr_h = h
+            ihdr_bd = bd.to_u64()
+            ihdr_ct = ct.to_u64()
+            ihdr_inter = inter.to_u64()
+            saw_ihdr = true
+        } else if t0 == 80 && t1 == 76 && t2 == 84 && t3 == 69 { // PLTE
+            if clen == 0 || (clen % 3) != 0 || clen > 768 || saw_idat { return false }
+            saw_plte = true
+        } else if t0 == 73 && t1 == 68 && t2 == 65 && t3 == 84 { // IDAT
+            saw_idat = true
+            for zi in 0..clen {
+                idat_buf.push(raw[data_off + zi])
+            }
+        } else if t0 == 73 && t1 == 69 && t2 == 78 && t3 == 68 { // IEND
+            if clen != 0 { return false }
+            saw_iend = true
+            pos = pos + 12
+            break
+        }
+        pos = pos + 12 + clen
+    }
+    if !(saw_ihdr && saw_idat && saw_iend && pos == raw.len()) {
+        return false
+    }
+    if need_plte && !saw_plte {
+        return false
+    }
+    // RFC 1950 zlib stream: 2B header [+ 4B DICTID] + non-empty DEFLATE payload + 4B Adler-32
+    if idat_buf.len() < 7 {
+        return false
+    }
+    let z_b0 = idat_buf[0]
+    let z_b1 = idat_buf[1]
+    let cm = z_b0 & 0x0fu8
+    let cinfo = z_b0 >> 4
+    let fcheck = ((z_b0.to_u64() << 8) | z_b1.to_u64()) % 31
+    if !(cm == 8u8 && cinfo <= 7u8 && fcheck == 0) {
+        return false
+    }
+    let fdict = (z_b1 & 0x20u8) != 0u8
+    let z_start: u64 = if fdict { 6 } else { 2 }
+    // Need at least 2 bytes of DEFLATE payload before the 4-byte Adler-32 trailer
+    if idat_buf.len() < z_start + 6 {
+        return false
+    }
+    let z_end = idat_buf.len() - 4
+    let first_b = idat_buf[z_start]
+    let btype = (first_b >> 1) & 0x03u8
+    if btype == 3u8 {
+        // Reserved/invalid DEFLATE block type
+        return false
+    }
+    if btype == 0u8 {
+        // Stored DEFLATE blocks: validate EVERY block's LEN/~NLEN, exact total decompressed
+        // scanline size (for non-interlaced PNGs), and exact RFC 1950 Adler-32 checksum!
+        let dp = z_start
+        let s1: u64 = 1
+        let s2: u64 = 0
+        let total_raw: u64 = 0
+        let saw_final = false
+        while dp < z_end {
+            let hdr = idat_buf[dp]
+            let bt = (hdr >> 1) & 0x03u8
+            let bf = (hdr & 0x01u8) != 0u8
+            if bt != 0u8 {
+                // Mixed stored + Huffman blocks: accept remaining valid non-reserved block
+                if bt == 3u8 { return false }
+                return true
+            }
+            if dp + 5 > z_end { return false }
+            let blen = idat_buf[dp + 1].to_u64() | (idat_buf[dp + 2].to_u64() << 8)
+            let bnlen = idat_buf[dp + 3].to_u64() | (idat_buf[dp + 4].to_u64() << 8)
+            if (blen ^ bnlen) != 0xffffu64 { return false }
+            dp += 5
+            if dp + blen > z_end { return false }
+            for bi in 0..blen {
+                let bv = idat_buf[dp + bi].to_u64()
+                s1 = (s1 + bv) % 65521
+                s2 = (s2 + s1) % 65521
+            }
+            total_raw += blen
+            dp += blen
+            if bf {
+                saw_final = true
+                break
+            }
+        }
+        if !saw_final || dp != z_end || total_raw == 0 {
+            return false
+        }
+        let want_adler = (idat_buf[z_end].to_u64() << 24)
+            | (idat_buf[z_end + 1].to_u64() << 16)
+            | (idat_buf[z_end + 2].to_u64() << 8)
+            | idat_buf[z_end + 3].to_u64()
+        let calc_adler = (s2 << 16) | s1
+        if calc_adler != want_adler {
+            return false
+        }
+        if ihdr_inter == 0 {
+            let channels: u64 = if ihdr_ct == 0 || ihdr_ct == 3 { 1 } else if ihdr_ct == 2 { 3 } else if ihdr_ct == 4 { 2 } else { 4 }
+            let row_bits = ihdr_w * channels * ihdr_bd
+            let row_bytes = (row_bits + 7) / 8
+            let expected_raw = ihdr_h * (1 + row_bytes)
+            if total_raw != expected_raw {
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn backup_corrupt_file_checked(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw_opt = try { Option.Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
+    let base = path.clone()
+    base.push(".corrupt.bak")
+    let chosen = ""
+    let exists0 = try { std.sys.Fs.exists(base)? } catch { std.sys.IoError { .. } => true }
+    if !exists0 {
+        chosen = base.clone()
+    } else {
+        let n: u64 = 1
+        while n < 10000 {
+            let cand = base.clone()
+            cand.push(".")
+            cand.push(std.json.encode(n))
+            let ex = try { std.sys.Fs.exists(cand)? } catch { std.sys.IoError { .. } => true }
+            if !ex {
+                chosen = move cand
+                break
+            }
+            n += 1
+        }
+    }
+    if chosen.is_empty() {
+        return .None
+    }
+    if raw_opt is .Some(b) {
+        let ok = try { std.sys.Fs.write(chosen, b)?; true } catch { std.sys.IoError { .. } => false }
+        if !ok {
+            return .None
+        }
+        return .Some(move chosen)
+    }
+    let ren_ok = try { std.sys.Fs.rename(path, chosen)?; true } catch { std.sys.IoError { .. } => false }
+    if ren_ok { .Some(move chosen) } else { .None }
+}
+
 pub fn export_backup(cfg: Config, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    // Strip local GIF API key so shareable backups never leak personal credentials
+    // Strip ALL local GIF provider API keys so shareable backups never leak personal credentials
     let safe = cfg.clone()
     safe.gif_api_key = ""
+    safe.klipy_api_key = ""
+    safe.giphy_api_key = ""
+    safe.klipy_key_confirmed = false
+    safe.giphy_key_confirmed = false
+    safe.gif_keys_confirmed = false
+    safe.start_on_login = false
+    safe.pending_snippet_img_evictions = []
     save_config_to(safe, path)?
 }
 
 pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let raw = std.sys.Fs.read_text(src_path)?
     let decoded = std.json.decode<Config>(raw)?
+    // Unconditionally strip ALL credential fields from imported JSON BEFORE sanitizing or saving
+    // so imported backups NEVER introduce or activate foreign API keys!
+    decoded.gif_api_key = ""
+    decoded.klipy_api_key = ""
+    decoded.giphy_api_key = ""
+    decoded.klipy_key_confirmed = false
+    decoded.giphy_key_confirmed = false
+    decoded.gif_keys_confirmed = false
+    decoded.gif_key_schema = 3
+    decoded.start_on_login = false
+    decoded.pending_snippet_img_evictions = []
     let clean = sanitize_config(move decoded)
-    if clean.gif_api_key.is_empty() {
-        let existing = load_config_from(dst_cfg_path)
-        if !existing.gif_api_key.is_empty() {
-            // Keep the local API key paired with its matching provider so a GIPHY key is never sent to KLIPY (or vice versa)
-            clean.gif_api_key = existing.gif_api_key
-            clean.gif_provider = existing.gif_provider
+    // Preserve existing locally configured provider slots separately (if existing config is valid)
+    if inspect_config_from(dst_cfg_path) is .Valid(existing) {
+        clean.klipy_api_key = existing.klipy_api_key.clone()
+        clean.giphy_api_key = existing.giphy_api_key.clone()
+        clean.gif_api_key = existing.gif_api_key.clone()
+        clean.klipy_key_confirmed = existing.klipy_key_confirmed
+        clean.giphy_key_confirmed = existing.giphy_key_confirmed
+        clean.gif_keys_confirmed = existing.gif_keys_confirmed
+        clean.gif_key_schema = existing.gif_key_schema
+        clean.start_on_login = existing.start_on_login
+        clean.pending_snippet_img_evictions = existing.pending_snippet_img_evictions.clone()
+        if active_gif_api_key(clean).is_empty() && !active_gif_api_key(existing).is_empty() {
+            clean.gif_provider = existing.gif_provider.clone()
         }
     }
+    clean = sanitize_config(move clean)
     save_config_to(clean, dst_cfg_path)?
     clean
 }
@@ -406,7 +996,7 @@ pub fn unique_snippet_title(cfg: Config, base: str) -> str {
         return stem
     }
     let n: u64 = 2
-    while n < 1000 {
+    while true {
         let cand = stem.clone()
         cand.push(" (")
         cand.push(std.json.encode(n))
@@ -419,11 +1009,16 @@ pub fn unique_snippet_title(cfg: Config, base: str) -> str {
     stem
 }
 
-pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, tags: Vec<str>) {
-    let t = title.trim()
+pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, tags: Vec<str>) -> str {
+    let raw_t = title.trim()
     let body = text.trim()
-    if t.is_empty() || body.is_empty() {
-        return
+    if raw_t.is_empty() || body.is_empty() {
+        return ""
+    }
+    let t = if has_snippet_title(cfg, raw_t) {
+        unique_snippet_title(cfg, raw_t)
+    } else {
+        raw_t.clone()
     }
     let clean_cat = sanitize_snippet_category(category, "AI Prompts")
     let next: Vec<TextSnippet> = [TextSnippet {
@@ -433,11 +1028,10 @@ pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, t
         tags: tags.clone(),
     }]
     for it in cfg.text_snippets {
-        if it.title != t {
-            next.push(it.clone())
-        }
+        next.push(it.clone())
     }
     cfg.text_snippets = move next
+    t
 }
 
 pub struct TrashSnippetRes {
@@ -577,10 +1171,15 @@ pub fn update_text_snippet_body(mut cfg: Config, title: str, new_text: str) -> b
     updated
 }
 
-pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64, height: u64, category: str, tags: Vec<str>) {
-    let t = title.trim()
-    if t.is_empty() || img_path.is_empty() {
-        return
+pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64, height: u64, category: str, tags: Vec<str>) -> str {
+    let raw_t = title.trim()
+    if raw_t.is_empty() || img_path.is_empty() {
+        return ""
+    }
+    let t = if has_snippet_title(cfg, raw_t) {
+        unique_snippet_title(cfg, raw_t)
+    } else {
+        raw_t.clone()
     }
     let clean_cat = sanitize_snippet_category(category, "Images")
     let next: Vec<TextSnippet> = [TextSnippet {
@@ -593,11 +1192,10 @@ pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64,
         height: height,
     }]
     for it in cfg.text_snippets {
-        if it.title != t {
-            next.push(it.clone())
-        }
+        next.push(it.clone())
     }
     cfg.text_snippets = move next
+    t
 }
 
 pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str, category: str, tags: Vec<str>) -> Option<str> {

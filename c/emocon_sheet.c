@@ -33,11 +33,12 @@ static void on_sheet_pin_clicked(GtkButton *btn, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     const char *pk = (strcmp(ctx->sheet_kind, "snippet_img") == 0) ? "snippet" : ctx->sheet_kind;
     char *ev = emocon_escape_tsv(ctx->sheet_val_id);
-    emocon_queue_cmdf(ctx, "PIN\t%s\t%s", pk, ev);
+    emocon_queue_cmdf(ctx, "PIN\t%s\t%s\t%d", pk, ev, ctx->sheet_pinned ? 0 : 1);
     g_free(ev);
 }
 
 void emocon_on_sheet_pin_result(AppCtx *ctx, bool pinned) {
+    ctx->sheet_pinned = pinned;
     if (ctx->sheet_pin_btn) {
         gtk_button_set_label(GTK_BUTTON(ctx->sheet_pin_btn), pinned ? "★ Unpin" : "★ Pin");
         if (pinned) gtk_widget_add_css_class(ctx->sheet_pin_btn, "pinned");
@@ -86,6 +87,25 @@ static void on_sheet_snip_step(GtkButton *btn, gpointer data) {
     g_free(et);
     g_free(ec);
     emocon_request_view(ctx, true);
+}
+
+static void on_sheet_paste_clean_text(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || !ctx->sheet_kind[0] || !ctx->sheet_val_id) return;
+    emocon_flush_pending_edit(ctx);
+    bool should_close = ctx->close_on_pick;
+    if (strcmp(ctx->sheet_kind, "clip") == 0) {
+        char *ev = emocon_escape_tsv(ctx->sheet_val_id);
+        emocon_dismiss_action_sheet(ctx);
+        emocon_queue_cmdf(ctx, "CLIP_PICK\t%s\t%d\t1", ev, should_close ? 1 : 0);
+        g_free(ev);
+    } else if (strcmp(ctx->sheet_kind, "snippet") == 0) {
+        char *ev = emocon_escape_tsv(ctx->sheet_val_id);
+        emocon_dismiss_action_sheet(ctx);
+        emocon_queue_cmdf(ctx, "SNIP_PICK_CLEAN\t%s\t%d", ev, should_close ? 1 : 0);
+        g_free(ev);
+    }
 }
 
 static void on_sheet_delete_snippet(GtkButton *btn, gpointer data) {
@@ -162,13 +182,19 @@ static void on_sheet_add_snippet_submit(GtkWidget *w, gpointer data) {
     const char *tags = ctx->sheet_add_tags_entry ? gtk_editable_get_text(GTK_EDITABLE(ctx->sheet_add_tags_entry)) : "";
     char *etxt = emocon_escape_tsv(txt);
     char *etags = emocon_escape_tsv(tags ? tags : "");
-    emocon_queue_cmdf(ctx, "ADD\t%s\t%s", etxt, etags);
+    char *cmd = g_strdup_printf("ADD\t%s\t%s", etxt, etags);
     g_free(etxt);
     g_free(etags);
-    emocon_dismiss_action_sheet(ctx);
-    emocon_request_chips(ctx, ctx->page);
-    emocon_request_view(ctx, false);
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Custom snippet added ✓");
+    if (strlen(cmd) > EMOCON_MAX_CMD_BYTES) {
+        g_free(cmd);
+        if (ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet is too large to save (max 1 MB). Your draft is still here.");
+        }
+        return;
+    }
+    /* Keep sheet & draft open until Blood confirms durable persistence via SHEET_SAVED / SHEET_SAVE_ERR */
+    emocon_queue_cmd(ctx, cmd);
+    g_free(cmd);
 }
 
 void emocon_request_item_sheet(AppCtx *ctx, const char *kind, const char *val_id, const char *chars, const char *hover) {
@@ -250,13 +276,9 @@ static void on_sheet_save_meta(GtkWidget *w, gpointer data) {
         char *e_cat = emocon_escape_tsv((cat && *cat) ? cat : "Reactions");
         emocon_queue_cmdf(ctx, "GIF_RENAME\t%s\t%s\t%s\t%s", e_old, e_nt, e_cat, e_tags);
         g_free(e_cat);
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "GIF details updated ✓");
         g_free(e_old);
         g_free(e_nt);
         g_free(e_tags);
-        emocon_dismiss_action_sheet(ctx);
-        emocon_request_chips(ctx, "gifs");
-        emocon_request_view(ctx, true);
         return;
     }
     if (strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0) {
@@ -264,20 +286,16 @@ static void on_sheet_save_meta(GtkWidget *w, gpointer data) {
         char *e_cat = emocon_escape_tsv((cat && *cat) ? cat : def_cat);
         emocon_queue_cmdf(ctx, "CLIP_SAVE_SNIP\t%s\t%s\t%s\t%s", e_old, e_nt, e_cat, e_tags);
         g_free(e_cat);
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Saved as named snippet ✓");
     } else {
         const char *def_cat = (strcmp(ctx->sheet_kind, "snippet_img") == 0) ? "Images" : "AI Prompts";
         char *e_cat = emocon_escape_tsv((cat && *cat) ? cat : def_cat);
         emocon_queue_cmdf(ctx, "RENAMESNIP\t%s\t%s\t%s\t%s", e_old, e_nt, e_cat, e_tags);
         g_free(e_cat);
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet details updated ✓");
     }
     g_free(e_old);
     g_free(e_nt);
     g_free(e_tags);
-    emocon_dismiss_action_sheet(ctx);
-    emocon_request_chips(ctx, "snippets");
-    emocon_request_view(ctx, true);
+    /* Wait for SHEET_SAVED / SHEET_SAVE_ERR from Blood before dismissing sheet or claiming saved */
 }
 
 void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
@@ -293,7 +311,10 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
 
     char *sp = NULL;
     for (char *line = strtok_r(info_buf, "\n", &sp); line; line = strtok_r(NULL, "\n", &sp)) {
-        if (strncmp(line, "PIN\t", 4) == 0) pinned = (line[4] == '1');
+        if (strncmp(line, "PIN\t", 4) == 0) {
+            pinned = (line[4] == '1');
+            ctx->sheet_pinned = pinned;
+        }
         else if (strncmp(line, "CUSTOM\t", 7) == 0) is_custom = (line[7] == '1');
         else if (strncmp(line, "TITLE\t", 6) == 0) {
             g_free(title_val);
@@ -467,12 +488,21 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
         || strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0) {
         bool is_clip = (strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0);
         bool is_clip_img = (strcmp(ctx->sheet_kind, "clip_img") == 0);
+        bool is_text_item = (strcmp(ctx->sheet_kind, "snippet") == 0 || strcmp(ctx->sheet_kind, "clip") == 0);
         GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         GtkWidget *tlbl = gtk_label_new(is_clip_img ? "Save image as snippet" : (is_clip ? "Save as named snippet" : "Edit snippet details"));
         gtk_widget_add_css_class(tlbl, "emocon-sheet-title");
         gtk_label_set_xalign(GTK_LABEL(tlbl), 0.0f);
         gtk_widget_set_hexpand(tlbl, TRUE);
         gtk_box_append(GTK_BOX(hdr), tlbl);
+        if (is_text_item) {
+            GtkWidget *pbtn = gtk_button_new_with_label("Paste clean");
+            gtk_widget_add_css_class(pbtn, "emocon-action-pill");
+            gtk_widget_set_can_focus(pbtn, FALSE);
+            gtk_widget_set_tooltip_text(pbtn, "Strip Markdown formatting and paste as clean plain text");
+            g_signal_connect(pbtn, "clicked", G_CALLBACK(on_sheet_paste_clean_text), ctx);
+            gtk_box_append(GTK_BOX(hdr), pbtn);
+        }
         GtkWidget *xbtn = emocon_make_vector_btn("emocon-sheet-close", 24, 14, emocon_draw_title_close, NULL);
         g_signal_connect(xbtn, "clicked", G_CALLBACK(on_sheet_close_clicked), ctx);
         gtk_box_append(GTK_BOX(hdr), xbtn);
@@ -736,12 +766,18 @@ static void on_sheet_add_text_snippet_submit(GtkWidget *w, gpointer data) {
     char *ec = emocon_escape_tsv((cat && *cat) ? cat : "AI Prompts");
     char *eg = emocon_escape_tsv(tags ? tags : "");
     char *eb = emocon_escape_tsv(body);
-    emocon_queue_cmdf(ctx, "ADDSNIP\t%s\t%s\t%s\t%s", et, ec, eg, eb);
+    char *cmd = g_strdup_printf("ADDSNIP\t%s\t%s\t%s\t%s", et, ec, eg, eb);
     g_free(et); g_free(ec); g_free(eg); g_free(eb); g_free(body);
-    emocon_dismiss_action_sheet(ctx);
-    emocon_request_chips(ctx, "snippets");
-    emocon_request_view(ctx, false);
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Text snippet saved ✓");
+    if (strlen(cmd) > EMOCON_MAX_CMD_BYTES) {
+        g_free(cmd);
+        if (ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Snippet is too large to save (max 1 MB). Your draft is still here.");
+        }
+        return;
+    }
+    /* Keep the snippet editor & draft open until Blood confirms durable save via SHEET_SAVED / SHEET_SAVE_ERR! */
+    emocon_queue_cmd(ctx, cmd);
+    g_free(cmd);
 }
 
 void emocon_open_add_text_snippet_sheet(AppCtx *ctx) {
@@ -902,7 +938,7 @@ void emocon_open_add_gif_sheet(AppCtx *ctx) {
     ctx->sheet_gif_url_entry = eu;
     gtk_box_append(GTK_BOX(ctx->sheet_card), eu);
 
-    GtkWidget *tip = gtk_label_new("Tip: Right-click → Copy Image or .gif link in your browser to auto-save");
+    GtkWidget *tip = gtk_label_new("Tip: Copy Image saves animated GIFs directly; enable .gif URL auto-download in Settings → GIFs & Clips");
     gtk_widget_add_css_class(tip, "emocon-setting-desc");
     gtk_label_set_xalign(GTK_LABEL(tip), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(tip), TRUE);

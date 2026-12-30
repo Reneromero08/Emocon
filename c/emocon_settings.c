@@ -15,6 +15,32 @@ static void refresh_hotkey_switch(AppCtx *ctx) {
     emocon_queue_cmd(ctx, "SYS_CHECK_HOTKEY");
 }
 
+static void refresh_autostart_switch(AppCtx *ctx) {
+    if (!ctx || !ctx->sw_autostart) return;
+    ctx->autostart_checked = true;
+    emocon_queue_cmd(ctx, "SYS_CHECK_AUTOSTART");
+}
+
+void emocon_apply_autostart_state(AppCtx *ctx, bool enabled, int keep_bg_opt, const char *status_msg) {
+    if (!ctx) return;
+    bool prev = ctx->syncing_settings;
+    ctx->syncing_settings = true;
+    ctx->start_on_login = enabled;
+    if (ctx->sw_autostart) {
+        gtk_switch_set_active(GTK_SWITCH(ctx->sw_autostart), enabled);
+    }
+    if (keep_bg_opt >= 0) {
+        ctx->keep_in_background = (keep_bg_opt != 0);
+        if (ctx->sw_bg) {
+            gtk_switch_set_active(GTK_SWITCH(ctx->sw_bg), ctx->keep_in_background);
+        }
+    }
+    ctx->syncing_settings = prev;
+    if (status_msg && status_msg[0] && ctx->footer_label) {
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), status_msg);
+    }
+}
+
 void emocon_apply_hotkey_state(AppCtx *ctx, bool main_bound, bool snips_bound, const char *status_msg) {
     if (!ctx) return;
     bool prev = ctx->syncing_settings;
@@ -78,8 +104,11 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     if (ctx->sw_always_on_top) gtk_switch_set_active(GTK_SWITCH(ctx->sw_always_on_top), ctx->always_on_top);
     if (ctx->sw_snips_hotkey) gtk_switch_set_active(GTK_SWITCH(ctx->sw_snips_hotkey), ctx->snips_hotkey_enabled);
     if (ctx->sw_bg) gtk_switch_set_active(GTK_SWITCH(ctx->sw_bg), ctx->keep_in_background);
+    if (ctx->sw_autostart) gtk_switch_set_active(GTK_SWITCH(ctx->sw_autostart), ctx->start_on_login);
     if (ctx->sw_clipboard) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clipboard), ctx->clipboard_enabled);
     if (ctx->sw_clip_clear_startup) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clip_clear_startup), ctx->clipboard_clear_on_startup);
+    if (ctx->sw_clip_auto_gif_url) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clip_auto_gif_url), ctx->clipboard_auto_gif_url);
+    if (ctx->sw_strip_markdown_paste) gtk_switch_set_active(GTK_SWITCH(ctx->sw_strip_markdown_paste), ctx->strip_markdown_paste);
     const char *gpmodes[2] = { "file", "url" };
     for (int i = 0; i < 2; i++) {
         if (ctx->gif_paste_btns[i]) {
@@ -95,31 +124,105 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
         }
     }
     if (ctx->sw_gif_restore_clip) gtk_switch_set_active(GTK_SWITCH(ctx->sw_gif_restore_clip), ctx->gif_restore_clipboard);
+    const char *draft_prov = (ctx->gif_draft_provider[0] != '\0') ? ctx->gif_draft_provider : ctx->gif_provider;
     const char *gprovs[2] = { "klipy", "giphy" };
     for (int i = 0; i < 2; i++) {
         if (ctx->gif_prov_btns[i]) {
-            if (strcmp(ctx->gif_provider, gprovs[i]) == 0) gtk_widget_add_css_class(ctx->gif_prov_btns[i], "active");
+            if (strcmp(draft_prov, gprovs[i]) == 0) gtk_widget_add_css_class(ctx->gif_prov_btns[i], "active");
             else gtk_widget_remove_css_class(ctx->gif_prov_btns[i], "active");
         }
     }
-    bool has_gif_key = (ctx->gif_api_key && ctx->gif_api_key[0] != '\0');
-    bool show_saved = has_gif_key && !ctx->gif_api_editing;
+    bool draft_is_giphy = (strcmp(draft_prov, "giphy") == 0);
+    bool draft_has_key = draft_is_giphy ? ctx->giphy_key_saved : ctx->klipy_key_saved;
+    bool is_active_prov = (strcmp(draft_prov, ctx->gif_provider) == 0);
+    const char *pname = draft_is_giphy ? "GIPHY" : "KLIPY";
+    bool show_saved = draft_has_key && !ctx->gif_api_editing;
     if (ctx->gif_api_entry && show_saved) {
         /* Wipe widget whenever switching back to saved state so the key cannot be copied out */
         gtk_editable_set_text(GTK_EDITABLE(ctx->gif_api_entry), "");
     }
+    if (ctx->gif_api_sub_label) {
+        char dmsg[160];
+        if (!draft_has_key || ctx->gif_api_editing) {
+            snprintf(dmsg, sizeof(dmsg), "Enable %s search? GIF searches are sent to %s. Saved GIFs stay offline.", pname, pname);
+        } else if (!is_active_prov) {
+            snprintf(dmsg, sizeof(dmsg), "%s key saved · Click Use %s to switch online search to %s", pname, pname, pname);
+        } else {
+            snprintf(dmsg, sizeof(dmsg), "%s active · GIF searches are sent to %s. Saved GIFs stay offline.", pname, pname);
+        }
+        gtk_label_set_text(GTK_LABEL(ctx->gif_api_sub_label), dmsg);
+    }
     if (ctx->gif_api_input_row) gtk_widget_set_visible(ctx->gif_api_input_row, !show_saved);
     if (ctx->gif_api_saved_row) gtk_widget_set_visible(ctx->gif_api_saved_row, show_saved);
+    if (ctx->gif_api_use_btn) {
+        char ubuf[32];
+        snprintf(ubuf, sizeof(ubuf), "Use %s", pname);
+        gtk_button_set_label(GTK_BUTTON(ctx->gif_api_use_btn), ubuf);
+        gtk_widget_set_visible(ctx->gif_api_use_btn, show_saved && !is_active_prov);
+    }
     if (ctx->gif_api_saved_label && show_saved) {
-        const char *pname = (strcmp(ctx->gif_provider, "giphy") == 0) ? "GIPHY" : "KLIPY";
         char sbuf[64];
-        snprintf(sbuf, sizeof(sbuf), "%s API key saved ✓", pname);
+        snprintf(sbuf, sizeof(sbuf), "%s key saved ✓", pname);
         gtk_label_set_text(GTK_LABEL(ctx->gif_api_saved_label), sbuf);
     }
     if (ctx->gif_api_entry) {
-        gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->gif_api_entry),
-            has_gif_key ? "Paste new API key" : "Optional API key");
+        char pbuf[64];
+        snprintf(pbuf, sizeof(pbuf), draft_has_key ? "Paste new %s API key" : "Paste %s API key", pname);
+        gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->gif_api_entry), pbuf);
     }
+    if (ctx->gif_legacy_row) {
+        gtk_widget_set_visible(ctx->gif_legacy_row, ctx->legacy_gif_key_pending && !draft_has_key);
+    }
+    if (ctx->gif_legacy_confirm_btn) {
+        char cbuf[48];
+        snprintf(cbuf, sizeof(cbuf), "Confirm legacy key for %s", pname);
+        gtk_button_set_label(GTK_BUTTON(ctx->gif_legacy_confirm_btn), cbuf);
+        gtk_widget_set_sensitive(ctx->gif_legacy_confirm_btn, !ctx->config_read_only);
+    }
+    if (ctx->rec_gif_btn) gtk_widget_set_visible(ctx->rec_gif_btn, ctx->gif_index_damaged);
+    if (ctx->rec_clip_btn) gtk_widget_set_visible(ctx->rec_clip_btn, ctx->clip_index_damaged);
+    if (ctx->recovery_row) gtk_widget_set_visible(ctx->recovery_row, ctx->gif_index_damaged || ctx->clip_index_damaged);
+    if (ctx->recovery_reset_btn) {
+        gtk_widget_set_visible(ctx->recovery_reset_btn, ctx->config_read_only);
+    }
+    /* Disable config-mutating settings widgets while read-only recovery mode protects config.json */
+    gboolean rw = !ctx->config_read_only;
+    for (int i = 0; i < 3; i++) {
+        if (ctx->theme_btns[i]) gtk_widget_set_sensitive(ctx->theme_btns[i], rw);
+        if (ctx->density_btns[i]) gtk_widget_set_sensitive(ctx->density_btns[i], rw);
+        if (ctx->place_btns[i]) gtk_widget_set_sensitive(ctx->place_btns[i], rw);
+    }
+    for (int i = 0; i < 5; i++) {
+        if (ctx->accent_btns[i]) gtk_widget_set_sensitive(ctx->accent_btns[i], rw);
+    }
+    for (int i = 0; i < 4; i++) {
+        if (ctx->limit_btns[i]) gtk_widget_set_sensitive(ctx->limit_btns[i], rw);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (ctx->gif_paste_btns[i]) gtk_widget_set_sensitive(ctx->gif_paste_btns[i], rw);
+        if (ctx->gif_anim_btns[i]) gtk_widget_set_sensitive(ctx->gif_anim_btns[i], rw);
+        if (ctx->gif_prov_btns[i]) gtk_widget_set_sensitive(ctx->gif_prov_btns[i], rw);
+    }
+    if (ctx->sw_expand) gtk_widget_set_sensitive(ctx->sw_expand, rw);
+    if (ctx->sw_close_on_pick) gtk_widget_set_sensitive(ctx->sw_close_on_pick, rw);
+    if (ctx->sw_close_on_enter) gtk_widget_set_sensitive(ctx->sw_close_on_enter, rw);
+    if (ctx->sw_always_on_top) gtk_widget_set_sensitive(ctx->sw_always_on_top, rw);
+    if (ctx->sw_hotkey) gtk_widget_set_sensitive(ctx->sw_hotkey, rw);
+    if (ctx->sw_snips_hotkey) gtk_widget_set_sensitive(ctx->sw_snips_hotkey, rw);
+    if (ctx->sw_bg) gtk_widget_set_sensitive(ctx->sw_bg, rw);
+    if (ctx->sw_autostart) gtk_widget_set_sensitive(ctx->sw_autostart, rw);
+    if (ctx->sw_clipboard) gtk_widget_set_sensitive(ctx->sw_clipboard, rw);
+    if (ctx->sw_clip_clear_startup) gtk_widget_set_sensitive(ctx->sw_clip_clear_startup, rw);
+    if (ctx->sw_clip_auto_gif_url) gtk_widget_set_sensitive(ctx->sw_clip_auto_gif_url, rw);
+    if (ctx->sw_strip_markdown_paste) gtk_widget_set_sensitive(ctx->sw_strip_markdown_paste, rw);
+    if (ctx->sw_gif_restore_clip) gtk_widget_set_sensitive(ctx->sw_gif_restore_clip, rw);
+    if (ctx->gif_api_entry) gtk_widget_set_sensitive(ctx->gif_api_entry, rw);
+    if (ctx->gif_api_save_btn) gtk_widget_set_sensitive(ctx->gif_api_save_btn, rw);
+    if (ctx->gif_api_use_btn) gtk_widget_set_sensitive(ctx->gif_api_use_btn, rw);
+    if (ctx->reinstall_btn) gtk_widget_set_sensitive(ctx->reinstall_btn, rw);
+    if (ctx->install_bridge_btn) gtk_widget_set_sensitive(ctx->install_bridge_btn, rw);
+    if (ctx->clear_recents_btn) gtk_widget_set_sensitive(ctx->clear_recents_btn, rw);
+    if (ctx->reset_window_btn) gtk_widget_set_sensitive(ctx->reset_window_btn, rw);
     emocon_redraw_tone_swatches(ctx);
     ctx->syncing_settings = false;
 }
@@ -204,12 +307,15 @@ static void on_sw_ontop(GObject *obj, GParamSpec *pspec, gpointer data) {
     if (ctx->xid) emocon_x11_set_window_states(ctx->xid, ctx->always_on_top, true);
 }
 
+#ifdef __linux__
 static void request_hotkey_install(AppCtx *ctx, bool enable) {
     char *el = emocon_escape_tsv(ctx->logo_path ? ctx->logo_path : "assets/emocon.svg");
     emocon_queue_cmdf(ctx, "SYS_SET_HOTKEY\t%d\t%s", enable ? 1 : 0, el);
     g_free(el);
 }
+#endif
 
+#ifndef __APPLE__
 static void on_sw_bg(GObject *obj, GParamSpec *pspec, gpointer data) {
     (void)pspec;
     AppCtx *ctx = (AppCtx *)data;
@@ -217,11 +323,22 @@ static void on_sw_bg(GObject *obj, GParamSpec *pspec, gpointer data) {
     ctx->keep_in_background = gtk_switch_get_active(GTK_SWITCH(obj));
     emocon_set_setting(ctx, "keep_in_background", ctx->keep_in_background ? "1" : "0");
 }
+#endif
+
+#if defined(__linux__) || defined(_WIN32)
+static void on_sw_autostart(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->syncing_settings) return;
+    bool active = gtk_switch_get_active(GTK_SWITCH(obj));
+    emocon_queue_cmdf(ctx, "SYS_SET_AUTOSTART\t%d", active ? 1 : 0);
+}
+#endif
 
 static void on_sw_clipboard(GObject *obj, GParamSpec *pspec, gpointer data) {
     (void)pspec;
     AppCtx *ctx = (AppCtx *)data;
-    if (ctx->syncing_settings) return;
+    if (ctx->syncing_settings || ctx->config_read_only) return;
     ctx->clipboard_enabled = gtk_switch_get_active(GTK_SWITCH(obj));
     emocon_set_setting(ctx, "clipboard_enabled", ctx->clipboard_enabled ? "1" : "0");
     ctx->view_needs_reload = true;
@@ -235,6 +352,22 @@ static void on_sw_clip_clear_startup(GObject *obj, GParamSpec *pspec, gpointer d
     emocon_set_setting(ctx, "clipboard_clear_on_startup", ctx->clipboard_clear_on_startup ? "1" : "0");
 }
 
+static void on_sw_clip_auto_gif_url(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->syncing_settings) return;
+    ctx->clipboard_auto_gif_url = gtk_switch_get_active(GTK_SWITCH(obj));
+    emocon_set_setting(ctx, "clipboard_auto_gif_url", ctx->clipboard_auto_gif_url ? "1" : "0");
+}
+
+static void on_sw_strip_markdown_paste(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->syncing_settings) return;
+    ctx->strip_markdown_paste = gtk_switch_get_active(GTK_SWITCH(obj));
+    emocon_set_setting(ctx, "strip_markdown_paste", ctx->strip_markdown_paste ? "1" : "0");
+}
+
 static void on_clear_clipboard(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
@@ -242,7 +375,6 @@ static void on_clear_clipboard(GtkButton *btn, gpointer data) {
     emocon_clear_thumb_cache(ctx);
     emocon_set_setting(ctx, "clear_clipboard", "1");
     ctx->view_needs_reload = true;
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Clipboard history cleared");
 }
 
 static void on_gif_paste_btn(GtkButton *btn, gpointer data) {
@@ -273,9 +405,15 @@ static void on_sw_gif_restore_clip(GObject *obj, GParamSpec *pspec, gpointer dat
 static void on_gif_prov_btn(GtkButton *btn, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     const char *p = (const char *)g_object_get_data(G_OBJECT(btn), "gif_prov");
-    snprintf(ctx->gif_provider, sizeof(ctx->gif_provider), "%s", p);
-    emocon_set_setting(ctx, "gif_provider", p);
-    ctx->view_needs_reload = true;
+    if (!p) return;
+    /* Switching providers opens an unsaved draft and clears any typed draft key;
+     * NEVER copy or transmit the previous provider's credential to the new provider! */
+    snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "%s", p);
+    ctx->gif_api_editing = false;
+    if (ctx->gif_api_entry) {
+        gtk_editable_set_text(GTK_EDITABLE(ctx->gif_api_entry), "");
+        gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
+    }
     emocon_sync_settings_ui(ctx);
 }
 
@@ -290,35 +428,45 @@ static void on_gif_api_save(GtkWidget *w, gpointer data) {
     (void)w;
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx || !ctx->gif_api_entry) return;
+    const char *draft_prov = (ctx->gif_draft_provider[0] != '\0') ? ctx->gif_draft_provider : ctx->gif_provider;
+    bool draft_has_key = (strcmp(draft_prov, "giphy") == 0) ? ctx->giphy_key_saved : ctx->klipy_key_saved;
     const char *raw = gtk_editable_get_text(GTK_EDITABLE(ctx->gif_api_entry));
     char *trimmed = g_strstrip(g_strdup(raw ? raw : ""));
     /* Wipe the widget immediately so the key disappears and cannot be copied out */
     gtk_editable_set_text(GTK_EDITABLE(ctx->gif_api_entry), "");
     gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
     if (ctx->win) gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
-    if (!trimmed[0] && ctx->gif_api_editing && ctx->gif_api_key && ctx->gif_api_key[0]) {
-        /* User clicked Save with empty replacement box: keep existing key and hide input row */
+    if (!trimmed[0]) {
         g_free(trimmed);
-        ctx->gif_api_editing = false;
-        emocon_sync_settings_ui(ctx);
+        if (ctx->gif_api_editing && draft_has_key) {
+            ctx->gif_api_editing = false;
+            emocon_sync_settings_ui(ctx);
+        } else if (ctx->footer_label) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Paste an API key to enable online GIF search");
+        }
         return;
     }
-    g_free(ctx->gif_api_key);
-    ctx->gif_api_key = trimmed;
-    ctx->gif_api_editing = false;
-    char *ek = emocon_escape_tsv(ctx->gif_api_key);
-    emocon_set_setting(ctx, "gif_api_key", ek);
+    /* Commit (provider, key) atomically as one transaction in Blood */
+    char *ek = emocon_escape_tsv(trimmed);
+    g_free(trimmed);
+    emocon_queue_cmdf(ctx, "SET_GIF_PROVIDER_KEY\t%s\t%s", draft_prov, ek);
     g_free(ek);
-    ctx->view_needs_reload = true;
-    emocon_sync_settings_ui(ctx);
-    if (strcmp(ctx->page, "gifs") == 0) {
-        emocon_request_chips(ctx, "gifs");
-    }
-    const char *pname = (strcmp(ctx->gif_provider, "giphy") == 0) ? "GIPHY" : "KLIPY";
-    char msg[96];
-    if (ctx->gif_api_key[0]) snprintf(msg, sizeof(msg), "%s online GIF search enabled ✓", pname);
-    else snprintf(msg, sizeof(msg), "Online GIF search disabled (local vault only)");
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
+}
+
+static void on_gif_api_use_saved(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || ctx->config_read_only) return;
+    const char *draft_prov = (ctx->gif_draft_provider[0] != '\0') ? ctx->gif_draft_provider : ctx->gif_provider;
+    emocon_queue_cmdf(ctx, "SET_GIF_PROVIDER_ONLY\t%s", draft_prov);
+}
+
+static void on_gif_legacy_confirm(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || ctx->config_read_only || !ctx->legacy_gif_key_pending) return;
+    const char *draft_prov = (ctx->gif_draft_provider[0] != '\0') ? ctx->gif_draft_provider : ctx->gif_provider;
+    emocon_queue_cmdf(ctx, "CONFIRM_LEGACY_GIF_KEY\t%s", draft_prov);
 }
 
 static void on_gif_api_replace(GtkButton *btn, gpointer data) {
@@ -338,20 +486,16 @@ static void on_gif_api_remove(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx) return;
-    g_free(ctx->gif_api_key);
-    ctx->gif_api_key = g_strdup("");
+    const char *draft_prov = (ctx->gif_draft_provider[0] != '\0') ? ctx->gif_draft_provider : ctx->gif_provider;
     ctx->gif_api_editing = false;
-    if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
-    emocon_set_setting(ctx, "gif_api_key", "");
-    ctx->view_needs_reload = true;
-    if (ctx->gif_api_entry) gtk_editable_set_text(GTK_EDITABLE(ctx->gif_api_entry), "");
-    emocon_sync_settings_ui(ctx);
-    if (strcmp(ctx->page, "gifs") == 0) {
-        emocon_request_chips(ctx, "gifs");
+    if (ctx->gif_api_entry) {
+        gtk_editable_set_text(GTK_EDITABLE(ctx->gif_api_entry), "");
+        gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
     }
-    gtk_label_set_text(GTK_LABEL(ctx->footer_label), "API key removed (local vault only)");
+    emocon_queue_cmdf(ctx, "SET_GIF_PROVIDER_KEY\t%s\t", draft_prov);
 }
 
+#ifdef __linux__
 static void on_sw_hotkey(GObject *obj, GParamSpec *pspec, gpointer data) {
     (void)pspec;
     AppCtx *ctx = (AppCtx *)data;
@@ -382,6 +526,7 @@ static void on_install_bridge(GtkButton *btn, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     emocon_queue_cmd(ctx, "SYS_INSTALL_BRIDGE");
 }
+#endif
 
 static void on_export_saved(GObject *source, GAsyncResult *res, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
@@ -389,8 +534,9 @@ static void on_export_saved(GObject *source, GAsyncResult *res, gpointer data) {
     if (f) {
         char *p = g_file_get_path(f);
         if (p) {
-            emocon_queue_cmdf(ctx, "EXPORT\t%s", p);
-            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Backup exported ✓");
+            char *ep = emocon_escape_tsv(p);
+            emocon_queue_cmdf(ctx, "EXPORT\t%s", ep);
+            g_free(ep);
             g_free(p);
         }
         g_object_unref(f);
@@ -416,7 +562,9 @@ static void on_import_opened(GObject *source, GAsyncResult *res, gpointer data) 
     if (f) {
         char *p = g_file_get_path(f);
         if (p) {
-            emocon_queue_cmdf(ctx, "IMPORT\t%s", p);
+            char *ep = emocon_escape_tsv(p);
+            emocon_queue_cmdf(ctx, "IMPORT\t%s", ep);
+            g_free(ep);
             g_free(p);
         }
         g_object_unref(f);
@@ -439,6 +587,26 @@ static void on_clear_recents(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
     emocon_set_setting(ctx, "clear_recents", "1");
+    emocon_request_view(ctx, false);
+}
+
+static void on_reset_recovery_config(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    emocon_queue_cmd(ctx, "CONFIG_RESET_RECOVERY");
+}
+
+static void on_recover_gif_index(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    emocon_queue_cmd(ctx, "GIF_RECOVER_INDEX");
+    emocon_request_view(ctx, false);
+}
+
+static void on_recover_clip_index(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    emocon_queue_cmd(ctx, "CLIP_RECOVER_INDEX");
     emocon_request_view(ctx, false);
 }
 
@@ -473,40 +641,23 @@ static void update_settings_tab_indicators(AppCtx *ctx) {
     }
 }
 
-void emocon_commit_pending_gif_api_draft(AppCtx *ctx) {
-    if (!ctx || !ctx->in_settings || !ctx->gif_api_entry || !ctx->gif_api_input_row) return;
-    if (!gtk_widget_get_visible(ctx->gif_api_input_row)) return;
-    const char *raw = gtk_editable_get_text(GTK_EDITABLE(ctx->gif_api_entry));
-    char *trimmed = g_strstrip(g_strdup(raw ? raw : ""));
-    gtk_editable_set_text(GTK_EDITABLE(ctx->gif_api_entry), "");
-    if (trimmed[0]) {
-        g_free(ctx->gif_api_key);
-        ctx->gif_api_key = trimmed;
-        ctx->gif_api_editing = false;
-        char *ek = emocon_escape_tsv(ctx->gif_api_key);
-        emocon_set_setting(ctx, "gif_api_key", ek);
-        g_free(ek);
-        ctx->view_needs_reload = true;
-        if (strcmp(ctx->page, "gifs") == 0) {
-            emocon_request_chips(ctx, "gifs");
-        }
-        const char *pname = (strcmp(ctx->gif_provider, "giphy") == 0) ? "GIPHY" : "KLIPY";
-        char msg[96];
-        snprintf(msg, sizeof(msg), "%s online GIF search enabled ✓", pname);
-        if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
-    } else {
-        g_free(trimmed);
+void emocon_discard_pending_gif_api_draft(AppCtx *ctx) {
+    if (!ctx) return;
+    if (ctx->gif_api_entry) {
+        gtk_editable_set_text(GTK_EDITABLE(ctx->gif_api_entry), "");
+        gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
     }
+    snprintf(ctx->gif_draft_provider, sizeof(ctx->gif_draft_provider), "%s", ctx->gif_provider);
+    ctx->gif_api_editing = false;
 }
 
 void emocon_show_settings_tab(AppCtx *ctx, const char *tab) {
     if (!ctx) return;
     ensure_settings_built(ctx);
     const char *target = (tab && tab[0]) ? tab : "general";
-    /* Auto-save any pasted GIF API key draft before leaving GIFs & Clips tab */
+    /* Discard any unsaved GIF provider/key draft when leaving GIFs & Clips (explicit Save & enable required!) */
     if (ctx->in_settings && strcmp(ctx->settings_tab, "media") == 0 && strcmp(target, "media") != 0) {
-        emocon_commit_pending_gif_api_draft(ctx);
-        ctx->gif_api_editing = false;
+        emocon_discard_pending_gif_api_draft(ctx);
     }
     snprintf(ctx->settings_tab, sizeof(ctx->settings_tab), "%s", target);
     ctx->in_settings = true;
@@ -515,8 +666,9 @@ void emocon_show_settings_tab(AppCtx *ctx, const char *tab) {
     emocon_dismiss_action_sheet(ctx);
     gtk_widget_add_css_class(ctx->settings_btn, "active");
     emocon_sync_settings_ui(ctx);
-    if (strcmp(target, "system") == 0 && !ctx->hotkey_checked) {
-        refresh_hotkey_switch(ctx);
+    if (strcmp(target, "system") == 0) {
+        if (!ctx->hotkey_checked) refresh_hotkey_switch(ctx);
+        if (!ctx->autostart_checked) refresh_autostart_switch(ctx);
     }
     update_settings_tab_indicators(ctx);
     if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
@@ -544,9 +696,8 @@ void emocon_step_settings_tab(AppCtx *ctx, int dir) {
 
 void emocon_close_overlays(AppCtx *ctx) {
     if (!ctx) return;
-    /* Auto-save a newly pasted GIF API key if entered before clicking Back / Esc, then wipe widget */
-    emocon_commit_pending_gif_api_draft(ctx);
-    ctx->gif_api_editing = false;
+    /* Discard any unsaved GIF provider/key draft on Back / Esc (explicit Save & enable required!) */
+    emocon_discard_pending_gif_api_draft(ctx);
     if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
     ctx->in_settings = false;
     ctx->in_shortcuts = false;
@@ -869,6 +1020,8 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     GtkWidget *go_sub = gtk_label_new("Local vault works with zero API keys");
     gtk_widget_add_css_class(go_sub, "emocon-setting-desc");
     gtk_label_set_xalign(GTK_LABEL(go_sub), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(go_sub), TRUE);
+    ctx->gif_api_sub_label = go_sub;
     gtk_box_append(GTK_BOX(go_box), go_l);
     gtk_box_append(GTK_BOX(go_box), go_sub);
 
@@ -904,10 +1057,11 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     ctx->gif_api_entry = gkey_e;
     gtk_box_append(GTK_BOX(gkey_row), gkey_e);
 
-    GtkWidget *gkey_btn = gtk_button_new_with_label("Save");
+    GtkWidget *gkey_btn = gtk_button_new_with_label("Save & enable");
     gtk_widget_add_css_class(gkey_btn, "emocon-action-pill");
     gtk_widget_set_can_focus(gkey_btn, FALSE);
     g_signal_connect(gkey_btn, "clicked", G_CALLBACK(on_gif_api_save), ctx);
+    ctx->gif_api_save_btn = gkey_btn;
     gtk_box_append(GTK_BOX(gkey_row), gkey_btn);
     ctx->gif_api_input_row = gkey_row;
     gtk_box_append(GTK_BOX(go_box), gkey_row);
@@ -919,6 +1073,14 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     gtk_widget_set_hexpand(gsaved_lbl, TRUE);
     gtk_box_append(GTK_BOX(gsaved_row), gsaved_lbl);
     ctx->gif_api_saved_label = gsaved_lbl;
+
+    GtkWidget *guse_btn = gtk_button_new_with_label("Use");
+    gtk_widget_add_css_class(guse_btn, "emocon-action-pill");
+    gtk_widget_set_can_focus(guse_btn, FALSE);
+    gtk_widget_set_visible(guse_btn, FALSE);
+    g_signal_connect(guse_btn, "clicked", G_CALLBACK(on_gif_api_use_saved), ctx);
+    ctx->gif_api_use_btn = guse_btn;
+    gtk_box_append(GTK_BOX(gsaved_row), guse_btn);
 
     GtkWidget *grep_btn = gtk_button_new_with_label("Replace");
     gtk_widget_add_css_class(grep_btn, "emocon-action-pill");
@@ -934,13 +1096,31 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     gtk_widget_set_visible(gsaved_row, FALSE);
     ctx->gif_api_saved_row = gsaved_row;
     gtk_box_append(GTK_BOX(go_box), gsaved_row);
+
+    GtkWidget *gleg_row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget *gleg_lbl = gtk_label_new("Legacy GIF key paused after upgrade (original provider unverified) — select its provider and confirm:");
+    gtk_widget_add_css_class(gleg_lbl, "emocon-setting-desc");
+    gtk_label_set_xalign(GTK_LABEL(gleg_lbl), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(gleg_lbl), TRUE);
+    gtk_box_append(GTK_BOX(gleg_row), gleg_lbl);
+    GtkWidget *gleg_btn = gtk_button_new_with_label("Confirm legacy key");
+    gtk_widget_add_css_class(gleg_btn, "emocon-action-pill");
+    gtk_widget_set_can_focus(gleg_btn, FALSE);
+    g_signal_connect(gleg_btn, "clicked", G_CALLBACK(on_gif_legacy_confirm), ctx);
+    ctx->gif_legacy_confirm_btn = gleg_btn;
+    gtk_box_append(GTK_BOX(gleg_row), gleg_btn);
+    gtk_widget_set_visible(gleg_row, ctx->legacy_gif_key_pending);
+    ctx->gif_legacy_row = gleg_row;
+    gtk_box_append(GTK_BOX(go_box), gleg_row);
     gtk_box_append(GTK_BOX(gcard), go_box);
     gtk_box_append(GTK_BOX(med_root), gcard);
 
     GtkWidget *ccard = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_add_css_class(ccard, "emocon-settings-card");
-    ctx->sw_clipboard = add_toggle_row(ccard, "Clipboard history", "Save copied text & images to Snips", G_CALLBACK(on_sw_clipboard), ctx);
+    ctx->sw_clipboard = add_toggle_row(ccard, "Clipboard history", "On by default · Stored locally · Skips copies marked sensitive", G_CALLBACK(on_sw_clipboard), ctx);
     ctx->sw_clip_clear_startup = add_toggle_row(ccard, "Clear clipboard on startup", "Wipe unpinned copies on restart", G_CALLBACK(on_sw_clip_clear_startup), ctx);
+    ctx->sw_clip_auto_gif_url = add_toggle_row(ccard, "Auto-download copied .gif URLs", "Fetch direct .gif links copied to clipboard", G_CALLBACK(on_sw_clip_auto_gif_url), ctx);
+    ctx->sw_strip_markdown_paste = add_toggle_row(ccard, "Strip Markdown on paste", "Clean headings, bold & fences by default · Alt inverts", G_CALLBACK(on_sw_strip_markdown_paste), ctx);
     gtk_box_append(GTK_BOX(med_root), ccard);
     gtk_stack_add_named(GTK_STACK(st), med_page, "media");
 
@@ -953,24 +1133,39 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     ctx->sw_close_on_pick = add_toggle_row(sc_card, "Close after picking", "Auto-hide panel after clicking or pressing Enter", G_CALLBACK(on_sw_close), ctx);
     ctx->sw_close_on_enter = add_toggle_row(sc_card, "Close on Enter", "Auto-hide panel when inserting with Enter", G_CALLBACK(on_sw_close_on_enter), ctx);
     ctx->sw_always_on_top = add_toggle_row(sc_card, "Keep on top", "Float Emocon above other windows", G_CALLBACK(on_sw_ontop), ctx);
-    ctx->sw_hotkey = add_toggle_row(sc_card, "Global toggle shortcut", "Super+. and Super+; toggle Emocon", G_CALLBACK(on_sw_hotkey), ctx);
-    ctx->sw_snips_hotkey = add_toggle_row(sc_card, "Snips shortcut (Super+V)", "Open Snips & Clipboard directly with Super+V", G_CALLBACK(on_sw_snips_hotkey), ctx);
+#ifdef __linux__
+    if (ctx->gnome_session) {
+        ctx->sw_hotkey = add_toggle_row(sc_card, "Global toggle shortcut", "Super+. and Super+; toggle Emocon", G_CALLBACK(on_sw_hotkey), ctx);
+        ctx->sw_snips_hotkey = add_toggle_row(sc_card, "Snips shortcut (Super+V)", "Open Snips & Clipboard directly with Super+V", G_CALLBACK(on_sw_snips_hotkey), ctx);
+    }
+#endif
+#ifndef __APPLE__
     ctx->sw_bg = add_toggle_row(sc_card, "Keep running in background", "Stay resident in RAM for instant toggle", G_CALLBACK(on_sw_bg), ctx);
+#endif
+#if defined(__linux__) || defined(_WIN32)
+    ctx->sw_autostart = add_toggle_row(sc_card, "Start in background on login", "Launch silently on sign-in for instant toggle", G_CALLBACK(on_sw_autostart), ctx);
+#endif
 
+#ifdef __linux__
     GtkWidget *srow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_set_homogeneous(GTK_BOX(srow), TRUE);
     GtkWidget *re_btn = gtk_button_new_with_label("Reinstall launcher");
     gtk_widget_add_css_class(re_btn, "emocon-settings-btn");
     gtk_widget_set_can_focus(re_btn, FALSE);
     g_signal_connect(re_btn, "clicked", G_CALLBACK(on_reinstall_shortcut), ctx);
+    ctx->reinstall_btn = re_btn;
     gtk_box_append(GTK_BOX(srow), re_btn);
 
-    GtkWidget *br_btn = gtk_button_new_with_label("Install GNOME bridge");
-    gtk_widget_add_css_class(br_btn, "emocon-settings-btn");
-    gtk_widget_set_can_focus(br_btn, FALSE);
-    g_signal_connect(br_btn, "clicked", G_CALLBACK(on_install_bridge), ctx);
-    gtk_box_append(GTK_BOX(srow), br_btn);
+    if (ctx->gnome_session) {
+        GtkWidget *br_btn = gtk_button_new_with_label("Install GNOME bridge");
+        gtk_widget_add_css_class(br_btn, "emocon-settings-btn");
+        gtk_widget_set_can_focus(br_btn, FALSE);
+        g_signal_connect(br_btn, "clicked", G_CALLBACK(on_install_bridge), ctx);
+        ctx->install_bridge_btn = br_btn;
+        gtk_box_append(GTK_BOX(srow), br_btn);
+    }
     gtk_box_append(GTK_BOX(sc_card), srow);
+#endif
     gtk_box_append(GTK_BOX(sys_root), sc_card);
 
     GtkWidget *brow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -995,23 +1190,54 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     gtk_widget_add_css_class(clr, "danger");
     gtk_widget_set_can_focus(clr, FALSE);
     g_signal_connect(clr, "clicked", G_CALLBACK(on_clear_recents), ctx);
+    ctx->clear_recents_btn = clr;
     gtk_box_append(GTK_BOX(arow), clr);
 
     GtkWidget *rst = gtk_button_new_with_label("Reset window");
     gtk_widget_add_css_class(rst, "emocon-settings-btn");
     gtk_widget_set_can_focus(rst, FALSE);
     g_signal_connect(rst, "clicked", G_CALLBACK(emocon_on_reset_window), ctx);
+    ctx->reset_window_btn = rst;
     gtk_box_append(GTK_BOX(arow), rst);
     gtk_box_append(GTK_BOX(sys_root), arow);
 
-    GtkWidget *clr_clip = gtk_button_new_with_label("Clear clipboard history");
+    GtkWidget *clr_clip = gtk_button_new_with_label("Clear unpinned history");
     gtk_widget_add_css_class(clr_clip, "emocon-settings-btn");
     gtk_widget_add_css_class(clr_clip, "danger");
     gtk_widget_set_can_focus(clr_clip, FALSE);
     g_signal_connect(clr_clip, "clicked", G_CALLBACK(on_clear_clipboard), ctx);
     gtk_box_append(GTK_BOX(sys_root), clr_clip);
 
-    GtkWidget *powered = gtk_label_new("Emocon 2.1.1 · Powered by Blood 🩸");
+    GtkWidget *rrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_set_homogeneous(GTK_BOX(rrow), TRUE);
+    GtkWidget *rec_gif = gtk_button_new_with_label("Rebuild GIF index");
+    gtk_widget_add_css_class(rec_gif, "emocon-settings-btn");
+    gtk_widget_set_can_focus(rec_gif, FALSE);
+    gtk_widget_set_visible(rec_gif, ctx->gif_index_damaged);
+    g_signal_connect(rec_gif, "clicked", G_CALLBACK(on_recover_gif_index), ctx);
+    ctx->rec_gif_btn = rec_gif;
+    gtk_box_append(GTK_BOX(rrow), rec_gif);
+
+    GtkWidget *rec_clip = gtk_button_new_with_label("Rebuild Clipboard index");
+    gtk_widget_add_css_class(rec_clip, "emocon-settings-btn");
+    gtk_widget_set_can_focus(rec_clip, FALSE);
+    gtk_widget_set_visible(rec_clip, ctx->clip_index_damaged);
+    g_signal_connect(rec_clip, "clicked", G_CALLBACK(on_recover_clip_index), ctx);
+    ctx->rec_clip_btn = rec_clip;
+    gtk_box_append(GTK_BOX(rrow), rec_clip);
+    gtk_widget_set_visible(rrow, ctx->gif_index_damaged || ctx->clip_index_damaged);
+    ctx->recovery_row = rrow;
+    gtk_box_append(GTK_BOX(sys_root), rrow);
+
+    ctx->recovery_reset_btn = gtk_button_new_with_label("Reset damaged settings (keeps backup)");
+    gtk_widget_add_css_class(ctx->recovery_reset_btn, "emocon-settings-btn");
+    gtk_widget_add_css_class(ctx->recovery_reset_btn, "danger");
+    gtk_widget_set_can_focus(ctx->recovery_reset_btn, FALSE);
+    gtk_widget_set_visible(ctx->recovery_reset_btn, ctx->config_read_only);
+    g_signal_connect(ctx->recovery_reset_btn, "clicked", G_CALLBACK(on_reset_recovery_config), ctx);
+    gtk_box_append(GTK_BOX(sys_root), ctx->recovery_reset_btn);
+
+    GtkWidget *powered = gtk_label_new("Emocon 2.1.2 · Powered by Blood 🩸");
     gtk_widget_add_css_class(powered, "emocon-setting-desc");
     gtk_widget_set_halign(powered, GTK_ALIGN_CENTER);
     gtk_widget_set_margin_top(powered, 4);
@@ -1023,11 +1249,18 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     GtkWidget *key_page = make_settings_tab_scroll(ctx, &key_root);
 
     static const struct { const char *desc; const char *keys; } ROWS[] = {
+#ifdef _WIN32
+        { "Toggle Emocon",          "Win + Shift + ." },
+#elif defined(__APPLE__)
+        { "Paste fallback",         "Cmd + V" },
+#else
         { "Toggle Emocon",          "Super + . / ;" },
         { "Open Snips & Clipboard", "Super + V" },
+#endif
         { "Move selection",         "Ctrl + Arrows" },
         { "Insert & close",         "Enter" },
         { "Insert (stay / invert)", "Shift + Enter" },
+        { "Paste clean (toggle MD)", "Alt + Enter / Click" },
         { "Switch main tab",        "Ctrl + 1–5 / Tab" },
         { "Switch sub-menu / tab",  "Ctrl + Shift + ←/→" },
         { "Reorder snip",           "Ctrl + Shift + ↑/↓" },
@@ -1041,6 +1274,27 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     GtkWidget *kcard = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
     gtk_widget_add_css_class(kcard, "emocon-settings-card");
     gtk_widget_add_css_class(kcard, "emocon-shortcuts-card");
+#ifdef _WIN32
+    {
+        int hst = emocon_bridge_hotkey_status();
+        const char *hmsg = (hst == 2)
+            ? "Win+Shift+. could not register (used by another app)"
+            : (hst == 1 ? "Win+Shift+. active while Emocon is running" : "Win+Shift+. toggles Emocon while running");
+        GtkWidget *hlbl = gtk_label_new(hmsg);
+        gtk_widget_add_css_class(hlbl, "emocon-setting-desc");
+        gtk_label_set_xalign(GTK_LABEL(hlbl), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(hlbl), TRUE);
+        gtk_box_append(GTK_BOX(kcard), hlbl);
+    }
+#elif defined(__APPLE__)
+    {
+        GtkWidget *mlbl = gtk_label_new("macOS support is experimental · Emocon copies items for Cmd+V paste.");
+        gtk_widget_add_css_class(mlbl, "emocon-setting-desc");
+        gtk_label_set_xalign(GTK_LABEL(mlbl), 0.0f);
+        gtk_label_set_wrap(GTK_LABEL(mlbl), TRUE);
+        gtk_box_append(GTK_BOX(kcard), mlbl);
+    }
+#endif
     for (size_t i = 0; i < sizeof(ROWS) / sizeof(ROWS[0]); i++) {
         GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         GtkWidget *dlbl = gtk_label_new(ROWS[i].desc);

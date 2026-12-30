@@ -1,0 +1,48 @@
+app-id: io.github.reneromero08.Emocon
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: emocon-blood
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --talk-name=io.github.reneromero08.Emocon.Bridge
+  - --talk-name=org.freedesktop.IBus
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --own-name=io.github.reneromero08.Emocon.Instance
+modules:
+  - name: emocon
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 emocon/emocon-blood /app/bin/emocon-blood
+      - ln -s emocon-blood /app/bin/emocon
+      - install -dm755 /app/share/emocon
+      - cp -r emocon/assets emocon/data emocon/gnome-extension /app/share/emocon/
+      - install -Dm644 emocon/assets/emocon.svg /app/share/icons/hicolor/scalable/apps/io.github.reneromero08.Emocon.svg
+      - install -Dm644 emocon/assets/emocon-symbolic.svg /app/share/icons/hicolor/symbolic/apps/io.github.reneromero08.Emocon-symbolic.svg
+      - install -Dm644 io.github.reneromero08.Emocon.metainfo.xml /app/share/metainfo/io.github.reneromero08.Emocon.metainfo.xml
+      - install -dm755 /app/share/applications
+      - |
+        cat > /app/share/applications/io.github.reneromero08.Emocon.desktop <<'EOF'
+        [Desktop Entry]
+        Type=Application
+        Name=Emocon
+        GenericName=Emoji, GIF & Snippet Picker
+        Comment=Fast emoji, kaomoji, symbol, GIF, snippet & clipboard picker
+        Exec=emocon-blood
+        Icon=io.github.reneromero08.Emocon
+        Terminal=false
+        Categories=Utility;
+        Keywords=emoji;kaomoji;symbol;gif;snippet;clipboard;emoticon;picker;
+        StartupNotify=false
+        StartupWMClass=io.github.reneromero08.Emocon
+        EOF
+    sources:
+      - type: archive
+        url: https://github.com/Reneromero08/Emocon/releases/download/v2.1.2/emocon-linux-x86_64.tar.gz
+        sha256: 0000000000000000000000000000000000000000000000000000000000000000
+        strip-components: 0
+      - type: file
+        path: io.github.reneromero08.Emocon.metainfo.xml

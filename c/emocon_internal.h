@@ -1,6 +1,8 @@
 #ifndef EMOCON_INTERNAL_H
 #define EMOCON_INTERNAL_H
 
+#define EMOCON_MAX_CMD_BYTES (1024U * 1024U)
+
 #include "emocon_ibus.h"
 #include "emocon_x11.h"
 
@@ -18,6 +20,12 @@
 #define strtok_r strtok_s
 #endif
 
+#ifdef __APPLE__
+#define EMOCON_PASTE_KEY "Cmd+V"
+#else
+#define EMOCON_PASTE_KEY "Ctrl+V"
+#endif
+
 extern uint64_t emocon_blood_grid_cols(uint64_t panel_w);
 extern uint64_t emocon_blood_grid_cols_density(uint64_t panel_w, uint64_t density_code);
 extern int64_t emocon_blood_place_x(
@@ -33,6 +41,21 @@ extern uint64_t emocon_blood_gif_cols(uint64_t panel_w);
 extern uint64_t emocon_blood_gif_tile_h(uint64_t col_w, uint64_t img_w, uint64_t img_h);
 extern uint64_t emocon_blood_valid_gif_header(uint64_t lo, uint64_t hi);
 extern uint64_t emocon_blood_should_close_pick(uint64_t close_on_pick, uint64_t close_on_enter, uint64_t via_enter, uint64_t shift_held);
+uint64_t emocon_host_exe_dir(uint8_t *out, size_t out_cap);
+uint64_t emocon_host_acquire_instance_lock(const uint8_t *lock_path, size_t lock_path_len);
+void emocon_host_release_instance_lock(void);
+uint64_t emocon_host_reserve_dbus_instance(void);
+uint64_t emocon_host_check_profile_conflicts(
+    const uint8_t *cfg_dir, size_t cfg_dir_len,
+    const uint8_t *legacy_lock_path, size_t legacy_lock_len);
+uint64_t emocon_host_wait_lock_released(
+    const uint8_t *lock_path, size_t lock_path_len, uint64_t timeout_ms);
+void emocon_host_close(uint64_t handle);
+uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len);
+uint64_t emocon_host_check_bridge_ready(void);
+uint64_t emocon_host_check_ibus_ready(void);
+uint64_t emocon_host_check_wayland_vk_ready(void);
+uint64_t emocon_host_platform_id(void);
 
 extern const char *EMOJI_CATS[6];
 
@@ -53,12 +76,23 @@ typedef struct {
     guint tick_id;
     guint sigusr1_id;
     guint sigusr2_id;
+    GDBusConnection *dbus_bus;
+    guint dbus_reg_id;
+    guint dbus_owner_id;
+    guint clip_fallback_timeout_id;
+    bool clip_fallback_hold;
+    bool ibus_fallback_triggered;
+    bool waiting_ibus_quit;
+    bool shutdown_clip_escalated;
+    GString *shutdown_pending_text;
+    GPtrArray *pending_deliver_jobs;
     guint edit_debounce_id;
     guint clip_suppress_id;
     guint post_paste_close_id;
     guint activate_map_id;
     guint reinforce_pos_id;
     guint remap_focus_id;
+    uint64_t remap_show_gen;
     guint bg_trim_id;
     guint scroll_restore_idle_id;
     guint scroll_restore_timer_id;
@@ -94,6 +128,7 @@ typedef struct {
     GtkWidget *sheet_revealer;
     GtkWidget *sheet_card;
     GtkWidget *sheet_pin_btn;
+    bool sheet_pinned;
     GtkWidget *sheet_tags_entry;
     GtkWidget *sheet_add_text_entry;
     GtkWidget *sheet_add_tags_entry;
@@ -131,8 +166,14 @@ typedef struct {
     bool gif_clip_active;
     bool gif_close_after_restore;
     bool gif_snap_in_flight;
+    uint64_t gif_snap_seq;
     char *gif_pending_path;
+    bool gif_pending_is_text;
+    char *gif_pending_msg;
     bool gif_pending_close;
+    uint64_t gif_pending_target_token;
+    uint64_t gif_pending_show_gen;
+    GHashTable *gif_dl_targets;
     char *last_auto_gif_url;
     gint64 last_auto_gif_us;
     guint gif_sync_retry_id;
@@ -153,6 +194,7 @@ typedef struct {
     GtkWidget *place_desc_label;
     char settings_tab[16];
     bool hotkey_checked;
+    bool autostart_checked;
     GtkWidget *theme_btns[3];
     GtkWidget *density_btns[3];
     GtkWidget *accent_btns[5];
@@ -165,18 +207,44 @@ typedef struct {
     GtkWidget *sw_hotkey;
     GtkWidget *sw_snips_hotkey;
     GtkWidget *sw_bg;
+    GtkWidget *sw_autostart;
     GtkWidget *sw_clipboard;
     GtkWidget *sw_clip_clear_startup;
+    GtkWidget *sw_clip_auto_gif_url;
+    GtkWidget *sw_strip_markdown_paste;
     GtkWidget *gif_paste_btns[2];
     GtkWidget *gif_anim_btns[2];
     GtkWidget *sw_gif_restore_clip;
     GtkWidget *gif_prov_btns[2];
+    GtkWidget *gif_api_sub_label;
     GtkWidget *gif_api_entry;
+    GtkWidget *gif_api_save_btn;
     GtkWidget *gif_api_input_row;
     GtkWidget *gif_api_saved_row;
     GtkWidget *gif_api_saved_label;
+    GtkWidget *gif_api_use_btn;
+    GtkWidget *gif_legacy_row;
+    GtkWidget *gif_legacy_confirm_btn;
+    GtkWidget *reinstall_btn;
+    GtkWidget *install_bridge_btn;
+    GtkWidget *clear_recents_btn;
+    GtkWidget *reset_window_btn;
+    GtkWidget *recovery_row;
+    GtkWidget *rec_gif_btn;
+    GtkWidget *rec_clip_btn;
+    GtkWidget *recovery_reset_btn;
     bool gif_api_editing;
     bool syncing_settings;
+    bool config_read_only;
+    bool gif_index_damaged;
+    bool clip_index_damaged;
+    bool legacy_gif_key_pending;
+    bool gnome_login_tip_ok;
+    char *config_recovery_msg;
+    char *config_status_msg;
+    char *clip_dir;
+    char *gif_dir;
+    char *gif_cache_dir;
 
     /* Runtime state */
     bool running;
@@ -196,17 +264,27 @@ typedef struct {
     bool close_on_enter;
     bool pending_enter_pick;
     bool pending_enter_shift;
+    bool pending_enter_alt;
     bool suppress_search_changed;
     bool always_on_top;
     bool keep_in_background;
+    bool start_on_login;
+    bool start_hidden;
+    bool gnome_session;
     bool snips_hotkey_enabled;
     bool clipboard_enabled;
     bool clipboard_clear_on_startup;
+    bool clipboard_auto_gif_url;
+    bool strip_markdown_paste;
+    bool clipboard_notice_seen;
+    bool gnome_login_tip_seen;
     char gif_paste_mode[16];
     char gif_animate_mode[16];
     bool gif_restore_clipboard;
     char gif_provider[16];
-    char *gif_api_key;
+    char gif_draft_provider[16];
+    bool klipy_key_saved;
+    bool giphy_key_saved;
     char gif_content_filter[16];
     bool suppress_next_clip;
     uint64_t clip_seq;
@@ -262,10 +340,12 @@ void emocon_apply_theme(AppCtx *ctx);
 void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in);
 void emocon_sync_cols_for_width(AppCtx *ctx, int w);
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close);
+void emocon_deliver_text_for_target(AppCtx *ctx, const char *chars, bool should_close, bool has_preset_token, uint64_t preset_token);
 void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex);
 uint64_t emocon_stash_clip_fallback(AppCtx *ctx, GdkTexture *tex);
 void emocon_arm_clip_suppress(AppCtx *ctx);
 bool emocon_finish_clipboard_paste_delivery(AppCtx *ctx, bool had_focus, bool should_close, const char *pasted_msg, const char *copied_msg);
+bool emocon_finish_clipboard_paste_delivery_for_target(AppCtx *ctx, bool had_focus, bool should_close, bool has_preset_token, uint64_t target_token, const char *pasted_msg, const char *copied_msg);
 void emocon_flush_pending_edit(AppCtx *ctx);
 void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const char *watch_key);
 void emocon_activate_window_for_typing(AppCtx *ctx, guint32 ev_time);
@@ -280,6 +360,7 @@ void emocon_on_tone_clicked(GtkButton *btn, gpointer data);
 void emocon_quit(AppCtx *ctx);
 void emocon_hide_or_quit(AppCtx *ctx);
 unsigned long emocon_get_window_xid(AppCtx *ctx);
+uint64_t emocon_host_next_cmd_len(uint64_t handle);
 
 /* Multi-monitor placement & geometry persistence (emocon_placement.c) */
 void emocon_save_window_geometry(AppCtx *ctx);
@@ -338,6 +419,11 @@ void emocon_gif_discard_pending_restore(AppCtx *ctx);
 void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
 void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard);
+void emocon_deliver_gif_file_for_target(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard, bool has_preset_token, uint64_t preset_token);
+void emocon_deliver_clipboard_text(AppCtx *ctx, const char *text, bool should_close, bool restore_clipboard, const char *pasted_msg);
+bool emocon_text_needs_clipboard_paste(const char *text, size_t len);
+uint64_t emocon_gif_stash_dl_target(AppCtx *ctx, uint64_t target_token, uint64_t show_gen);
+bool emocon_gif_take_dl_target(AppCtx *ctx, uint64_t req_id, uint64_t *out_token, uint64_t *out_gen);
 void emocon_gif_copy_file_to_clipboard(AppCtx *ctx, const char *gif_path);
 void emocon_gif_download_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
 void emocon_gif_download_and_pin_url(AppCtx *ctx, const char *url, const char *title, const char *cat, const char *tags);
@@ -353,11 +439,12 @@ void emocon_gif_cleanup(AppCtx *ctx);
 /* Settings view (4 top tabs, lazy-built) (emocon_settings.c) */
 void emocon_sync_settings_ui(AppCtx *ctx);
 void emocon_apply_hotkey_state(AppCtx *ctx, bool main_bound, bool snips_bound, const char *status_msg);
+void emocon_apply_autostart_state(AppCtx *ctx, bool enabled, int keep_bg_opt, const char *status_msg);
 void emocon_show_settings(AppCtx *ctx);
 void emocon_show_settings_tab(AppCtx *ctx, const char *tab);
 void emocon_step_settings_tab(AppCtx *ctx, int dir);
 void emocon_show_shortcuts(AppCtx *ctx);
-void emocon_commit_pending_gif_api_draft(AppCtx *ctx);
+void emocon_discard_pending_gif_api_draft(AppCtx *ctx);
 void emocon_close_overlays(AppCtx *ctx);
 void emocon_on_settings_toggle(GtkButton *btn, gpointer data);
 void emocon_on_reset_window(GtkButton *btn, gpointer data);

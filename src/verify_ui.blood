@@ -478,7 +478,7 @@ fn click_at(x: i64, y: i64, button: str) needs { std.sys.Process } {
     let _ = run_sh(cmd)
 }
 
-fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, EmoconHost } {
     let cfg_path = std.path.join(std.path.join(std.path.join(tmp_home, ".config"), "emocon"), "config.json")
     let clip_dir = std.path.join(std.path.join(std.path.join(tmp_home, ".cache"), "emocon"), "clip")
     let sdir = std.path.join(clip_dir, "snippets")
@@ -504,7 +504,9 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process,
 
     let cfg = sanitize_config(Config {
         gif_provider: "giphy",
-        gif_api_key: "fixture-saved-key-not-rendered",
+        giphy_api_key: "fixture-saved-key-not-rendered",
+        giphy_key_confirmed: true,
+        clipboard_notice_seen: true,
     })
     add_text_snippet(
         mut cfg,
@@ -565,7 +567,7 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process,
     true
 }
 
-pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, EmoconHost } {
     let my_pid = u64_str(std.sys.Process.pid().to_u64())
     let tmp = "/tmp/emocon-ui-test-"
     tmp.push(my_pid)
@@ -587,7 +589,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
     xdg_env.push("/.local/share\" ")
 
     let launch = xdg_env.clone()
-    launch.push("EMOCON_SELFTEST=1 EMOCON_NO_GSETTINGS=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
+    launch.push("EMOCON_SELFTEST=1 EMOCON_NO_GSETTINGS=1 EMOCON_NO_SINGLE_INSTANCE=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
     let child_pid = run_sh(launch)
     if child_pid.is_empty() {
         print_err("FAIL: could not launch ./emocon-blood")
@@ -1023,7 +1025,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
     // 5. Launch normal background-capable instance to verify 3-stage Esc flow + SIGUSR1 toggle!
     if ok {
         let launch2 = xdg_env.clone()
-        launch2.push("EMOCON_NO_GSETTINGS=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
+        launch2.push("EMOCON_NO_GSETTINGS=1 EMOCON_NO_SINGLE_INSTANCE=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood >/dev/null 2>&1 & echo $!")
         let pid2 = run_sh(launch2)
         if pid2.is_empty() {
             print_err("FAIL: could not launch second instance for Esc/SIGUSR1 check")
@@ -1243,7 +1245,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
     // 6. Cold-start `./emocon-blood --snips` opens directly on the Snips tab
     if ok {
         let launch3 = xdg_env.clone()
-        launch3.push("EMOCON_SELFTEST=1 EMOCON_NO_GSETTINGS=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood --snips >/dev/null 2>&1 & echo $!")
+        launch3.push("EMOCON_SELFTEST=1 EMOCON_NO_GSETTINGS=1 EMOCON_NO_SINGLE_INSTANCE=1 GDK_BACKEND=x11 GSK_RENDERER=cairo ./emocon-blood --snips >/dev/null 2>&1 & echo $!")
         let pid3 = run_sh(launch3)
         if pid3.is_empty() {
             print_err("FAIL: could not launch ./emocon-blood --snips")

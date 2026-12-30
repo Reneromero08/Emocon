@@ -21,6 +21,13 @@ static Atom intern(Display *d, const char *name) {
 void emocon_x11_set_window_states(unsigned long xid, bool above, bool sticky) {
     Display *d = get_disp();
     if (!d || !xid) return;
+    /* Stamp verified GTK application ID on X11/XWayland so GNOME Shell identifies Emocon by app ID, not title. */
+    Atom app_id_atom = intern(d, "_GTK_APPLICATION_ID");
+    Atom utf8_atom = intern(d, "UTF8_STRING");
+    const char *app_id = "io.github.reneromero08.Emocon";
+    XChangeProperty(d, (Window)xid, app_id_atom, utf8_atom, 8, PropModeReplace,
+                    (const unsigned char *)app_id, (int)strlen(app_id));
+
     Window root = DefaultRootWindow(d);
     Atom states[2];
     int n = 0;

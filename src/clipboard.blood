@@ -18,12 +18,11 @@ pub struct ClipItem {
 pub struct ClipIndex {
     pub items: Vec<ClipItem> = []
     pub trash: Vec<ClipItem> = []
+    pub pending_evictions: Vec<str> = []
 }
 
-pub fn clip_cache_dir() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let xdg = std.sys.Env.var("XDG_CACHE_HOME") ?? std.path.join(home, ".cache")
-    std.path.join(std.path.join(xdg, "emocon"), "clip")
+pub fn clip_cache_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    std.path.join(std.path.join(xdg_cache_root(), "emocon"), "clip")
 }
 
 pub fn clip_file_path(dir: str, id: str) -> str {
@@ -42,6 +41,48 @@ pub fn clip_index_path(dir: str) -> str {
     std.path.join(dir, "index.json")
 }
 
+pub fn is_managed_clip_edit_filename(nm: str, clips_only: bool) -> bool {
+    if nm.starts_with("clip-") && nm.ends_with(".txt") && nm.len() == 25 {
+        for i in 5..21 {
+            let c = nm.byte(i)
+            let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+            if !ok {
+                return false
+            }
+        }
+        return true
+    }
+    if clips_only {
+        return false
+    }
+    is_hex_payload_filename(nm, ".txt")
+}
+
+pub fn is_managed_incoming_filename(nm: str) -> bool {
+    if !nm.starts_with(".incoming-") {
+        return false
+    }
+    let ext_len: u64 = if nm.ends_with(".tmp") || nm.ends_with(".png") || nm.ends_with(".gif") || nm.ends_with(".txt") {
+        4
+    } else {
+        return false
+    }
+    if nm.len() <= 10 + ext_len {
+        return false
+    }
+    let body_end = nm.len() - ext_len
+    let saw_digit = false
+    for i in 10..body_end {
+        let c = nm.byte(i)
+        if c >= 48 && c <= 57 {
+            saw_digit = true
+        } else if c != 45 {
+            return false
+        }
+    }
+    saw_digit
+}
+
 pub fn prune_clip_edit_files(dir: str, keep_name: str, clips_only: bool) -> u64 needs { std.sys.Fs } {
     let edit_dir = std.path.join(dir, "edit")
     let entries = try { std.sys.Fs.list(edit_dir)? } catch { std.sys.IoError { .. } => return 0 }
@@ -53,12 +94,7 @@ pub fn prune_clip_edit_files(dir: str, keep_name: str, clips_only: bool) -> u64 
         if !keep_name.is_empty() && ent.name == keep_name {
             continue
         }
-        let matches = if clips_only {
-            ent.name.starts_with("clip-") && ent.name.ends_with(".txt")
-        } else {
-            ent.name.ends_with(".txt")
-        }
-        if matches {
+        if is_managed_clip_edit_filename(ent.name, clips_only) {
             let full = std.path.join(edit_dir, ent.name)
             let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
             if ok { removed += 1 }
@@ -180,6 +216,49 @@ pub fn format_byte_size(bytes: u64) -> str {
     s
 }
 
+pub fn is_hex_payload_filename(nm: str, suffix: str) -> bool {
+    if nm.len() != 16 + suffix.len() || !nm.ends_with(suffix) {
+        return false
+    }
+    for i in 0..16 {
+        let c = nm.byte(i)
+        let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Strict PNG verification combining fast structural screening with genuine bounded
+/// `GdkPixbufLoader("png")` / `libpng` decoding (rejects corrupt Huffman streams, bad Adler-32
+/// checksums with valid chunk CRCs, and truncated IDATs while accepting valid multi-chunk PNGs).
+pub fn is_valid_png_verified(raw: [u8]) -> bool needs { EmoconHost } {
+    if !is_valid_png_structure(raw) {
+        return false
+    }
+    EmoconHost.verify_png(raw) != 0
+}
+
+fn is_valid_content_addressed_clip_payload(full: str, nm: str) -> bool needs { std.sys.Fs } {
+    let is_txt = is_hex_payload_filename(nm, ".txt")
+    let is_png = is_hex_payload_filename(nm, ".png")
+    if !is_txt && !is_png {
+        return false
+    }
+    // Fail closed if unreadable: never delete a file whose validity cannot be disproved!
+    let raw = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => return true }
+    if raw.is_empty() {
+        return false
+    }
+    let stem_b = std.bytes.Bytes.with_capacity(16)
+    for i in 0..16 { stem_b.push_byte(nm.byte(i)) }
+    let stem = try { stem_b.to_str()? } catch { std.Malformed { .. } => return false }
+    // Preserve ANY non-empty content-addressed payload whose exact bytes match its filename hash,
+    // regardless of format-parser or chunk-count limits (P1-2 preservation invariant)!
+    fnv1a_hex(raw.view_of()) == stem
+}
+
 pub fn prune_orphan_clip_files(dir: str, idx: ClipIndex) -> u64 needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return 0 }
     let tracked: Set<str> = Set.new()
@@ -194,15 +273,24 @@ pub fn prune_orphan_clip_files(dir: str, idx: ClipIndex) -> u64 needs { std.sys.
         nm.push(if t.is_image { ".png" } else { ".txt" })
         let _ = tracked.insert(move nm)
     }
+    for pe in idx.pending_evictions {
+        let _ = tracked.insert(pe.clone())
+    }
     let removed: u64 = 0
     for ent in entries {
         if ent.kind != std.sys.FileKind.File {
             continue
         }
         let nm = ent.name
-        let is_managed = nm.ends_with(".txt") || nm.ends_with(".png") || nm.starts_with(".incoming-")
-        if is_managed && !tracked.contains(nm) {
+        let is_tmp = is_managed_incoming_filename(nm)
+        let is_hex = is_hex_payload_filename(nm, ".txt") || is_hex_payload_filename(nm, ".png")
+        if (is_tmp || is_hex) && !tracked.contains(nm) {
             let full = std.path.join(dir, nm)
+            // Preserve valid content-addressed payloads (protects subset-restored indexes AND
+            // prior-generation payloads after SyncDir failures across restarts — Gate 5 / P2-6)!
+            if is_hex && is_valid_content_addressed_clip_payload(full, nm) {
+                continue
+            }
             let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
             if ok { removed += 1 }
         }
@@ -210,33 +298,424 @@ pub fn prune_orphan_clip_files(dir: str, idx: ClipIndex) -> u64 needs { std.sys.
     removed + prune_clip_edit_files(dir, "", false)
 }
 
-pub fn load_clip_index(dir: str) -> ClipIndex needs { std.sys.Fs } {
-    let p = clip_index_path(dir)
-    let raw = try { std.sys.Fs.read_text(p)? } catch {
-        std.sys.IoError { .. } => {
-            let empty = ClipIndex {}
-            let _ = prune_orphan_clip_files(dir, empty)
-            return empty
-        },
-        std.Malformed { .. } => {
-            let empty = ClipIndex {}
-            let _ = prune_orphan_clip_files(dir, empty)
-            return empty
-        },
-    }
-    let idx = try { std.json.decode<ClipIndex>(raw)? } catch {
-        std.json.Bad { .. } => ClipIndex {},
-    }
-    let _ = prune_orphan_clip_files(dir, idx)
-    idx
+pub struct ClipIndexLoad {
+    pub state: IndexLoadState
+    pub index: ClipIndex = ClipIndex {}
+    pub can_prune: bool = false
 }
 
-pub fn save_clip_index(dir: str, idx: ClipIndex) needs { std.sys.Fs } {
-    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return }
+/// Authoritative single-read clipboard index loader + semantic validator.
+/// - Reads `clip/index.json` AT MOST ONCE (zero TOCTOU double-read).
+/// - Validates every entry's `<16hex>` ID and uniqueness within `items` and `trash`.
+/// - Checks payload-existence consistency on disk so semantically damaged or inconsistent
+///   indexes can NEVER authorize destructive orphan pruning.
+/// - Side-effect-free: NEVER prunes orphans or active editor files.
+pub fn read_clip_index_checked(dir: str) -> ClipIndexLoad needs { std.sys.Fs } {
+    let p = clip_index_path(dir)
+    let exists_idx = try { std.sys.Fs.exists(p)? } catch {
+        std.sys.IoError { .. } => return ClipIndexLoad { state: .Unreadable },
+    }
+    if !exists_idx {
+        let dir_exists = try { std.sys.Fs.exists(dir)? } catch {
+            std.sys.IoError { .. } => return ClipIndexLoad { state: .Unreadable },
+        }
+        if !dir_exists {
+            return ClipIndexLoad { state: .EmptyNew }
+        }
+        let entries = try { std.sys.Fs.list(dir)? } catch {
+            std.sys.IoError { .. } => return ClipIndexLoad { state: .Unreadable },
+        }
+        for ent in entries {
+            if ent.kind == std.sys.FileKind.File
+                && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png")) {
+                return ClipIndexLoad { state: .MissingWithPayloads }
+            }
+        }
+        return ClipIndexLoad { state: .EmptyNew }
+    }
+    let raw = try { std.sys.Fs.read_text(p)? } catch {
+        std.sys.IoError { .. } => return ClipIndexLoad { state: .Unreadable },
+        std.Malformed { .. } => return ClipIndexLoad { state: .Malformed },
+    }
+    if !raw.contains("\"items\"") {
+        return ClipIndexLoad { state: .Malformed }
+    }
+    let decoded = try { std.json.decode<ClipIndex>(raw)? } catch {
+        std.json.Bad { .. } => return ClipIndexLoad { state: .Malformed },
+    }
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => return ClipIndexLoad { state: .Unreadable },
+    }
+    let disk_payloads: Set<str> = Set.new()
+    let disk_payload_list: Vec<str> = []
+    let disk_any: Set<str> = Set.new()
+    for ent in entries {
+        if is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png") {
+            let _ = disk_any.insert(ent.name.clone())
+            if ent.kind == std.sys.FileKind.File {
+                let _ = disk_payloads.insert(ent.name.clone())
+                disk_payload_list.push(ent.name.clone())
+            }
+        }
+    }
+    // Validate `pending_evictions` entries (every entry must be a valid managed payload filename).
+    let raw_pending_set: Set<str> = Set.new()
+    let valid_pending: Vec<str> = []
+    for pe in decoded.pending_evictions {
+        if !(is_hex_payload_filename(pe, ".txt") || is_hex_payload_filename(pe, ".png")) {
+            return ClipIndexLoad { state: .Malformed }
+        }
+        if disk_any.contains(pe) && raw_pending_set.insert(pe.clone()) {
+            valid_pending.push(pe.clone())
+        }
+    }
+    let has_untracked_disk_payload = false
+    for dp in disk_payload_list {
+        if !raw_pending_set.contains(dp) {
+            has_untracked_disk_payload = true
+            break
+        }
+    }
+    if decoded.items.is_empty() && decoded.trash.is_empty() {
+        if has_untracked_disk_payload {
+            // Preserve validated `pending_evictions` even on `.Malformed` so Rebuild excludes
+            // pending-deleted payloads from recovery and never resurrects user-deleted items (P1-2)!
+            return ClipIndexLoad {
+                state: .Malformed,
+                index: ClipIndex { items: [], trash: [], pending_evictions: move valid_pending },
+            }
+        }
+        decoded.pending_evictions = move valid_pending
+        return ClipIndexLoad { state: .Valid, index: move decoded, can_prune: true }
+    }
+    // Semantic validation (P1-E + P1-3B): every entry MUST have a valid 16-hex ID, no duplicates
+    // within `items` or within `trash`. Drop any dangling entry whose payload is genuinely absent
+    // from disk (so cleared text previews can NEVER reappear after a failed clear index-save!),
+    // while setting `can_prune = false` whenever any referenced regular payload file was missing.
+    let seen_items: Set<str> = Set.new()
+    let seen_trash: Set<str> = Set.new()
+    let live_ref_names: Set<str> = Set.new()
+    let existing_refs: u64 = 0
+    let missing_refs: u64 = 0
+    let live_items: Vec<ClipItem> = []
+    let live_trash: Vec<ClipItem> = []
+    for it in decoded.items {
+        if !is_hex16(it.id) || !seen_items.insert(it.id.clone()) {
+            return ClipIndexLoad {
+                state: .Malformed,
+                index: ClipIndex { items: [], trash: [], pending_evictions: move valid_pending },
+            }
+        }
+        let nm = it.id.clone()
+        nm.push(if it.is_image { ".png" } else { ".txt" })
+        if disk_payloads.contains(nm) {
+            existing_refs += 1
+            let _ = live_ref_names.insert(move nm)
+            live_items.push(it.clone())
+        } else {
+            missing_refs += 1
+            if disk_any.contains(nm) {
+                let _ = live_ref_names.insert(move nm)
+                live_items.push(it.clone())
+            }
+        }
+    }
+    for t in decoded.trash {
+        if !is_hex16(t.id) || !seen_trash.insert(t.id.clone()) {
+            return ClipIndexLoad {
+                state: .Malformed,
+                index: ClipIndex { items: [], trash: [], pending_evictions: move valid_pending },
+            }
+        }
+        let nm = t.id.clone()
+        nm.push(if t.is_image { ".png" } else { ".txt" })
+        if disk_payloads.contains(nm) {
+            existing_refs += 1
+            let _ = live_ref_names.insert(move nm)
+            live_trash.push(t.clone())
+        } else {
+            missing_refs += 1
+            if disk_any.contains(nm) {
+                let _ = live_ref_names.insert(move nm)
+                live_trash.push(t.clone())
+            }
+        }
+    }
+    // Non-empty index whose entries match ZERO on-disk payloads while untracked managed payloads
+    // sit on disk is inconsistent/corrupt — NEVER treat it as valid or authorize pruning!
+    // Still preserve validated `pending_evictions` so Rebuild never resurrects pending deletions (P1-2).
+    if existing_refs == 0 && has_untracked_disk_payload {
+        return ClipIndexLoad {
+            state: .Malformed,
+            index: ClipIndex { items: [], trash: [], pending_evictions: move valid_pending },
+        }
+    }
+    let live_pending: Vec<str> = []
+    for pe in valid_pending {
+        if !live_ref_names.contains(pe) {
+            live_pending.push(pe.clone())
+        }
+    }
+    decoded.items = move live_items
+    decoded.trash = move live_trash
+    decoded.pending_evictions = move live_pending
+    ClipIndexLoad {
+        state: .Valid,
+        index: move decoded,
+        can_prune: (missing_refs == 0),
+    }
+}
+
+pub fn inspect_clip_index(dir: str) -> IndexLoadState needs { std.sys.Fs } {
+    read_clip_index_checked(dir).state
+}
+
+pub fn load_clip_index_checked(dir: str, prune_at_startup: bool) -> ClipIndexLoad needs { std.sys.Fs } {
+    let loaded = read_clip_index_checked(dir)
+    if prune_at_startup && (loaded.state is .Valid) && loaded.can_prune {
+        let _ = prune_orphan_clip_files(dir, loaded.index)
+    }
+    loaded
+}
+
+fn write_clip_index_staged(dir: str, idx: ClipIndex) -> AtomicWriteOutcome needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return .FailedBeforePublish }
     let raw = std.json.encode(idx)
     raw.push("\n")
-    // std.sys.write_text delegates to std.sys.Fs.write (atomic sibling tmp + fsync + rename)
-    let _ = try { std.sys.write_text(clip_index_path(dir), raw)? } catch { std.sys.IoError { .. } => () }
+    write_atomic_text_staged(clip_index_path(dir), raw)
+}
+
+pub struct ClipRecoverResult {
+    pub ok: bool
+    pub index: ClipIndex = ClipIndex {}
+    pub recovered_count: u64 = 0
+    pub msg: str = ""
+}
+
+pub fn check_unindexed_clip_payloads(dir: str, idx: ClipIndex) -> Option<bool> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .None }
+    let tracked = clip_tracked_filenames(idx)
+    for pe in idx.pending_evictions {
+        let _ = tracked.insert(pe.clone())
+    }
+    for ent in entries {
+        if ent.kind == std.sys.FileKind.File
+            && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png"))
+            && !tracked.contains(ent.name) {
+            return .Some(true)
+        }
+    }
+    .Some(false)
+}
+
+pub fn is_clip_startup_trusted(clip_dir: str, st: IndexLoadState, idx: ClipIndex) -> bool needs { std.sys.Fs } {
+    if st is .EmptyNew {
+        return true
+    }
+    if st is .Valid {
+        return check_unindexed_clip_payloads(clip_dir, idx) is .Some(false)
+    }
+    false
+}
+
+/// Authoritative clipboard health status shared by `--doctor` and startup so both agree when
+/// unindexed clipboard payloads require reconciliation (P2-5).
+pub fn doctor_clip_index_status(clip_dir: str) -> str needs { std.sys.Fs } {
+    let loaded = read_clip_index_checked(clip_dir)
+    if (loaded.state is .Valid) && !(check_unindexed_clip_payloads(clip_dir, loaded.index) is .Some(false)) {
+        return "needs_reconcile"
+    }
+    match loaded.state {
+        .Valid => "healthy",
+        .EmptyNew => "empty",
+        .MissingWithPayloads => "missing_with_payloads",
+        .Malformed => "malformed",
+        .Unreadable => "unreadable",
+    }
+}
+
+/// Safely recover a damaged/missing-with-payloads clipboard index, OR reconcile unindexed
+/// on-disk payloads into an existing `.Valid` index while preserving all existing pins & Trash!
+/// - Refuses completely healthy indexes (`.Valid` with verified zero unindexed payloads, or `.EmptyNew`).
+/// - Performs a single directory enumeration for `.Valid` reconciliation so a transient `Fs.list`
+///   failure ALWAYS aborts without touching the existing valid index, pins, Trash, or pending evictions.
+/// - Inspects EVERY unindexed/recovered `<16hex>.txt`/`.png` payload BEFORE replacing `index.json`;
+///   if ANY payload is unreadable, invalid, or collides with an existing item/trash ID, aborts
+///   without replacing `index.json`.
+/// - Requires collision-safe backup of any malformed `index.json` BEFORE replacement.
+pub fn recover_clip_index_checked(dir: str) -> ClipRecoverResult needs { std.sys.Fs, EmoconHost } {
+    let idx_p = clip_index_path(dir)
+    let loaded = read_clip_index_checked(dir)
+    let st = loaded.state
+    if st is .EmptyNew {
+        return ClipRecoverResult {
+            ok: false,
+            msg: "Clipboard index is healthy — no rebuild needed",
+        }
+    }
+    if st is .Unreadable {
+        return ClipRecoverResult {
+            ok: false,
+            msg: "Clipboard index or directory is unreadable — check permissions (all payloads preserved)",
+        }
+    }
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => return ClipRecoverResult {
+            ok: false,
+            msg: "Couldn't read clipboard directory — original index and payloads preserved",
+        },
+    }
+    let already_tracked: Set<str> = Set.new()
+    let seen_item_ids: Set<str> = Set.new()
+    let seen_trash_ids: Set<str> = Set.new()
+    let items: Vec<ClipItem> = []
+    let kept_trash: Vec<ClipItem> = []
+    let kept_pending: Vec<str> = []
+    let reconciling_valid = (st is .Valid)
+    if reconciling_valid {
+        for it in loaded.index.items {
+            let _ = already_tracked.insert(clip_item_filename(it.id, it.is_image))
+            let _ = seen_item_ids.insert(it.id.clone())
+            items.push(it.clone())
+        }
+        for t in loaded.index.trash {
+            let _ = already_tracked.insert(clip_item_filename(t.id, t.is_image))
+            let _ = seen_trash_ids.insert(t.id.clone())
+            kept_trash.push(t.clone())
+        }
+        for pe in loaded.index.pending_evictions {
+            let _ = already_tracked.insert(pe.clone())
+            kept_pending.push(pe.clone())
+        }
+        let has_unindexed = for ent in entries {
+            if ent.kind == std.sys.FileKind.File
+                && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png"))
+                && !already_tracked.contains(ent.name) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !has_unindexed {
+            return ClipRecoverResult {
+                ok: false,
+                msg: "Clipboard index is healthy — no rebuild needed",
+            }
+        }
+    } else if !loaded.index.pending_evictions.is_empty() {
+        // Preserve validated `pending_evictions` even when recovering an empty/malformed index
+        // alongside unindexed payloads so Rebuild NEVER resurrects user-deleted items (P1-2)!
+        for pe in loaded.index.pending_evictions {
+            let _ = already_tracked.insert(pe.clone())
+            kept_pending.push(pe.clone())
+        }
+    }
+    let added_count: u64 = 0
+    let skipped_unreadable: u64 = 0
+    let skipped_invalid: u64 = 0
+    for ent in entries {
+        if ent.kind != std.sys.FileKind.File {
+            continue
+        }
+        let is_txt = is_hex_payload_filename(ent.name, ".txt")
+        let is_png = is_hex_payload_filename(ent.name, ".png")
+        if !is_txt && !is_png {
+            continue
+        }
+        if already_tracked.contains(ent.name) {
+            continue
+        }
+        let full = std.path.join(dir, ent.name)
+        let stem = std.bytes.Bytes.with_capacity(16)
+        for i in 0..16 { stem.push_byte(ent.name.byte(i)) }
+        let cid = try { stem.to_str()? } catch { std.Malformed { .. } => { skipped_invalid += 1; continue } }
+        if seen_item_ids.contains(cid) || seen_trash_ids.contains(cid) {
+            skipped_invalid += 1
+            continue
+        }
+        if is_txt {
+            let txt_opt: Option<str> = try { Option.Some(std.sys.Fs.read_text(full)?) } catch {
+                std.sys.IoError { .. } => { skipped_unreadable += 1; .None },
+                std.Malformed { .. } => { skipped_invalid += 1; .None },
+            }
+            if txt_opt is .Some(txt) {
+                if txt.is_empty() {
+                    skipped_invalid += 1
+                    continue
+                }
+                let _ = seen_item_ids.insert(cid.clone())
+                items.push(ClipItem {
+                    id: cid,
+                    preview: make_clip_preview(txt),
+                    bytes: txt.len(),
+                    pinned: false,
+                    is_image: false,
+                    width: 0,
+                    height: 0,
+                })
+                added_count += 1
+            }
+        } else {
+            let raw_opt = try { Option.Some(std.sys.Fs.read(full)?) } catch { std.sys.IoError { .. } => .None }
+            if raw_opt is .Some(raw) {
+                if !is_valid_png_verified(raw.view_of()) {
+                    skipped_invalid += 1
+                    continue
+                }
+                let pw = (raw[16].to_u64() << 24)
+                    | (raw[17].to_u64() << 16)
+                    | (raw[18].to_u64() << 8)
+                    | raw[19].to_u64()
+                let ph = (raw[20].to_u64() << 24)
+                    | (raw[21].to_u64() << 16)
+                    | (raw[22].to_u64() << 8)
+                    | raw[23].to_u64()
+                let _ = seen_item_ids.insert(cid.clone())
+                items.push(ClipItem {
+                    id: cid,
+                    preview: "Recovered image",
+                    bytes: raw.len(),
+                    pinned: false,
+                    is_image: true,
+                    width: pw,
+                    height: ph,
+                })
+                added_count += 1
+            } else {
+                skipped_unreadable += 1
+            }
+        }
+    }
+    if skipped_unreadable > 0 || skipped_invalid > 0 {
+        let m = "Recovery aborted: "
+        m.push(std.json.encode(skipped_unreadable + skipped_invalid))
+        m.push(" clipboard payload(s) could not be read or verified — damaged index and all files preserved")
+        return ClipRecoverResult { ok: false, msg: move m }
+    }
+    if st is .Malformed {
+        if backup_corrupt_file_checked(idx_p) is .None {
+            return ClipRecoverResult {
+                ok: false,
+                msg: "Recovery aborted: couldn't back up damaged clip/index.json — original preserved",
+            }
+        }
+    }
+    let cnt = if reconciling_valid { added_count } else { items.len() }
+    let rec = ClipIndex { items: move items, trash: move kept_trash, pending_evictions: move kept_pending }
+    match write_clip_index_staged(dir, rec) {
+        .Committed => {
+            retire_clip_pending_evictions(dir, mut rec)
+        },
+        .PublishedSyncDirFailed => (),
+        .FailedBeforePublish => return ClipRecoverResult {
+            ok: false,
+            msg: "Couldn't write rebuilt clip/index.json — check permissions",
+        },
+    }
+    let ok_msg = if reconciling_valid { "Reconciled " } else { "Recovered " }
+    ok_msg.push(std.json.encode(cnt))
+    ok_msg.push(if reconciling_valid { " unindexed clipboard item(s) (pins & Trash kept) ✓" } else { " clipboard item(s) ✓" })
+    ClipRecoverResult { ok: true, index: move rec, recovered_count: cnt, msg: move ok_msg }
 }
 
 pub fn load_clip_text(dir: str, id: str) -> str needs { std.sys.Fs } {
@@ -264,10 +743,76 @@ pub fn is_clip_active_or_trashed(idx: ClipIndex, id: str) -> bool {
     is_id_active(idx, id) || is_id_in_trash(idx, id)
 }
 
-pub fn enforce_clip_limits(dir: str, mut idx: ClipIndex, limit: u64, max_total_bytes: u64) needs { std.sys.Fs } {
+fn clip_item_filename(id: str, is_image: bool) -> str {
+    let nm = id.clone()
+    nm.push(if is_image { ".png" } else { ".txt" })
+    nm
+}
+
+fn clip_tracked_filenames(idx: ClipIndex) -> Set<str> {
+    let s: Set<str> = Set.new()
+    for it in idx.items {
+        let _ = s.insert(clip_item_filename(it.id, it.is_image))
+    }
+    for t in idx.trash {
+        let _ = s.insert(clip_item_filename(t.id, t.is_image))
+    }
+    s
+}
+
+fn merge_clip_pending_evictions(mut idx: ClipIndex, evicted_names: Vec<str>) {
+    let live = clip_tracked_filenames(idx)
+    let seen: Set<str> = Set.new()
+    let next_pe: Vec<str> = []
+    for pe in idx.pending_evictions {
+        if !live.contains(pe) && seen.insert(pe.clone()) {
+            next_pe.push(pe.clone())
+        }
+    }
+    for ev in evicted_names {
+        if !live.contains(ev) && seen.insert(ev.clone()) {
+            next_pe.push(ev.clone())
+        }
+    }
+    idx.pending_evictions = move next_pe
+}
+
+fn retire_clip_pending_evictions(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
+    if idx.pending_evictions.is_empty() {
+        return
+    }
+    let live = clip_tracked_filenames(idx)
+    let remaining: Vec<str> = []
+    let changed = false
+    for pe in idx.pending_evictions {
+        if live.contains(pe) {
+            changed = true
+            continue
+        }
+        let full = std.path.join(dir, pe)
+        let ex = try { std.sys.Fs.exists(full)? } catch { std.sys.IoError { .. } => true }
+        if !ex {
+            changed = true
+        } else {
+            let rm_ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
+            if rm_ok {
+                changed = true
+            } else {
+                remaining.push(pe.clone())
+            }
+        }
+    }
+    if changed {
+        idx.pending_evictions = move remaining
+        let _ = write_clip_index_staged(dir, idx)
+    }
+}
+
+fn apply_clip_limits_collect_evicted_names(mut idx: ClipIndex, limit: u64, max_total_bytes: u64) -> Vec<str> {
     let max_items = if limit == 0 { DEFAULT_CLIP_LIMIT } else { limit }
     let budget = if max_total_bytes == 0 { MAX_CLIP_CACHE_BYTES } else { max_total_bytes }
     let next: Vec<ClipItem> = []
+    let evicted: Vec<str> = []
     let unpinned_kept: u64 = 0
     let unpinned_bytes: u64 = 0
     for it in idx.items {
@@ -278,10 +823,18 @@ pub fn enforce_clip_limits(dir: str, mut idx: ClipIndex, limit: u64, max_total_b
             unpinned_kept += 1
             unpinned_bytes += it.bytes
         } else if !is_id_in_trash(idx, it.id) {
-            let _ = try { std.sys.Fs.remove(clip_media_path(dir, it.id, it.is_image))? } catch { std.sys.IoError { .. } => () }
+            evicted.push(clip_item_filename(it.id, it.is_image))
         }
     }
     idx.items = move next
+    evicted
+}
+
+pub fn enforce_clip_limits(dir: str, mut idx: ClipIndex, limit: u64, max_total_bytes: u64) needs { std.sys.Fs } {
+    let evicted = apply_clip_limits_collect_evicted_names(mut idx, limit, max_total_bytes)
+    for nm in evicted {
+        let _ = try { std.sys.Fs.remove(std.path.join(dir, nm))? } catch { std.sys.IoError { .. } => () }
+    }
 }
 
 pub fn ingest_clip_text_with_budget(dir: str, mut idx: ClipIndex, text: str, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs } {
@@ -294,6 +847,23 @@ pub fn ingest_clip_text_with_budget(dir: str, mut idx: ClipIndex, text: str, lim
     let preview = make_clip_preview(text)
     if preview.is_empty() {
         return false
+    }
+
+    let pre = read_clip_index_checked(dir)
+    let can_write_index = match pre.state {
+        .Valid => true,
+        .EmptyNew => true,
+        _ => false,
+    }
+    // Pause new writes BEFORE writing any payload to disk when index is damaged/unreadable
+    // so damaged clipboard indexes NEVER accumulate unbounded unindexed clipboard copies!
+    if !can_write_index {
+        return false
+    }
+    // Unconditional single-read disk authority (P1-2): whenever a Valid disk index exists,
+    // adopt it BEFORE mutating so stale non-empty memory NEVER overwrites newer disk state!
+    if pre.state is .Valid {
+        idx = move pre.index
     }
 
     let was_pinned = false
@@ -311,10 +881,15 @@ pub fn ingest_clip_text_with_budget(dir: str, mut idx: ClipIndex, text: str, lim
     }
 
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
-    let _ = try { std.sys.write_text(clip_file_path(dir, id), text)? } catch {
+    let dst = clip_file_path(dir, id)
+    let dst_existed = try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { .. } => true }
+    let _ = try { std.sys.write_text(dst, text)? } catch {
         std.sys.IoError { .. } => return false,
     }
 
+    let prev_items = idx.items.clone()
+    let prev_trash = idx.trash.clone()
+    let prev_pending = idx.pending_evictions.clone()
     let next: Vec<ClipItem> = [ClipItem {
         id: id.clone(),
         preview: preview,
@@ -326,32 +901,87 @@ pub fn ingest_clip_text_with_budget(dir: str, mut idx: ClipIndex, text: str, lim
     }
     idx.items = move next
     let kept_trash: Vec<ClipItem> = []
-    for t in idx.trash {
+    for t in prev_trash {
         if t.id != id {
             kept_trash.push(t.clone())
         }
     }
     idx.trash = move kept_trash
-    enforce_clip_limits(dir, mut idx, max_items, budget)
-    save_clip_index(dir, idx)
-    true
+    let evicted = apply_clip_limits_collect_evicted_names(mut idx, max_items, budget)
+    merge_clip_pending_evictions(mut idx, evicted)
+    match write_clip_index_staged(dir, idx) {
+        .Committed => {
+            retire_clip_pending_evictions(dir, mut idx)
+            true
+        },
+        .FailedBeforePublish => {
+            idx.items = move prev_items
+            idx.trash = move prev_trash
+            idx.pending_evictions = move prev_pending
+            if !dst_existed {
+                let _ = try { std.sys.Fs.remove(dst)? } catch { std.sys.IoError { .. } => () }
+            }
+            false
+        },
+        .PublishedSyncDirFailed => {
+            // Index rename ALREADY succeeded on disk with `pending_evictions` persisted:
+            // NEVER delete `dst` or evicted prior-generation payloads yet (P2-6), and reconcile
+            // in-memory index from disk so subsequent commits or Clear retire them cleanly (P1-3)!
+            let rec = read_clip_index_checked(dir)
+            if rec.state is .Valid {
+                idx = move rec.index
+                true
+            } else {
+                false
+            }
+        },
+    }
 }
 
 pub fn ingest_clip_text(dir: str, mut idx: ClipIndex, text: str, limit: u64) -> bool needs { std.sys.Fs } {
     ingest_clip_text_with_budget(dir, mut idx, text, limit, MAX_CLIP_CACHE_BYTES)
 }
 
-pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width: u64, height: u64, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs } {
-    let raw = try { std.sys.Fs.read(tmp_png)? } catch {
-        std.sys.IoError { .. } => return false,
+pub fn is_managed_clip_temp_path(dir: str, p: str) -> bool needs { std.sys.Fs } {
+    let fname = try { std.path.file_name(p)? } catch { std.NotFound { .. } => return false }
+    if !is_managed_incoming_filename(fname) {
+        return false
     }
-    let _ = try { std.sys.Fs.remove(tmp_png)? } catch { std.sys.IoError { .. } => () }
-    if raw.is_empty() {
+    let par = try { std.path.parent(p)? } catch { std.NotFound { .. } => return false }
+    dirs_strictly_same_for_cleanup(par, dir)
+}
+
+pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width: u64, height: u64, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs, EmoconHost } {
+    let raw = try { std.sys.Fs.read(tmp_png)? } catch {
+        std.sys.IoError { .. } => {
+            if is_managed_clip_temp_path(dir, tmp_png) {
+                let _ = try { std.sys.Fs.remove(tmp_png)? } catch { std.sys.IoError { .. } => () }
+            }
+            return false
+        },
+    }
+    if is_managed_clip_temp_path(dir, tmp_png) {
+        let _ = try { std.sys.Fs.remove(tmp_png)? } catch { std.sys.IoError { .. } => () }
+    }
+    if !is_valid_png_verified(raw.view_of()) {
         return false
     }
     let max_items = if limit == 0 { DEFAULT_CLIP_LIMIT } else { limit }
     let budget = if max_total_bytes == 0 { MAX_CLIP_CACHE_BYTES } else { max_total_bytes }
     let id = fnv1a_hex(raw.view_of())
+
+    let pre = read_clip_index_checked(dir)
+    let can_write_index = match pre.state {
+        .Valid => true,
+        .EmptyNew => true,
+        _ => false,
+    }
+    if !can_write_index {
+        return false
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
 
     let was_pinned = false
     let rest: Vec<ClipItem> = []
@@ -365,9 +995,9 @@ pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width:
     if !was_pinned && raw.len() > budget {
         return false
     }
-
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
     let dst = clip_media_path(dir, id, true)
+    let dst_existed = try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { .. } => true }
     let _ = try { std.sys.Fs.write(dst, raw)? } catch {
         std.sys.IoError { .. } => return false,
     }
@@ -377,6 +1007,9 @@ pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width:
     prev.push(std.json.encode(height))
     prev.push(" image")
 
+    let prev_items = idx.items.clone()
+    let prev_trash = idx.trash.clone()
+    let prev_pending = idx.pending_evictions.clone()
     let next: Vec<ClipItem> = [ClipItem {
         id: id.clone(),
         preview: prev,
@@ -391,37 +1024,87 @@ pub fn ingest_clip_image_file(dir: str, mut idx: ClipIndex, tmp_png: str, width:
     }
     idx.items = move next
     let kept_trash: Vec<ClipItem> = []
-    for t in idx.trash {
+    for t in prev_trash {
         if t.id != id {
             kept_trash.push(t.clone())
         }
     }
     idx.trash = move kept_trash
-    enforce_clip_limits(dir, mut idx, max_items, budget)
-    save_clip_index(dir, idx)
-    true
+    let evicted = apply_clip_limits_collect_evicted_names(mut idx, max_items, budget)
+    merge_clip_pending_evictions(mut idx, evicted)
+    match write_clip_index_staged(dir, idx) {
+        .Committed => {
+            retire_clip_pending_evictions(dir, mut idx)
+            true
+        },
+        .FailedBeforePublish => {
+            idx.items = move prev_items
+            idx.trash = move prev_trash
+            idx.pending_evictions = move prev_pending
+            if !dst_existed {
+                let _ = try { std.sys.Fs.remove(dst)? } catch { std.sys.IoError { .. } => () }
+            }
+            false
+        },
+        .PublishedSyncDirFailed => {
+            let rec = read_clip_index_checked(dir)
+            if rec.state is .Valid {
+                idx = move rec.index
+                true
+            } else {
+                false
+            }
+        },
+    }
 }
 
 pub fn ingest_clip_file(dir: str, mut idx: ClipIndex, tmp_path: str, limit: u64) -> bool needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_text(tmp_path)? } catch {
-        std.sys.IoError { .. } => return false,
+        std.sys.IoError { .. } => {
+            if is_managed_clip_temp_path(dir, tmp_path) {
+                let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+            }
+            return false
+        },
         std.Malformed { .. } => {
-            let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+            if is_managed_clip_temp_path(dir, tmp_path) {
+                let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+            }
             return false
         },
     }
-    let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+    if is_managed_clip_temp_path(dir, tmp_path) {
+        let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+    }
     ingest_clip_text(dir, mut idx, text, limit)
 }
 
-pub fn toggle_clip_pin(dir: str, mut idx: ClipIndex, id: str, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs } {
-    let now_pinned = false
+pub fn set_clip_pin_state(dir: str, mut idx: ClipIndex, id: str, want_pinned: Option<bool>, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs } {
+    let pre = read_clip_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return is_clip_pinned(idx, id)
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
+    let prev_items = idx.items.clone()
+    let prev_pending = idx.pending_evictions.clone()
+    let prev_pinned = is_clip_pinned(idx, id)
+    let now_pinned = prev_pinned
     let found = false
     let next: Vec<ClipItem> = []
     for it in idx.items {
         if it.id == id {
             found = true
-            now_pinned = !it.pinned
+            now_pinned = match want_pinned {
+                .Some(target) => target,
+                .None => !it.pinned,
+            }
+            if now_pinned == it.pinned {
+                // Idempotent no-op (P1-1): stale Pin/Unpin click NEVER inverts restored state or
+                // triggers accidental limit eviction!
+                return it.pinned
+            }
             next.push(ClipItem {
                 id: it.id.clone(),
                 preview: it.preview.clone(),
@@ -435,12 +1118,32 @@ pub fn toggle_clip_pin(dir: str, mut idx: ClipIndex, id: str, limit: u64, max_to
             next.push(it.clone())
         }
     }
-    idx.items = move next
-    if found && !now_pinned {
-        enforce_clip_limits(dir, mut idx, limit, max_total_bytes)
+    if !found {
+        return prev_pinned
     }
-    save_clip_index(dir, idx)
-    now_pinned
+    idx.items = move next
+    let evicted: Vec<str> = if !now_pinned {
+        apply_clip_limits_collect_evicted_names(mut idx, limit, max_total_bytes)
+    } else {
+        []
+    }
+    merge_clip_pending_evictions(mut idx, evicted)
+    match write_clip_index_staged(dir, idx) {
+        .Committed => {
+            retire_clip_pending_evictions(dir, mut idx)
+            now_pinned
+        },
+        .FailedBeforePublish => {
+            idx.items = move prev_items
+            idx.pending_evictions = move prev_pending
+            prev_pinned
+        },
+        .PublishedSyncDirFailed => {
+            let rec = read_clip_index_checked(dir)
+            if rec.state is .Valid { idx = move rec.index }
+            is_clip_pinned(idx, id)
+        },
+    }
 }
 
 pub fn is_clip_pinned(idx: ClipIndex, id: str) -> bool {
@@ -453,6 +1156,13 @@ pub fn is_clip_pinned(idx: ClipIndex, id: str) -> bool {
 }
 
 pub fn trash_clip_item(dir: str, mut idx: ClipIndex, id: str) -> bool needs { std.sys.Fs } {
+    let pre = read_clip_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return false
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
     let found: Option<ClipItem> = .None
     let kept: Vec<ClipItem> = []
     for it in idx.items {
@@ -463,25 +1173,52 @@ pub fn trash_clip_item(dir: str, mut idx: ClipIndex, id: str) -> bool needs { st
         }
     }
     if found is .Some(it) {
+        let prev_items = idx.items.clone()
+        let prev_trash = idx.trash.clone()
+        let prev_pending = idx.pending_evictions.clone()
+        let to_remove: Vec<str> = []
         idx.items = move kept
         let next_trash: Vec<ClipItem> = [it.clone()]
-        for t in idx.trash {
+        for t in prev_trash {
             if t.id != it.id {
                 if next_trash.len() < 25 {
                     next_trash.push(t.clone())
                 } else if !is_id_active(idx, t.id) {
-                    let _ = try { std.sys.Fs.remove(clip_media_path(dir, t.id, t.is_image))? } catch { std.sys.IoError { .. } => () }
+                    to_remove.push(clip_item_filename(t.id, t.is_image))
                 }
             }
         }
         idx.trash = move next_trash
-        save_clip_index(dir, idx)
-        return true
+        merge_clip_pending_evictions(mut idx, to_remove)
+        match write_clip_index_staged(dir, idx) {
+            .Committed => {
+                retire_clip_pending_evictions(dir, mut idx)
+                return true
+            },
+            .FailedBeforePublish => {
+                idx.items = move prev_items
+                idx.trash = move prev_trash
+                idx.pending_evictions = move prev_pending
+                return false
+            },
+            .PublishedSyncDirFailed => {
+                let rec = read_clip_index_checked(dir)
+                if rec.state is .Valid { idx = move rec.index; return true }
+                return false
+            },
+        }
     }
     false
 }
 
 pub fn restore_clip_item(dir: str, mut idx: ClipIndex, id: str, limit: u64, max_total_bytes: u64) -> bool needs { std.sys.Fs } {
+    let pre = read_clip_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return false
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
     let found: Option<ClipItem> = .None
     let kept_trash: Vec<ClipItem> = []
     for t in idx.trash {
@@ -492,46 +1229,124 @@ pub fn restore_clip_item(dir: str, mut idx: ClipIndex, id: str, limit: u64, max_
         }
     }
     if found is .Some(it) {
+        let prev_items = idx.items.clone()
+        let prev_trash = idx.trash.clone()
+        let prev_pending = idx.pending_evictions.clone()
         idx.trash = move kept_trash
         let next: Vec<ClipItem> = [it.clone()]
-        for x in idx.items {
+        for x in prev_items {
             if x.id != it.id {
                 next.push(x.clone())
             }
         }
         idx.items = move next
-        enforce_clip_limits(dir, mut idx, limit, max_total_bytes)
-        save_clip_index(dir, idx)
-        return true
+        let evicted = apply_clip_limits_collect_evicted_names(mut idx, limit, max_total_bytes)
+        merge_clip_pending_evictions(mut idx, evicted)
+        match write_clip_index_staged(dir, idx) {
+            .Committed => {
+                retire_clip_pending_evictions(dir, mut idx)
+                return true
+            },
+            .FailedBeforePublish => {
+                idx.items = move prev_items
+                idx.trash = move prev_trash
+                idx.pending_evictions = move prev_pending
+                return false
+            },
+            .PublishedSyncDirFailed => {
+                let rec = read_clip_index_checked(dir)
+                if rec.state is .Valid { idx = move rec.index; return true }
+                return false
+            },
+        }
     }
     false
 }
 
 pub fn purge_trashed_clip(dir: str, mut idx: ClipIndex, id: str) needs { std.sys.Fs } {
+    let pre = read_clip_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
+    let prev_trash = idx.trash.clone()
+    let prev_pending = idx.pending_evictions.clone()
     let was_img = false
+    let found = false
     let kept: Vec<ClipItem> = []
     for t in idx.trash {
         if t.id != id {
             kept.push(t.clone())
         } else {
             was_img = t.is_image
+            found = true
         }
     }
-    idx.trash = move kept
-    if !is_id_active(idx, id) {
-        let _ = try { std.sys.Fs.remove(clip_media_path(dir, id, was_img))? } catch { std.sys.IoError { .. } => () }
+    if !found {
+        return
     }
-    save_clip_index(dir, idx)
+    idx.trash = move kept
+    let ev: Vec<str> = []
+    if !is_id_active(idx, id) {
+        ev.push(clip_item_filename(id, was_img))
+    }
+    merge_clip_pending_evictions(mut idx, ev)
+    match write_clip_index_staged(dir, idx) {
+        .Committed => { retire_clip_pending_evictions(dir, mut idx) },
+        .FailedBeforePublish => {
+            idx.trash = move prev_trash
+            idx.pending_evictions = move prev_pending
+        },
+        .PublishedSyncDirFailed => {
+            let rec = read_clip_index_checked(dir)
+            if rec.state is .Valid { idx = move rec.index }
+        },
+    }
 }
 
-pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
-    for t in idx.trash {
+@derive(Copy, Eq)
+pub enum TrashEmptyOutcome {
+    Emptied,
+    UnlinkPending,
+    IndexError,
+}
+
+pub fn empty_clip_trash(dir: str, mut idx: ClipIndex) -> TrashEmptyOutcome needs { std.sys.Fs } {
+    let pre = read_clip_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return .IndexError
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
+    let prev_trash = idx.trash.clone()
+    let prev_pending = idx.pending_evictions.clone()
+    let to_remove: Vec<str> = []
+    for t in prev_trash {
         if !is_id_active(idx, t.id) {
-            let _ = try { std.sys.Fs.remove(clip_media_path(dir, t.id, t.is_image))? } catch { std.sys.IoError { .. } => () }
+            to_remove.push(clip_item_filename(t.id, t.is_image))
         }
     }
     idx.trash = []
-    save_clip_index(dir, idx)
+    merge_clip_pending_evictions(mut idx, to_remove)
+    match write_clip_index_staged(dir, idx) {
+        .Committed => {
+            retire_clip_pending_evictions(dir, mut idx)
+            if idx.pending_evictions.is_empty() { .Emptied } else { .UnlinkPending }
+        },
+        .FailedBeforePublish => {
+            idx.trash = move prev_trash
+            idx.pending_evictions = move prev_pending
+            .IndexError
+        },
+        .PublishedSyncDirFailed => {
+            let rec = read_clip_index_checked(dir)
+            if rec.state is .Valid { idx = move rec.index }
+            if idx.pending_evictions.is_empty() { .Emptied } else { .UnlinkPending }
+        },
+    }
 }
 
 pub fn refresh_clip_from_edit_file(
@@ -551,6 +1366,20 @@ pub fn refresh_clip_from_edit_file(
     }
     let max_items = if limit == 0 { DEFAULT_CLIP_LIMIT } else { limit }
     let budget = if max_total_bytes == 0 { MAX_CLIP_CACHE_BYTES } else { max_total_bytes }
+
+    let pre = read_clip_index_checked(dir)
+    let can_write_index = match pre.state {
+        .Valid => true,
+        .EmptyNew => true,
+        _ => false,
+    }
+    // Check index health & adopt authoritative disk index BEFORE reading/mutating memory or writing payloads!
+    if !can_write_index {
+        return .None
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
 
     let found = false
     let was_pinned = false
@@ -576,9 +1405,13 @@ pub fn refresh_clip_from_edit_file(
         return .None
     }
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return .None }
-    let _ = try { std.sys.write_text(clip_file_path(dir, new_id), text)? } catch {
+    let dst = clip_file_path(dir, new_id)
+    let dst_existed = try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { .. } => true }
+    let _ = try { std.sys.write_text(dst, text)? } catch {
         std.sys.IoError { .. } => return .None,
     }
+    let prev_items = idx.items.clone()
+    let prev_pending = idx.pending_evictions.clone()
     let next: Vec<ClipItem> = [ClipItem {
         id: new_id.clone(),
         preview: preview,
@@ -588,32 +1421,210 @@ pub fn refresh_clip_from_edit_file(
         width: 0,
         height: 0,
     }]
-    for it in idx.items {
+    for it in prev_items {
         if (it.id == id || it.id == new_id) && !it.is_image {
             continue
         }
         next.push(it.clone())
     }
     idx.items = move next
+    let evicted = apply_clip_limits_collect_evicted_names(mut idx, max_items, budget)
     if new_id != id && !is_id_in_trash(idx, id) {
-        let _ = try { std.sys.Fs.remove(clip_file_path(dir, id))? } catch { std.sys.IoError { .. } => () }
+        evicted.push(clip_item_filename(id, false))
     }
-    enforce_clip_limits(dir, mut idx, max_items, budget)
-    save_clip_index(dir, idx)
-    .Some(new_id)
+    merge_clip_pending_evictions(mut idx, evicted)
+    match write_clip_index_staged(dir, idx) {
+        .Committed => {
+            retire_clip_pending_evictions(dir, mut idx)
+            .Some(new_id)
+        },
+        .FailedBeforePublish => {
+            idx.items = move prev_items
+            idx.pending_evictions = move prev_pending
+            if !dst_existed {
+                let _ = try { std.sys.Fs.remove(dst)? } catch { std.sys.IoError { .. } => () }
+            }
+            .None
+        },
+        .PublishedSyncDirFailed => {
+            let rec = read_clip_index_checked(dir)
+            if rec.state is .Valid {
+                idx = move rec.index
+                .Some(new_id)
+            } else {
+                .None
+            }
+        },
+    }
 }
 
-pub fn clear_clip_history(dir: str, mut idx: ClipIndex) needs { std.sys.Fs } {
+pub struct ClipClearResult {
+    pub ok: bool
+    pub cleared_count: u64 = 0
+    pub failed_removals: u64 = 0
+    pub unaccounted_files: u64 = 0
+    pub msg: str = ""
+}
+
+/// Clear unpinned clipboard items (excluding any session-protected IDs deliberately restored
+/// during a deferred startup clear — P1-2) AND retire all deferred prior-generation evictions
+/// while preserving pinned items and Trash.
+pub fn clear_clip_history_excluding_checked(dir: str, mut idx: ClipIndex, protected_ids: Set<str>) -> ClipClearResult needs { std.sys.Fs } {
+    let pre = read_clip_index_checked(dir)
+    if !(pre.state is .Valid || pre.state is .EmptyNew) {
+        return ClipClearResult {
+            ok: false,
+            msg: "Couldn't clear clipboard history — clip/index.json is damaged or unreadable",
+        }
+    }
+    if pre.state is .Valid {
+        idx = move pre.index
+    }
+    let prev_items = idx.items.clone()
+    let prev_pending = idx.pending_evictions.clone()
     let kept: Vec<ClipItem> = []
-    for it in idx.items {
-        if it.pinned {
+    let cleared: u64 = 0
+    let cleared_pending: u64 = 0
+    let failed: u64 = 0
+    for it in prev_items {
+        if it.pinned || protected_ids.contains(it.id) {
             kept.push(it.clone())
-        } else if !is_id_in_trash(idx, it.id) {
-            let _ = try { std.sys.Fs.remove(clip_media_path(dir, it.id, it.is_image))? } catch { std.sys.IoError { .. } => () }
+        } else if is_id_in_trash(idx, it.id) {
+            cleared += 1
+        } else {
+            let p = clip_media_path(dir, it.id, it.is_image)
+            let ex = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => true }
+            if !ex {
+                cleared += 1
+            } else {
+                let rm_ok = try { std.sys.Fs.remove(p)?; true } catch { std.sys.IoError { .. } => false }
+                if rm_ok {
+                    cleared += 1
+                } else {
+                    kept.push(it.clone())
+                    failed += 1
+                }
+            }
         }
     }
     idx.items = move kept
-    save_clip_index(dir, idx)
+    // Also unlink EVERY deferred prior-generation eviction (from prior PublishedSyncDirFailed)
+    // so cleared secrets can NEVER linger on disk or resurrect on Rebuild (P1-3)!
+    let live_after = clip_tracked_filenames(idx)
+    let kept_pending: Vec<str> = []
+    for pe in prev_pending {
+        if live_after.contains(pe) {
+            continue
+        }
+        let p = std.path.join(dir, pe)
+        let ex = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => true }
+        if !ex {
+            cleared_pending += 1
+        } else {
+            let rm_ok = try { std.sys.Fs.remove(p)?; true } catch { std.sys.IoError { .. } => false }
+            if rm_ok {
+                cleared_pending += 1
+            } else {
+                kept_pending.push(pe.clone())
+                failed += 1
+            }
+        }
+    }
+    idx.pending_evictions = move kept_pending
+    match write_clip_index_staged(dir, idx) {
+        .Committed => (),
+        .PublishedSyncDirFailed => {
+            let rec = read_clip_index_checked(dir)
+            if rec.state is .Valid {
+                idx = move rec.index
+            }
+        },
+        .FailedBeforePublish => {
+            // If nothing was removed yet, restore `prev_items` & `prev_pending`; if files WERE
+            // removed on disk, keep reconciled state instead of re-inserting deleted refs!
+            if cleared == 0 && cleared_pending == 0 {
+                idx.items = move prev_items
+                idx.pending_evictions = move prev_pending
+            }
+            return ClipClearResult {
+                ok: false,
+                cleared_count: cleared,
+                failed_removals: failed,
+                msg: "Couldn't update clip/index.json after clearing — check permissions and retry",
+            }
+        },
+    }
+    // Reconcile any unaccounted managed clipboard payloads still on disk (e.g. from an interrupted
+    // capture or pre-pending_evictions upgrade — P1-4 / P1-A): NEVER silently destroy subset-restored
+    // payloads, NEVER treat a directory-listing I/O failure as empty, and NEVER report a clean Clear
+    // while unindexed payloads remain recoverable or unverified!
+    let post_entries_opt = try { Option.Some(std.sys.Fs.list(dir)?) } catch { std.sys.IoError { .. } => .None }
+    if post_entries_opt is .None {
+        let m = "Cleared "
+        m.push(std.json.encode(cleared))
+        m.push(" item(s), but couldn't verify whether unindexed clipboard files remain — check permissions and retry")
+        return ClipClearResult {
+            ok: false,
+            cleared_count: cleared,
+            failed_removals: failed,
+            unaccounted_files: 0,
+            msg: move m,
+        }
+    }
+    let unaccounted: u64 = 0
+    let pending_after: Set<str> = Set.new()
+    for pe in idx.pending_evictions {
+        let _ = pending_after.insert(pe.clone())
+    }
+    if post_entries_opt is .Some(post_entries) {
+        for ent in post_entries {
+            if ent.kind == std.sys.FileKind.File
+                && (is_hex_payload_filename(ent.name, ".txt") || is_hex_payload_filename(ent.name, ".png"))
+                && !live_after.contains(ent.name)
+                && !pending_after.contains(ent.name) {
+                unaccounted += 1
+            }
+        }
+    }
+    if failed > 0 {
+        let m = "Cleared "
+        m.push(std.json.encode(cleared))
+        m.push(" item(s), but ")
+        m.push(std.json.encode(failed))
+        m.push(" clipboard file(s) could not be deleted — check permissions")
+        return ClipClearResult {
+            ok: false,
+            cleared_count: cleared,
+            failed_removals: failed,
+            unaccounted_files: unaccounted,
+            msg: move m,
+        }
+    }
+    if unaccounted > 0 {
+        let m = "Cleared "
+        m.push(std.json.encode(cleared))
+        m.push(" item(s), but ")
+        m.push(std.json.encode(unaccounted))
+        m.push(" unindexed clipboard file(s) remain on disk — inspect or rebuild history in Settings → System before clearing again")
+        return ClipClearResult {
+            ok: false,
+            cleared_count: cleared,
+            failed_removals: 0,
+            unaccounted_files: unaccounted,
+            msg: move m,
+        }
+    }
+    ClipClearResult {
+        ok: true,
+        cleared_count: cleared,
+        failed_removals: 0,
+        unaccounted_files: 0,
+        msg: "Unpinned clipboard history cleared (pinned & Trash kept) ✓",
+    }
+}
+
+pub fn clear_clip_history_checked(dir: str, mut idx: ClipIndex) -> ClipClearResult needs { std.sys.Fs } {
+    clear_clip_history_excluding_checked(dir, mut idx, Set.new())
 }
 
 pub fn search_clip_items(idx: ClipIndex, query: str) -> Vec<u64> {
