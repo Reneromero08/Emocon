@@ -41,9 +41,9 @@
     <keyword>clipboard</keyword>
   </keywords>
   <releases>
-    <release version="2.1.2" date="2026-12-29">
+    <release version="2.1.2" date="2026-12-30">
       <description>
-        <p>First-run onboarding polish, login autostart toggle, wlroots Wayland direct paste, KDE/Hyprland/Sway setup helpers, and Windows/AUR/Winget/Flatpak packaging.</p>
+        <p>First-run onboarding polish, 1-line Linux/Windows installers, .deb/AUR/Winget/Flatpak packaging, login autostart toggle, KDE/Hyprland/Sway setup helpers, GNOME 50 symbolic notification icon, multiline plain-text paste with terminal-aware Ctrl+Shift+V, and optional Markdown-to-plain-text cleaning.</p>
       </description>
     </release>
   </releases>
