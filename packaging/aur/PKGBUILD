@@ -85,6 +85,7 @@ EOF
   find "${pkgdir}/usr/share/emocon" -type f -exec chmod 0644 {} +
 
   install -Dm644 assets/emocon.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/emocon.svg"
+  install -Dm644 assets/emocon-symbolic.svg "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/emocon-symbolic.svg"
 
   install -dm755 "${pkgdir}/usr/share/applications"
   cat > "${pkgdir}/usr/share/applications/emocon.desktop" <<'EOF'

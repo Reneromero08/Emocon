@@ -137,6 +137,7 @@ _emocon_cleanup() {
             _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon-toggle" "${_EMOCON_DESKTOP_TOGGLE:-}" 0755 || rb_err=1
             _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.desktop" "${_EMOCON_DESKTOP_ENTRY:-}" || rb_err=1
             _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.svg" "${_EMOCON_DESKTOP_ICON:-}" || rb_err=1
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon-symbolic.svg" "${_EMOCON_DESKTOP_SYM_ICON:-}" || rb_err=1
         fi
         # Restore each artifact independently (so pre-versioned upgrades without `current` still restore `install.sh`!)
         if [ -n "${_EMOCON_PREV_TARGET:-}" ]; then
@@ -1927,9 +1928,11 @@ EOF
         _EMOCON_DESKTOP_TOGGLE="${BIN_DIR%/}/emocon-toggle"
         _EMOCON_DESKTOP_ENTRY="${XDG_DATA_ROOT%/}/applications/emocon.desktop"
         _EMOCON_DESKTOP_ICON="${XDG_DATA_ROOT%/}/icons/hicolor/scalable/apps/emocon.svg"
+        _EMOCON_DESKTOP_SYM_ICON="${XDG_DATA_ROOT%/}/icons/hicolor/symbolic/apps/emocon-symbolic.svg"
         _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_TOGGLE" "$_EMOCON_PREV_DESKTOP_DIR/emocon-toggle"
         _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_ENTRY" "$_EMOCON_PREV_DESKTOP_DIR/emocon.desktop"
         _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_ICON" "$_EMOCON_PREV_DESKTOP_DIR/emocon.svg"
+        _emocon_snapshot_desktop_item "$_EMOCON_DESKTOP_SYM_ICON" "$_EMOCON_PREV_DESKTOP_DIR/emocon-symbolic.svg"
     fi
 
     mkdir -p "$APP_DIR/versions" "$BIN_DIR"

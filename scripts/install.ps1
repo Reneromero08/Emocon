@@ -4,7 +4,7 @@
 .DESCRIPTION
     Downloads emocon-windows-x86_64.zip + SHA256SUMS.txt from GitHub Releases,
     verifies the SHA-256 checksum (failing closed on mismatch), installs into
-    %LOCALAPPDATA%\Emocon\app, creates a Start Menu shortcut, and optionally
+    %LOCALAPPDATA%\Programs\Emocon\app, creates a Start Menu shortcut, and optionally
     enables silent login startup (--background).
 .EXAMPLE
     irm https://github.com/Reneromero08/Emocon/releases/latest/download/install.ps1 | iex
@@ -31,12 +31,22 @@ $RunRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $RunRegName = "Emocon"
 
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-    $InstallDir = Join-Path $env:LOCALAPPDATA "Emocon"
+    # Separate from %LOCALAPPDATA%\emocon user data/cache dir (case-insensitive NTFS!)
+    $InstallDir = Join-Path (Join-Path $env:LOCALAPPDATA "Programs") "Emocon"
 }
 $AppDir = Join-Path $InstallDir "app"
 $MarkerPath = Join-Path $InstallDir ".emocon-managed"
 $StartMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
 $ShortcutPath = Join-Path $StartMenuDir "Emocon.lnk"
+
+function Get-NormFullPath {
+    param([string]$P)
+    try {
+        return [System.IO.Path]::GetFullPath($P).TrimEnd('\', '/')
+    } catch {
+        return $P.TrimEnd('\', '/')
+    }
+}
 
 function Stop-EmoconIfRunning {
     param([string]$ExePath)
@@ -50,15 +60,34 @@ function Stop-EmoconIfRunning {
     }
 }
 
-function Remove-EmoconAutostart {
-    if (Test-Path -LiteralPath $RunRegPath) {
-        $prop = Get-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue
-        if ($null -ne $prop) {
-            $val = [string]$prop.$RunRegName
-            if ($val -match 'emocon-blood\.exe') {
-                Remove-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue
+function Remove-EmoconAutostartForApp {
+    param([string]$ExpectedExe)
+    if (-not (Test-Path -LiteralPath $RunRegPath)) { return }
+    $prop = Get-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue
+    if ($null -eq $prop) { return }
+    $val = [string]$prop.$RunRegName
+    $normExe = Get-NormFullPath $ExpectedExe
+    if ($val.IndexOf($normExe, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        Remove-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue
+    }
+}
+
+function Remove-OwnedStartMenuShortcut {
+    param([string]$ExpectedExe)
+    if (-not (Test-Path -LiteralPath $ShortcutPath)) { return }
+    try {
+        $wsh = New-Object -ComObject WScript.Shell
+        $lnk = $wsh.CreateShortcut($ShortcutPath)
+        $tgt = [string]$lnk.TargetPath
+        if (-not [string]::IsNullOrWhiteSpace($tgt)) {
+            $normTgt = Get-NormFullPath $tgt
+            $normExp = Get-NormFullPath $ExpectedExe
+            if ([string]::Equals($normTgt, $normExp, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Remove-Item -LiteralPath $ShortcutPath -Force -ErrorAction SilentlyContinue
             }
         }
+    } catch {
+        # Preserve shortcut if ownership cannot be verified
     }
 }
 
@@ -82,41 +111,41 @@ function Get-ExpectedSha256 {
     throw "No SHA-256 entry found for '$AssetName' in '$SumsFile'."
 }
 
-function Verify-ZipSha256 {
+function Verify-FileSha256 {
     param(
-        [string]$ZipPath,
+        [string]$FilePath,
         [string]$SumsFile,
         [string]$AssetName
     )
     $expected = Get-ExpectedSha256 -SumsFile $SumsFile -AssetName $AssetName
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLowerInvariant()
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $FilePath).Hash.ToLowerInvariant()
     if ($actual -ne $expected) {
         throw "SHA-256 verification failed for $AssetName (expected $expected, got $actual)."
     }
 }
 
 if ($Uninstall) {
+    # Validate ownership BEFORE stopping processes or modifying shared Run / Start Menu entries!
+    if (-not (Test-Path -LiteralPath $InstallDir)) {
+        throw "Emocon installation directory not found at '$InstallDir'."
+    }
+    if (-not (Test-Path -LiteralPath $MarkerPath)) {
+        throw "Refusing to uninstall '$InstallDir' because it is missing Emocon's ownership marker ($MarkerPath)."
+    }
     Write-Host "Uninstalling Emocon from $InstallDir..."
     $exePath = Join-Path $AppDir "emocon-blood.exe"
     Stop-EmoconIfRunning -ExePath $exePath
-    Remove-EmoconAutostart
+    Remove-EmoconAutostartForApp -ExpectedExe $exePath
+    Remove-OwnedStartMenuShortcut -ExpectedExe $exePath
 
-    if (Test-Path -LiteralPath $ShortcutPath) {
-        Remove-Item -LiteralPath $ShortcutPath -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $AppDir) {
+        Remove-Item -LiteralPath $AppDir -Recurse -Force
     }
-    if (Test-Path -LiteralPath $InstallDir) {
-        if (-not (Test-Path -LiteralPath $MarkerPath)) {
-            throw "Refusing to remove '$InstallDir' because it is missing Emocon's ownership marker ($MarkerPath)."
-        }
-        if (Test-Path -LiteralPath $AppDir) {
-            Remove-Item -LiteralPath $AppDir -Recurse -Force
-        }
-        Remove-Item -LiteralPath (Join-Path $InstallDir "install.ps1") -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $MarkerPath -Force -ErrorAction SilentlyContinue
-        $rem = Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
-        if (-not $rem) {
-            Remove-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
-        }
+    Remove-Item -LiteralPath (Join-Path $InstallDir "install.ps1") -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $MarkerPath -Force -ErrorAction SilentlyContinue
+    $rem = Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
+    if (-not $rem) {
+        Remove-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
     }
     if ($Purge) {
         $cfgDir = Join-Path $env:APPDATA "emocon"
@@ -148,12 +177,14 @@ try {
     $AssetName = "emocon-windows-x86_64.zip"
     $ZipFile = ""
     $SumsFile = ""
+    $BaseUrl = ""
+    $DownloadedScript = ""
 
     if (-not [string]::IsNullOrWhiteSpace($LocalZip)) {
         $ZipFile = (Resolve-Path -LiteralPath $LocalZip).Path
         if (-not [string]::IsNullOrWhiteSpace($LocalSums)) {
             $SumsFile = (Resolve-Path -LiteralPath $LocalSums).Path
-            Verify-ZipSha256 -ZipPath $ZipFile -SumsFile $SumsFile -AssetName $AssetName
+            Verify-FileSha256 -FilePath $ZipFile -SumsFile $SumsFile -AssetName $AssetName
             Write-Host "Verified local archive SHA-256."
         }
     } else {
@@ -161,8 +192,15 @@ try {
         if ([string]::IsNullOrWhiteSpace($tag)) {
             Write-Host "Resolving latest Emocon release..."
             $req = Invoke-WebRequest -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 5 -UseBasicParsing
-            $finalUri = $req.BaseResponse.ResponseUri.AbsoluteUri
-            if ($finalUri -match '/releases/tag/([^/?#]+)$') {
+            $finalUri = $null
+            if ($null -ne $req.BaseResponse) {
+                if ($null -ne $req.BaseResponse.PSObject.Properties['ResponseUri'] -and $null -ne $req.BaseResponse.ResponseUri) {
+                    $finalUri = $req.BaseResponse.ResponseUri.AbsoluteUri
+                } elseif ($null -ne $req.BaseResponse.PSObject.Properties['RequestMessage'] -and $null -ne $req.BaseResponse.RequestMessage.RequestUri) {
+                    $finalUri = $req.BaseResponse.RequestMessage.RequestUri.AbsoluteUri
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($finalUri) -and $finalUri -match '/releases/tag/([^/?#]+)$') {
                 $tag = $Matches[1]
             } else {
                 throw "Could not determine latest Emocon release tag from '$finalUri'."
@@ -175,8 +213,20 @@ try {
         Write-Host "Downloading Emocon $tag..."
         Invoke-WebRequest -Uri "$BaseUrl/$AssetName" -OutFile $ZipFile -UseBasicParsing
         Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsFile -UseBasicParsing
-        Verify-ZipSha256 -ZipPath $ZipFile -SumsFile $SumsFile -AssetName $AssetName
+        Verify-FileSha256 -FilePath $ZipFile -SumsFile $SumsFile -AssetName $AssetName
         Write-Host "Verified release SHA-256 checksum."
+
+        # Also fetch SHA-256-verified install.ps1 so `irm ... | iex` always leaves a working local uninstaller
+        if ([string]::IsNullOrWhiteSpace($PSCommandPath)) {
+            $candPs = Join-Path $TmpDir "install.ps1"
+            try {
+                Invoke-WebRequest -Uri "$BaseUrl/install.ps1" -OutFile $candPs -UseBasicParsing
+                Verify-FileSha256 -FilePath $candPs -SumsFile $SumsFile -AssetName "install.ps1"
+                $DownloadedScript = $candPs
+            } catch {
+                Write-Warning "Could not save verified local uninstaller script: $_"
+            }
+        }
     }
 
     $StageDir = Join-Path $TmpDir "stage"
@@ -212,8 +262,16 @@ try {
     }
 
     "emocon-windows-managed-v1" | Set-Content -LiteralPath $MarkerPath -Encoding UTF8
+
+    $DestScript = Join-Path $InstallDir "install.ps1"
     if (-not [string]::IsNullOrWhiteSpace($PSCommandPath) -and (Test-Path -LiteralPath $PSCommandPath)) {
-        Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $InstallDir "install.ps1") -Force
+        $normSrc = Get-NormFullPath $PSCommandPath
+        $normDst = Get-NormFullPath $DestScript
+        if (-not [string]::Equals($normSrc, $normDst, [System.StringComparison]::OrdinalIgnoreCase)) {
+            Copy-Item -LiteralPath $PSCommandPath -Destination $DestScript -Force
+        }
+    } elseif (-not [string]::IsNullOrWhiteSpace($DownloadedScript) -and (Test-Path -LiteralPath $DownloadedScript)) {
+        Copy-Item -LiteralPath $DownloadedScript -Destination $DestScript -Force
     }
 
     $FinalExe = Join-Path $AppDir "emocon-blood.exe"
@@ -234,7 +292,10 @@ try {
     }
 
     if ($Autostart) {
-        New-Item -Path $RunRegPath -Force | Out-Null
+        # NEVER call `New-Item -Force` on an existing shared Run key (it wipes other apps' entries!)
+        if (-not (Test-Path -LiteralPath $RunRegPath)) {
+            New-Item -Path $RunRegPath -Force | Out-Null
+        }
         Set-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -Value "`"$FinalExe`" --background"
         Write-Host "Enabled silent login startup (HKCU\...\Run\Emocon)."
     }
@@ -243,7 +304,9 @@ try {
     Write-Host "Emocon installed to $AppDir"
     Write-Host "Launch from Start Menu or run: `"$FinalExe`""
     Write-Host "Press Win+Shift+. to toggle Emocon while running."
-    Write-Host "Uninstall anytime: & `"$InstallDir\install.ps1`" -Uninstall"
+    if (Test-Path -LiteralPath $DestScript) {
+        Write-Host "Uninstall anytime: & `"$DestScript`" -Uninstall"
+    }
 } finally {
     if (Test-Path -LiteralPath $TmpDir) {
         Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue

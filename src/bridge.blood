@@ -3068,8 +3068,24 @@ pub fn dispatch_host_cmd_checked(
         }
         let parts = raw.split("\t")
         let logo = if parts.len() >= 2 { unescape_tsv(parts[1]) } else { "assets/emocon.svg" }
+        let gnome_now = is_gnome_desktop_env(std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "", std.sys.Env.var("DESKTOP_SESSION") ?? "")
         let msg = if no_gsettings {
-            if cfg.snips_hotkey_enabled { "Super+. / Super+; & Super+V shortcuts enabled ✓" } else { "Super+. / Super+; shortcut enabled ✓" }
+            if !gnome_now {
+                "Desktop launcher reinstalled ✓"
+            } else if cfg.snips_hotkey_enabled {
+                "Super+. / Super+; & Super+V shortcuts enabled ✓"
+            } else {
+                "Super+. / Super+; shortcut enabled ✓"
+            }
+        } else if !gnome_now {
+            let home_l = resolve_home_dir()
+            let data_l = xdg_data_root()
+            let cfg_dl = config_dir()
+            let cwd_l = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+            let app_dl = resolve_app_dir_in(cwd_l, exe_dir)
+            let pkg_l = is_package_install_in(exe_dir, SYSTEM_TOGGLE_BIN, SYSTEM_SHARE_DIR)
+            let rl = install_launcher_and_shortcut_checked(home_l, data_l, cfg_dl, app_dl, logo, pkg_l, true, false)
+            if rl.ok { "Desktop launcher reinstalled ✓" } else { rl.msg }
         } else {
             let r1 = install_launcher_and_shortcut_for_exe_checked(exe_dir, true, logo)
             if !r1.ok {
@@ -3087,8 +3103,8 @@ pub fn dispatch_host_cmd_checked(
                 r1.msg
             }
         }
-        let main_bound = if no_gsettings { true } else { check_gnome_hotkey_bound() }
-        let snips_bound = if no_gsettings { cfg.snips_hotkey_enabled } else { check_gnome_snips_hotkey_bound() }
+        let main_bound = if !gnome_now { false } else if no_gsettings { true } else { check_gnome_hotkey_bound() }
+        let snips_bound = if !gnome_now { false } else if no_gsettings { cfg.snips_hotkey_enabled } else { check_gnome_snips_hotkey_bound() }
         let resp = if main_bound { "1\t" } else { "0\t" }
         resp.push(if snips_bound { "1\t" } else { "0\t" })
         resp.push(msg)
@@ -3143,12 +3159,15 @@ pub fn dispatch_host_cmd_checked(
             cfg.keep_in_background = true
         }
         if !persist_config_ok(cfg, cfg_path, undo_st) {
-            if !(no_gsettings && plat_id == 1) {
-                let _ = set_autostart_for_exe_checked(plat_id, exe_dir, prev_auto)
+            // Roll back OS registration ONLY to the observed pre-toggle OS state `cur_on`
+            // (never clobbering an externally enabled autostart using stale `prev_auto`)!
+            if !(no_gsettings && plat_id == 1) && cur_on != enable {
+                let _ = set_autostart_for_exe_checked(plat_id, exe_dir, cur_on)
             }
             cfg.start_on_login = prev_auto
             cfg.keep_in_background = prev_bg
-            let resp = if prev_auto { "1\t" } else { "0\t" }
+            let final_on = if no_gsettings && plat_id == 1 { cur_on } else { is_autostart_enabled(plat_id) }
+            let resp = if final_on { "1\t" } else { "0\t" }
             resp.push(if prev_bg { "1\t" } else { "0\t" })
             resp.push("Couldn't save login autostart setting")
             return reply_str("AUTOSTART_STATUS", resp)

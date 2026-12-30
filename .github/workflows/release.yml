@@ -266,13 +266,15 @@ jobs:
     if: always() && needs.linux.result == 'success' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           path: artifacts
           merge-multiple: true
 
-      - name: Generate SHA256SUMS
+      - name: Generate SHA256SUMS and stamp distribution manifests
         run: |
           cd artifacts
           test -f emocon-linux-x86_64.tar.gz
@@ -281,7 +283,10 @@ jobs:
           test -f install.sh
           test -f install.ps1
           sha256sum emocon-* install.sh install.ps1 > SHA256SUMS.txt
-          ls -lh
+          cd ..
+          bash scripts/update-packaging.sh "${GITHUB_REF_NAME}" artifacts/SHA256SUMS.txt
+          tar -czf artifacts/emocon-packaging-manifests.tar.gz packaging
+          ls -lh artifacts
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2

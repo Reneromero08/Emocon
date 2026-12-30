@@ -96,7 +96,7 @@ bindsym $mod+v exec ~/.local/bin/emocon-toggle --snips
 
 ### Windows (`x86_64` PowerShell Installer or Portable ZIP)
 
-**One-command zero-admin installer (PowerShell):** Downloads `emocon-windows-x86_64.zip`, verifies its SHA-256 against `SHA256SUMS.txt`, installs to `%LOCALAPPDATA%\Emocon\app`, and creates a Start Menu shortcut:
+**One-command zero-admin installer (PowerShell):** Downloads `emocon-windows-x86_64.zip`, verifies its SHA-256 against `SHA256SUMS.txt`, installs to `%LOCALAPPDATA%\Programs\Emocon\app`, and creates a Start Menu shortcut:
 
 ```powershell
 irm https://github.com/Reneromero08/Emocon/releases/latest/download/install.ps1 | iex
@@ -108,7 +108,7 @@ irm https://github.com/Reneromero08/Emocon/releases/latest/download/install.ps1 
 1. **Install:** Download [**`emocon-windows-x86_64.zip`**](https://github.com/Reneromero08/Emocon/releases/latest/download/emocon-windows-x86_64.zip) and verify its SHA-256 against [`SHA256SUMS.txt`](https://github.com/Reneromero08/Emocon/releases/latest/download/SHA256SUMS.txt). Extract the **entire folder** to a permanent location (keep `emocon-blood.exe`, the included DLLs, and `assets/` + `data/` together). Winget manifests are tracked in [`packaging/winget/`](packaging/winget/).
 2. **Launch & Start on Login:** Open **Emocon** from the Start Menu or double-click **`emocon-blood.exe`**. Press **`Win+Shift+.`** to toggle Emocon while running, or enable **Settings → System → Start in background on login** (`--background`).
 3. **Check setup:** Run `emocon-blood.exe --doctor` in PowerShell.
-4. **Upgrade / Uninstall:** Re-run the PowerShell installer to upgrade in place, or run `& "$env:LOCALAPPDATA\Emocon\install.ps1" -Uninstall`. Your saved snippets, settings, and GIFs remain safely in `%APPDATA%\emocon\` and `%LOCALAPPDATA%\emocon\`.
+4. **Upgrade / Uninstall:** Re-run the PowerShell installer to upgrade in place, or run `& "$env:LOCALAPPDATA\Programs\Emocon\install.ps1" -Uninstall`. Your saved snippets, settings, and GIFs remain safely in `%APPDATA%\emocon\` and `%LOCALAPPDATA%\emocon\`.
 
 <sub>Unsigned Windows builds may show Windows SmartScreen — verify the release SHA-256 checksum above (or build from source) before choosing **More info → Run anyway**.</sub>
 

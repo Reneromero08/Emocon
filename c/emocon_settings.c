@@ -1121,8 +1121,10 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     ctx->sw_close_on_enter = add_toggle_row(sc_card, "Close on Enter", "Auto-hide panel when inserting with Enter", G_CALLBACK(on_sw_close_on_enter), ctx);
     ctx->sw_always_on_top = add_toggle_row(sc_card, "Keep on top", "Float Emocon above other windows", G_CALLBACK(on_sw_ontop), ctx);
 #ifdef __linux__
-    ctx->sw_hotkey = add_toggle_row(sc_card, "Global toggle shortcut", "Super+. and Super+; toggle Emocon", G_CALLBACK(on_sw_hotkey), ctx);
-    ctx->sw_snips_hotkey = add_toggle_row(sc_card, "Snips shortcut (Super+V)", "Open Snips & Clipboard directly with Super+V", G_CALLBACK(on_sw_snips_hotkey), ctx);
+    if (ctx->gnome_session) {
+        ctx->sw_hotkey = add_toggle_row(sc_card, "Global toggle shortcut", "Super+. and Super+; toggle Emocon", G_CALLBACK(on_sw_hotkey), ctx);
+        ctx->sw_snips_hotkey = add_toggle_row(sc_card, "Snips shortcut (Super+V)", "Open Snips & Clipboard directly with Super+V", G_CALLBACK(on_sw_snips_hotkey), ctx);
+    }
 #endif
     ctx->sw_bg = add_toggle_row(sc_card, "Keep running in background", "Stay resident in RAM for instant toggle", G_CALLBACK(on_sw_bg), ctx);
 #if defined(__linux__) || defined(_WIN32)
@@ -1139,12 +1141,14 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     ctx->reinstall_btn = re_btn;
     gtk_box_append(GTK_BOX(srow), re_btn);
 
-    GtkWidget *br_btn = gtk_button_new_with_label("Install GNOME bridge");
-    gtk_widget_add_css_class(br_btn, "emocon-settings-btn");
-    gtk_widget_set_can_focus(br_btn, FALSE);
-    g_signal_connect(br_btn, "clicked", G_CALLBACK(on_install_bridge), ctx);
-    ctx->install_bridge_btn = br_btn;
-    gtk_box_append(GTK_BOX(srow), br_btn);
+    if (ctx->gnome_session) {
+        GtkWidget *br_btn = gtk_button_new_with_label("Install GNOME bridge");
+        gtk_widget_add_css_class(br_btn, "emocon-settings-btn");
+        gtk_widget_set_can_focus(br_btn, FALSE);
+        g_signal_connect(br_btn, "clicked", G_CALLBACK(on_install_bridge), ctx);
+        ctx->install_bridge_btn = br_btn;
+        gtk_box_append(GTK_BOX(srow), br_btn);
+    }
     gtk_box_append(GTK_BOX(sc_card), srow);
 #endif
     gtk_box_append(GTK_BOX(sys_root), sc_card);

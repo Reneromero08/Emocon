@@ -21,7 +21,9 @@ modules:
       - install -dm755 /app/share/emocon
       - cp -r emocon/assets emocon/data emocon/gnome-extension /app/share/emocon/
       - install -Dm644 emocon/assets/emocon.svg /app/share/icons/hicolor/scalable/apps/io.github.reneromero08.Emocon.svg
+      - install -Dm644 emocon/assets/emocon-symbolic.svg /app/share/icons/hicolor/symbolic/apps/io.github.reneromero08.Emocon-symbolic.svg
       - install -Dm644 io.github.reneromero08.Emocon.metainfo.xml /app/share/metainfo/io.github.reneromero08.Emocon.metainfo.xml
+      - install -dm755 /app/share/applications
       - |
         cat > /app/share/applications/io.github.reneromero08.Emocon.desktop <<'EOF'
         [Desktop Entry]

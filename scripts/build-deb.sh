@@ -39,6 +39,7 @@ mkdir -p \
     "$DEB_ROOT/usr/share/emocon" \
     "$DEB_ROOT/usr/share/applications" \
     "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps" \
+    "$DEB_ROOT/usr/share/icons/hicolor/symbolic/apps" \
     "$DEB_ROOT/usr/share/doc/emocon"
 
 cp ./emocon-blood "$DEB_ROOT/usr/bin/emocon-blood"
@@ -94,6 +95,7 @@ chmod 0755 "$DEB_ROOT/usr/bin/emocon-toggle"
 
 cp -R ./assets ./data ./gnome-extension "$DEB_ROOT/usr/share/emocon/"
 cp ./assets/emocon.svg "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/emocon.svg"
+cp ./assets/emocon-symbolic.svg "$DEB_ROOT/usr/share/icons/hicolor/symbolic/apps/emocon-symbolic.svg"
 {
     cat ./LICENSE
     printf '\n---\nThird-party data files under /usr/share/emocon/data/ (emoji-test.txt, cldr-emoji-en.tsv, emoji.json):\n\n'

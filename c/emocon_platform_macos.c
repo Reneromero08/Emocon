@@ -149,16 +149,55 @@ static uint64_t macos_frontmost_other_window_id(void) {
     return found;
 }
 
+/* Return the immutable CoreGraphics CGWindowID of the topmost normal-layer on-screen window
+ * ONLY if it belongs to another process. If Emocon itself is still the topmost normal-layer
+ * window, sets *out_is_self = true and returns 0 so CGEventPost never fires into Emocon! */
+static uint64_t macos_frontmost_window_id_strict(bool *out_is_self) {
+    if (out_is_self) *out_is_self = false;
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID);
+    if (!list) return 0;
+    pid_t self_pid = getpid();
+    CFIndex n = CFArrayGetCount(list);
+    uint64_t found = 0;
+    for (CFIndex i = 0; i < n; i++) {
+        CFDictionaryRef d = (CFDictionaryRef)CFArrayGetValueAtIndex(list, i);
+        if (!d || CFGetTypeID(d) != CFDictionaryGetTypeID()) continue;
+        CFNumberRef layer_ref = (CFNumberRef)CFDictionaryGetValue(d, kCGWindowLayer);
+        int layer = 0;
+        if (!layer_ref || !CFNumberGetValue(layer_ref, kCFNumberIntType, &layer) || layer != 0) {
+            continue;
+        }
+        CFNumberRef pid_ref = (CFNumberRef)CFDictionaryGetValue(d, kCGWindowOwnerPID);
+        int64_t owner_pid = 0;
+        if (!pid_ref || !CFNumberGetValue(pid_ref, kCFNumberSInt64Type, &owner_pid)) {
+            continue;
+        }
+        if ((pid_t)owner_pid == self_pid) {
+            if (out_is_self) *out_is_self = true;
+            break;
+        }
+        CFNumberRef wid_ref = (CFNumberRef)CFDictionaryGetValue(d, kCGWindowNumber);
+        int64_t wid = 0;
+        if (wid_ref && CFNumberGetValue(wid_ref, kCFNumberSInt64Type, &wid) && wid > 0) {
+            found = (uint64_t)wid;
+        }
+        break;
+    }
+    CFRelease(list);
+    return found;
+}
+
 int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
     if (!utf8_text || !*utf8_text) return 0;
     if (target_token == EMOCON_TARGET_INVALID) return -1;
     /* macOS direct insertion remains opt-in behind EMOCON_MACOS_EXPERIMENTAL_DIRECT=1 until
-     * hardware-verified; when enabled, verify the frontmost window still matches target_token! */
+     * hardware-verified; when enabled, verify Emocon is NOT frontmost AND target_token is active! */
     if (!macos_experimental_direct_enabled()) return 0;
-    if (target_token != 0) {
-        uint64_t cur = macos_frontmost_other_window_id();
-        if (cur == 0 || cur != target_token) return -1;
-    }
+    bool self_active = false;
+    uint64_t cur = macos_frontmost_window_id_strict(&self_active);
+    if (self_active || cur == 0 || (target_token != 0 && cur != target_token)) return -1;
     return emocon_ibus_commit(utf8_text) ? 1 : 0;
 }
 
@@ -188,10 +227,9 @@ bool emocon_bridge_focus_last(void) {
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
     if (target_token == EMOCON_TARGET_INVALID) return false;
     if (!macos_experimental_direct_enabled()) return false;
-    if (target_token != 0) {
-        uint64_t cur = macos_frontmost_other_window_id();
-        if (cur == 0 || cur != target_token) return false;
-    }
+    bool self_active = false;
+    uint64_t cur = macos_frontmost_window_id_strict(&self_active);
+    if (self_active || cur == 0 || (target_token != 0 && cur != target_token)) return false;
     return emocon_bridge_paste_clipboard();
 }
 

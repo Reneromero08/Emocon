@@ -256,6 +256,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->keep_in_background = true;
     ctx->start_on_login = false;
     ctx->start_hidden = false;
+    ctx->gnome_session = true;
     ctx->snips_hotkey_enabled = true;
     ctx->clipboard_enabled = true;
     ctx->clipboard_clear_on_startup = false;
@@ -306,6 +307,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "keep_in_background") == 0) ctx->keep_in_background = (strcmp(v, "1") == 0);
         else if (strcmp(k, "start_on_login") == 0) ctx->start_on_login = (strcmp(v, "1") == 0);
         else if (strcmp(k, "start_hidden") == 0) ctx->start_hidden = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "gnome_session") == 0) ctx->gnome_session = (strcmp(v, "1") == 0);
         else if (strcmp(k, "snips_hotkey_enabled") == 0) ctx->snips_hotkey_enabled = (strcmp(v, "1") == 0);
         else if (strcmp(k, "start_page") == 0) {
             if (strcmp(v, "emoji") == 0 || strcmp(v, "kaomoji") == 0 || strcmp(v, "symbols") == 0
@@ -471,6 +473,8 @@ static gboolean remap_after_search_cb(gpointer data) {
             ctx->xid, ctx->always_on_top, true,
             ctx->has_pre_unmap_pos, ctx->pre_unmap_x, ctx->pre_unmap_y,
             ctx->panel_w, ctx->panel_h);
+    } else if (ctx->win) {
+        gtk_widget_set_visible(ctx->win, TRUE);
     }
     ctx->restoring_focus = false;
     return G_SOURCE_REMOVE;
@@ -495,6 +499,7 @@ static void send_desktop_notification(const char *summary, const char *body) {
     GVariantBuilder hints;
     g_variant_builder_init(&hints, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&hints, "{sv}", "transient", g_variant_new_boolean(TRUE));
+    g_variant_builder_add(&hints, "{sv}", "desktop-entry", g_variant_new_string("emocon"));
     g_dbus_connection_call(
         bus,
         "org.freedesktop.Notifications",
@@ -858,8 +863,21 @@ void emocon_deliver_text_for_target(
             schedule_deliver_job(ctx, chars, false, 75, 0, commit_after_unmap_cb);
             return;
         }
+        /* Pure Wayland wlroots multi-pick (no XID): briefly hide to return keyboard focus
+         * before typing, then remap via remap_after_search_cb. */
+        if (!ctx->xid && !ctx->restoring_focus && emocon_bridge_wayland_vk_ready()) {
+            ctx->restoring_focus = true;
+            gtk_widget_set_visible(ctx->win, FALSE);
+            schedule_deliver_job(ctx, chars, false, 75, 0, commit_after_unmap_cb);
+            return;
+        }
     }
     uint64_t tok = has_preset_token ? preset_token : emocon_bridge_capture_target();
+    /* Never dispatch synthetic virtual-keyboard text while Emocon itself is still active! */
+    if (tok == 0 && ctx->win && gtk_window_is_active(GTK_WINDOW(ctx->win)) && emocon_bridge_wayland_vk_ready()) {
+        copy_text_fallback(ctx, chars);
+        return;
+    }
     deliver_text_with_fallback_for_target(ctx, chars, tok);
 }
 
@@ -1323,45 +1341,55 @@ static void schedule_post_paste_close(AppCtx *ctx) {
     ctx->post_paste_close_id = g_timeout_add(delay_ms, delayed_hide_or_quit_cb, ctx);
 }
 
-static gboolean wl_delayed_paste_cb(gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
-    if (!ctx) return G_SOURCE_REMOVE;
-    ctx->wl_paste_id = 0;
-    if (ctx->running && ctx->wl_paste_gen == ctx->show_generation) {
-        (void)emocon_bridge_paste_clipboard_for_target(0);
-    }
-    return G_SOURCE_REMOVE;
-}
-
 bool emocon_finish_clipboard_paste_delivery_for_target(
     AppCtx *ctx, bool had_focus, bool should_close, bool has_preset_token, uint64_t target_token,
     const char *pasted_msg, const char *copied_msg)
 {
     uint64_t tok = has_preset_token ? target_token : emocon_bridge_capture_target();
     if (tok == 0 && emocon_bridge_wayland_vk_ready()) {
-        /* Non-GNOME wlroots Wayland (Hyprland/Sway/River/Niri/Wayfire): drop Emocon focus first
-         * so keyboard focus returns to the underlying window, then emit Ctrl+V after 45ms! */
+        /* Non-GNOME wlroots Wayland: drop Emocon focus first, wait briefly for compositor
+         * focus return, verify Emocon is NOT active, then dispatch Ctrl+V and return its
+         * REAL result so clipboard restoration only fires when paste genuinely succeeded! */
+        uint64_t start_gen = ctx->show_generation;
+        bool hid_window = false;
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
         if (ctx->win) gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
-        if (should_close) {
-            if (ctx->win) gtk_widget_set_visible(ctx->win, FALSE);
-        } else if (ctx->xid && !ctx->restoring_focus) {
+        if (should_close || !ctx->xid) {
+            if (ctx->win) {
+                gtk_widget_set_visible(ctx->win, FALSE);
+                hid_window = true;
+            }
+        } else if (!ctx->restoring_focus) {
             ctx->restoring_focus = true;
             ctx->has_pre_unmap_pos = emocon_x11_get_window_pos(ctx->xid, &ctx->pre_unmap_x, &ctx->pre_unmap_y);
             emocon_x11_withdraw_window(ctx->xid);
-            if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
-            ctx->remap_focus_id = g_timeout_add(140, remap_after_search_cb, ctx);
+            hid_window = true;
         }
-        if (ctx->wl_paste_id) g_source_remove(ctx->wl_paste_id);
-        ctx->wl_paste_gen = ctx->show_generation;
-        ctx->wl_paste_id = g_timeout_add(45, wl_delayed_paste_cb, ctx);
-        if (ctx->footer_label && pasted_msg) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
-        if (should_close) schedule_post_paste_close(ctx);
-        return true;
-    }
-    if (tok != EMOCON_TARGET_INVALID && emocon_bridge_paste_clipboard_for_target(tok)) {
+        GdkDisplay *disp = gdk_display_get_default();
+        if (disp) gdk_display_flush(disp);
+        gint64 deadline = g_get_monotonic_time() + (45 * 1000);
+        while (ctx->running && ctx->show_generation == start_gen && g_get_monotonic_time() < deadline) {
+            g_main_context_iteration(NULL, FALSE);
+            g_usleep(5000);
+        }
+        bool pasted = false;
+        if (ctx->running && ctx->show_generation == start_gen
+            && (!ctx->win || !gtk_window_is_active(GTK_WINDOW(ctx->win)))) {
+            pasted = emocon_bridge_paste_clipboard_for_target(0);
+        }
+        if (!should_close && hid_window && ctx->running && ctx->show_generation == start_gen) {
+            if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
+            ctx->remap_focus_id = g_timeout_add(95, remap_after_search_cb, ctx);
+        }
+        if (pasted) {
+            if (ctx->footer_label && pasted_msg) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
+            if (should_close) schedule_post_paste_close(ctx);
+            return true;
+        }
+        /* Paste failed or was superseded: fall through to manual Ctrl+V clipboard fallback! */
+    } else if (tok != EMOCON_TARGET_INVALID && emocon_bridge_paste_clipboard_for_target(tok)) {
         if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
         if (should_close) schedule_post_paste_close(ctx);
         return true;
@@ -3676,10 +3704,6 @@ static void show_window_from_bg(AppCtx *ctx, const char *target_page) {
         g_source_remove(ctx->post_paste_close_id);
         ctx->post_paste_close_id = 0;
     }
-    if (ctx->wl_paste_id) {
-        g_source_remove(ctx->wl_paste_id);
-        ctx->wl_paste_id = 0;
-    }
     if (ctx->bg_trim_id) {
         g_source_remove(ctx->bg_trim_id);
         ctx->bg_trim_id = 0;
@@ -5916,7 +5940,6 @@ void emocon_host_close(uint64_t handle) {
     if (ctx->edit_debounce_id) g_source_remove(ctx->edit_debounce_id);
     if (ctx->clip_suppress_id) g_source_remove(ctx->clip_suppress_id);
     if (ctx->post_paste_close_id) g_source_remove(ctx->post_paste_close_id);
-    if (ctx->wl_paste_id) g_source_remove(ctx->wl_paste_id);
     if (ctx->activate_map_id) g_source_remove(ctx->activate_map_id);
     if (ctx->reinforce_pos_id) g_source_remove(ctx->reinforce_pos_id);
     if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);

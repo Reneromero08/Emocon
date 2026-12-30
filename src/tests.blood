@@ -5890,8 +5890,8 @@ test "final_p1_deferred_clear_and_p2_polish_regressions" {
 
 test "autostart_linux_lifecycle_and_safety" {
     provide { std.sys.Host } {
-        let base = "/tmp/emocon-test-autostart-life"
-        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-auto-life")
+        let base = "/tmp/emocon-auto-life-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
         let home = std.path.join(base, "home")
         let cfg_root = std.path.join(home, ".config")
         let cfg_dir = std.path.join(cfg_root, "emocon")
@@ -5939,14 +5939,23 @@ test "autostart_linux_lifecycle_and_safety" {
         let u_clean = uninstall_user_setup_checked(home, data_root, cfg_dir, false)
         assert u_clean.ok
         assert !(try { std.sys.Fs.exists(auto_p)? } catch { std.sys.IoError { .. } => true })
+
+        // Symbolic icon installed alongside launcher, verified against custom edit, and removed on uninstall
+        let rl = install_launcher_and_shortcut_checked(home, data_root, cfg_dir, "/opt/emocon", "assets/emocon.svg", false, true, false)
+        assert rl.ok
+        let sym_dst = std.path.join(std.path.join(std.path.join(data_root, "icons"), "hicolor"), std.path.join("symbolic", std.path.join("apps", "emocon-symbolic.svg")))
+        assert (try { std.sys.Fs.exists(sym_dst)? } catch { std.sys.IoError { .. } => false })
+        let u_sym = uninstall_user_setup_checked(home, data_root, cfg_dir, false)
+        assert u_sym.ok
+        assert !(try { std.sys.Fs.exists(sym_dst)? } catch { std.sys.IoError { .. } => true })
         let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
     }
 }
 
 test "autostart_backup_strip_and_kv" {
     provide { std.sys.Host } {
-        let base = "/tmp/emocon-test-autostart-bak"
-        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-auto-bak")
+        let base = "/tmp/emocon-auto-bak-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
         let _ = try { std.sys.Fs.make_dir_all(base)? } catch { std.sys.IoError { .. } => () }
         let cfg_p = std.path.join(base, "config.json")
         let bak_p = std.path.join(base, "backup.json")
@@ -5991,11 +6000,23 @@ test "desktop_detection_kde_and_wlroots_parsers" {
         assert detect_linux_desktop_env("XFCE", "xubuntu", false, false) == "xfce"
         assert detect_linux_desktop_env("COSMIC", "cosmic", false, false) == "other"
 
-        let hypr_cfg = "# bind = SUPER, period, exec, ~/.local/bin/emocon-toggle\nbind = SUPER, period, exec, /usr/bin/emocon-toggle\n"
-        assert parse_wlroots_config_for_emocon(hypr_cfg, false)
-        assert !parse_wlroots_config_for_emocon(hypr_cfg, true)
-        let hypr_commented = "# bind = SUPER, period, exec, ~/.local/bin/emocon-toggle\n"
-        assert !parse_wlroots_config_for_emocon(hypr_commented, false)
+        let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-desk-parse")
+        let base = "/tmp/emocon-desk-parse-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
+        let home = std.path.join(base, "home")
+        let cfg_root = std.path.join(home, ".config")
+        let data_root = std.path.join(std.path.join(home, ".local"), "share")
+        let cfg_dir = std.path.join(cfg_root, "emocon")
+
+        // Hyprland: unused bindings.conf MUST NOT report bound unless sourced by hyprland.conf!
+        let hypr_d = std.path.join(cfg_root, "hypr")
+        let _ = try { std.sys.Fs.make_dir_all(hypr_d)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(hypr_d, "hyprland.conf"), "# empty main\n")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(std.path.join(hypr_d, "bindings.conf"), "bind = SUPER, period, exec, /usr/bin/emocon-toggle\n")? } catch { std.sys.IoError { .. } => () }
+        assert !check_wlroots_hotkey_bound_in(cfg_root, home, "hyprland", false)
+        let _ = try { std.sys.write_text(std.path.join(hypr_d, "hyprland.conf"), "source = ~/.config/hypr/bindings.conf\n")? } catch { std.sys.IoError { .. } => () }
+        assert check_wlroots_hotkey_bound_in(cfg_root, home, "hyprland", false)
+        assert !check_wlroots_hotkey_bound_in(cfg_root, home, "hyprland", true)
+
         let sway_cfg = "bindsym $$mod+period exec ~/.local/bin/emocon-toggle\nbindsym $$mod+v exec ~/.local/bin/emocon-toggle --snips\n"
         assert parse_wlroots_config_for_emocon(sway_cfg, false)
         assert parse_wlroots_config_for_emocon(sway_cfg, true)
@@ -6003,25 +6024,26 @@ test "desktop_detection_kde_and_wlroots_parsers" {
         let kde_rc = "[services][emocon.desktop]\n_launch=Meta+.,none,Emocon\n[services][emocon-snips.desktop]\n_launch=none,none,Emocon Snips\n"
         assert parse_kde_kglobalshortcutsrc(kde_rc, false)
         assert !parse_kde_kglobalshortcutsrc(kde_rc, true)
-        let kde_rc2 = "[services][emocon-snips.desktop]\n_launch=Meta+V,none,Emocon Snips\n"
-        assert parse_kde_kglobalshortcutsrc(kde_rc2, true)
+        assert read_kde_launch_binding_from_text(kde_rc, "emocon.desktop") == "Meta+.,none,Emocon"
 
-        // KDE snips desktop entry ownership, refusal on custom edit, and clean uninstall
-        let base = "/tmp/emocon-test-kde-setup"
-        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
-        let home = std.path.join(base, "home")
-        let data_root = std.path.join(std.path.join(home, ".local"), "share")
-        let cfg_dir = std.path.join(std.path.join(home, ".config"), "emocon")
+        // KDE setup refuses to overwrite user-customized _launch binding (P1-6)
+        let kde_rc_path = std.path.join(cfg_root, "kglobalshortcutsrc")
+        let _ = try { std.sys.write_text(kde_rc_path, "[services][emocon.desktop]\n_launch=Ctrl+Alt+E,none,Emocon\n")? } catch { std.sys.IoError { .. } => () }
         let tog = "/usr/bin/emocon-toggle"
-        let rk = install_kde_shortcuts_checked(data_root, cfg_dir, tog, true, false)
+        let rk_custom_conflict = install_kde_shortcuts_checked(cfg_root, data_root, cfg_dir, tog, true, false)
+        assert !rk_custom_conflict.ok
+
+        // Clear custom binding -> KDE snips desktop entry ownership, refusal on custom edit, and clean uninstall
+        let _ = try { std.sys.Fs.remove(kde_rc_path)? } catch { std.sys.IoError { .. } => () }
+        let rk = install_kde_shortcuts_checked(cfg_root, data_root, cfg_dir, tog, true, false)
         assert rk.ok
         let snips_d = std.path.join(std.path.join(data_root, "applications"), "emocon-snips.desktop")
         assert (try { std.sys.Fs.exists(snips_d)? } catch { std.sys.IoError { .. } => false })
         let _ = try { std.sys.write_text(snips_d, "[Desktop Entry]\nName=Custom\n")? } catch { std.sys.IoError { .. } => () }
-        let rk_fail = install_kde_shortcuts_checked(data_root, cfg_dir, tog, true, false)
+        let rk_fail = install_kde_shortcuts_checked(cfg_root, data_root, cfg_dir, tog, true, false)
         assert !rk_fail.ok
         let _ = try { std.sys.write_text(snips_d, build_snips_desktop_entry(tog))? } catch { std.sys.IoError { .. } => () }
-        let rk2 = install_kde_shortcuts_checked(data_root, cfg_dir, tog, true, false)
+        let rk2 = install_kde_shortcuts_checked(cfg_root, data_root, cfg_dir, tog, true, false)
         assert rk2.ok
         let ru = uninstall_user_setup_checked(home, data_root, cfg_dir, false)
         assert ru.ok

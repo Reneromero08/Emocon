@@ -1037,12 +1037,18 @@ jobs:
           }
           Write-Host "ok: clean-PATH Windows ZIP extraction, non-ASCII dir, upgrade & user-data preservation verified!"
 
-          # Smoke-test scripts/install.ps1: tampered SHA-256 fail-closed, valid install + Start Menu shortcut, and clean uninstall preserving user data!
+          # Smoke-test scripts/install.ps1: tampered SHA-256 fail-closed, P0-1 Run key preservation with -Autostart,
+          # Start Menu shortcut, self-upgrade without copy-onto-self error, unmanaged-dir uninstall refusal, and clean uninstall!
           $psInst = (Resolve-Path "scripts\install.ps1").Path
           $psDir = "C:\Temp\EmoconPsInstall"
+          $unmanagedDir = "C:\Temp\EmoconUnmanaged"
           $sumsGood = "C:\Temp\SHA256SUMS.good.txt"
           $sumsBad = "C:\Temp\SHA256SUMS.bad.txt"
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $psDir, $sumsGood, $sumsBad
+          $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          $canaryName = "EmoconCiCanaryApp"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $psDir, $unmanagedDir, $sumsGood, $sumsBad
+          if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+          Set-ItemProperty -LiteralPath $runKey -Name $canaryName -Value '"C:\Windows\notepad.exe"'
           $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
           "$zipHash  emocon-windows-x86_64.zip" | Set-Content -Encoding ASCII $sumsGood
           "0000000000000000000000000000000000000000000000000000000000000000  emocon-windows-x86_64.zip" | Set-Content -Encoding ASCII $sumsBad
@@ -1055,17 +1061,40 @@ jobs:
           }
           if ($tamperedOk) { throw "FAIL: install.ps1 accepted tampered SHA-256!" }
           if (Test-Path $psDir) { throw "FAIL: tampered install left behind $psDir!" }
-          & $psInst -InstallDir $psDir -LocalZip $zipPath -LocalSums $sumsGood
+          & $psInst -InstallDir $psDir -LocalZip $zipPath -LocalSums $sumsGood -Autostart
+          # P0-1 regression: unrelated Run value MUST survive -Autostart!
+          $canaryAfter = (Get-ItemProperty -LiteralPath $runKey -Name $canaryName -ErrorAction SilentlyContinue).$canaryName
+          if ($canaryAfter -ne '"C:\Windows\notepad.exe"') { throw "FAIL: -Autostart wiped unrelated Run key value!" }
+          $emoconRun = (Get-ItemProperty -LiteralPath $runKey -Name "Emocon" -ErrorAction SilentlyContinue).Emocon
+          if ($emoconRun -notmatch 'emocon-blood\.exe" --background') { throw "FAIL: missing Emocon Run entry: $emoconRun" }
           $psExe = Join-Path $psDir "app\emocon-blood.exe"
           $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Emocon.lnk"
           if (-not (Test-Path $psExe)) { throw "FAIL: missing installed emocon-blood.exe" }
           if (-not (Test-Path $lnk)) { throw "FAIL: missing Start Menu shortcut $lnk" }
+          # P2-4 regression: re-running the installed copy of install.ps1 to upgrade must NOT fail copying onto itself!
+          & (Join-Path $psDir "install.ps1") -InstallDir $psDir -LocalZip $zipPath -LocalSums $sumsGood -Autostart
+          # P1-3 regression: uninstalling an unmanaged directory MUST fail closed without touching Emocon's real Run entry or shortcut!
+          New-Item -ItemType Directory -Force -Path $unmanagedDir | Out-Null
+          $badUninstOk = $false
+          try {
+            & $psInst -InstallDir $unmanagedDir -Uninstall
+            $badUninstOk = $true
+          } catch {
+            Write-Host "ok: unmanaged uninstall rejected cleanly: $_"
+          }
+          if ($badUninstOk) { throw "FAIL: unmanaged uninstall succeeded!" }
+          if (-not (Test-Path $lnk)) { throw "FAIL: rejected uninstall deleted Start Menu shortcut!" }
+          if (-not ((Get-ItemProperty -LiteralPath $runKey -Name "Emocon" -ErrorAction SilentlyContinue).Emocon)) { throw "FAIL: rejected uninstall deleted Run entry!" }
           $psDoc = & $psExe --doctor --json
-          if ($LASTEXITCODE -ne 0 -or $psDoc -notmatch '"catalog_ok":true' -or $psDoc -notmatch '"autostart_enabled":') { throw "Bad install.ps1 doctor: $psDoc" }
+          if ($LASTEXITCODE -ne 0 -or $psDoc -notmatch '"catalog_ok":true' -or $psDoc -notmatch '"autostart_enabled":true') { throw "Bad install.ps1 doctor: $psDoc" }
           & (Join-Path $psDir "install.ps1") -InstallDir $psDir -Uninstall
           if (Test-Path $psExe) { throw "FAIL: uninstall left behind $psExe" }
           if (Test-Path $lnk) { throw "FAIL: uninstall left behind Start Menu shortcut $lnk" }
+          if ((Get-ItemProperty -LiteralPath $runKey -Name "Emocon" -ErrorAction SilentlyContinue)) { throw "FAIL: uninstall left behind Emocon Run entry" }
+          $canaryEnd = (Get-ItemProperty -LiteralPath $runKey -Name $canaryName -ErrorAction SilentlyContinue).$canaryName
+          if ($canaryEnd -ne '"C:\Windows\notepad.exe"') { throw "FAIL: uninstall disturbed unrelated Run entry!" }
+          Remove-ItemProperty -LiteralPath $runKey -Name $canaryName -ErrorAction SilentlyContinue
           $savedAfter = Get-Content -Raw (Join-Path $cfgDir "config.json")
           if ($savedAfter -notmatch 'WinKeep') { throw "FAIL: install.ps1 -Uninstall deleted user config!" }
-          Remove-Item -Force -ErrorAction SilentlyContinue $sumsGood, $sumsBad
-          Write-Host "ok: scripts/install.ps1 SHA-256 verification, Start Menu shortcut & uninstall preservation verified!"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $unmanagedDir, $sumsGood, $sumsBad
+          Write-Host "ok: scripts/install.ps1 SHA-256, Run-key preservation, self-upgrade, ownership & uninstall verified!"

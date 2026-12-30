@@ -89,8 +89,6 @@ typedef struct {
     guint edit_debounce_id;
     guint clip_suppress_id;
     guint post_paste_close_id;
-    guint wl_paste_id;
-    uint64_t wl_paste_gen;
     guint activate_map_id;
     guint reinforce_pos_id;
     guint remap_focus_id;
@@ -266,6 +264,7 @@ typedef struct {
     bool keep_in_background;
     bool start_on_login;
     bool start_hidden;
+    bool gnome_session;
     bool snips_hotkey_enabled;
     bool clipboard_enabled;
     bool clipboard_clear_on_startup;

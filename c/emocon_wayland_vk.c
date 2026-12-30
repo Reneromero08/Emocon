@@ -154,11 +154,7 @@ static void vk_destroy(struct wl_proxy *vk) {
 }
 
 static void append_keysym_for_cp(GString *out, gunichar cp) {
-    if (cp == '\n' || cp == '\r') {
-        g_string_append(out, "Return");
-    } else if (cp == '\t') {
-        g_string_append(out, "Tab");
-    } else if (cp <= 0xFFFFU) {
+    if (cp <= 0xFFFFU) {
         g_string_append_printf(out, "U%04X", (unsigned int)cp);
     } else {
         g_string_append_printf(out, "U%06X", (unsigned int)cp);
@@ -191,14 +187,16 @@ bool emocon_wayland_vk_type_utf8(const char *utf8_text) {
     if (!wl || !*wl) return false;
     if (!g_utf8_validate(utf8_text, -1, NULL)) return false;
 
-    /* Collect codepoints (cap at 4096 so very long snippets use instant clipboard paste). */
+    /* Collect printable single-line codepoints only (cap at 4096).
+     * Reject newlines, tabs, or control characters so multiline snippets fall back cleanly
+     * to clipboard paste instead of emitting live Return/Tab keystrokes that submit forms! */
     GArray *cps = g_array_new(FALSE, FALSE, sizeof(gunichar));
     for (const char *p = utf8_text; *p; p = g_utf8_next_char(p)) {
         gunichar cp = g_utf8_get_char(p);
-        if (cp == 0) continue;
-        /* Collapse CRLF to a single Return */
-        if (cp == '\r' && p[1] == '\n') continue;
-        if (cp < 0x20U && cp != '\n' && cp != '\r' && cp != '\t') continue;
+        if (cp < 0x20U || cp == 0x7FU) {
+            g_array_free(cps, TRUE);
+            return false;
+        }
         if (cps->len >= 4096U) {
             g_array_free(cps, TRUE);
             return false;
