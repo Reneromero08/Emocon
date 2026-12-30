@@ -433,7 +433,7 @@ pub fn main() -> u8 {
                 .Unreadable => { cfg_d.clipboard_enabled = false; "unreadable" },
             }
             let clip_st_s = doctor_clip_index_status(clip_cache_dir())
-            let gif_st_s = index_state_str(inspect_gif_index(gif_vault_dir()))
+            let gif_st_s = doctor_gif_index_status(gif_vault_dir())
             let data_d = if !asset_root.is_empty() { std.path.join(asset_root, "data") } else { "data" }
             let cat_ok = false
             let emoji_n: u64 = 0
@@ -584,7 +584,7 @@ pub fn main() -> u8 {
             if cfg_st_s == "malformed" || cfg_st_s == "unreadable" {
                 recs.push("Your config.json is preserved in read-only mode; fix it, import a backup, or use Settings → System → Reset damaged settings")
             }
-            if gif_st_s == "malformed" || gif_st_s == "missing_with_payloads" || gif_st_s == "unreadable" {
+            if gif_st_s == "malformed" || gif_st_s == "missing_with_payloads" || gif_st_s == "unreadable" || gif_st_s == "needs_reconcile" {
                 recs.push("Saved GIF files are preserved; use Settings → System → Rebuild GIF index to restore gifs/index.json")
             }
             if clip_st_s == "malformed" || clip_st_s == "missing_with_payloads" || clip_st_s == "unreadable" || clip_st_s == "needs_reconcile" {
@@ -1623,7 +1623,7 @@ pub fn main() -> u8 {
         let gif_dir = gif_vault_dir()
         let gif_cache_d = gif_cache_dir()
         let gif_load = load_gif_index_checked(gif_dir, true)
-        let gif_trusted = (gif_load.state is .Valid || gif_load.state is .EmptyNew)
+        let gif_trusted = is_gif_startup_trusted(gif_dir, gif_load.state, gif_load.index)
         let gif_idx = move gif_load.index
         let undo_st = UndoState {
             config_read_only: cfg_read_only,

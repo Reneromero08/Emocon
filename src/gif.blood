@@ -1037,17 +1037,61 @@ pub struct GifRecoverResult {
     pub msg: str = ""
 }
 
-/// Safely recover ONLY a damaged or missing-with-payloads GIF Vault index.
-/// - Refuses healthy/empty indexes so custom titles, tags, Favorites, and Trash are NEVER discarded.
-/// - Inspects EVERY managed `<16hex>.gif` payload BEFORE replacing `index.json`; if ANY managed
-///   payload is unreadable or invalid, aborts without replacing `index.json` so no payload can ever
-///   be orphan-pruned on subsequent restarts.
+pub fn check_unindexed_gif_payloads(dir: str, idx: GifIndex) -> Option<bool> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return .None }
+    let tracked = gif_tracked_filenames(idx)
+    for pe in idx.pending_evictions {
+        let _ = tracked.insert(pe.clone())
+    }
+    for ent in entries {
+        if ent.kind == std.sys.FileKind.File
+            && is_hex_payload_filename(ent.name, ".gif")
+            && !tracked.contains(ent.name) {
+            return .Some(true)
+        }
+    }
+    .Some(false)
+}
+
+pub fn is_gif_startup_trusted(gif_dir: str, st: IndexLoadState, idx: GifIndex) -> bool needs { std.sys.Fs } {
+    if st is .EmptyNew {
+        return true
+    }
+    if st is .Valid {
+        return check_unindexed_gif_payloads(gif_dir, idx) is .Some(false)
+    }
+    false
+}
+
+/// Authoritative GIF Vault health status shared by `--doctor` and startup so both agree when
+/// unlisted valid GIF payloads on disk require reconciliation.
+pub fn doctor_gif_index_status(gif_dir: str) -> str needs { std.sys.Fs } {
+    let loaded = read_gif_index_checked(gif_dir)
+    if (loaded.state is .Valid) && !(check_unindexed_gif_payloads(gif_dir, loaded.index) is .Some(false)) {
+        return "needs_reconcile"
+    }
+    match loaded.state {
+        .Valid => "healthy",
+        .EmptyNew => "empty",
+        .MissingWithPayloads => "missing_with_payloads",
+        .Malformed => "malformed",
+        .Unreadable => "unreadable",
+    }
+}
+
+/// Safely recover a damaged/missing-with-payloads GIF Vault index, OR reconcile unlisted on-disk
+/// `<16hex>.gif` files into an existing `.Valid` index while preserving all existing titles, tags,
+/// categories, pins, and Trash!
+/// - Refuses completely healthy indexes (`.Valid` with verified zero unlisted payloads, or `.EmptyNew`).
+/// - Inspects EVERY unlisted/recovered `<16hex>.gif` payload BEFORE replacing `index.json`; if ANY
+///   managed payload is unreadable, invalid, or collides with an existing item/trash ID, aborts
+///   without replacing `index.json`.
 /// - Requires collision-safe backup of any malformed `index.json` BEFORE replacement.
 pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.Fs } {
     let idx_p = gif_index_path(dir)
     let loaded = read_gif_index_checked(dir)
     let st = loaded.state
-    if st is .Valid || st is .EmptyNew {
+    if st is .EmptyNew {
         return GifRecoverResult {
             ok: false,
             msg: "GIF Vault index is healthy — no rebuild needed",
@@ -1065,23 +1109,60 @@ pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.F
             msg: "Couldn't read GIF Vault directory — original index and files preserved",
         },
     }
-    // Preserve validated `pending_evictions` so Rebuild excludes pending-deleted GIFs from active
-    // recovery and retires or retains them instead of resurrecting deleted items (P1-2)!
-    let pending_set: Set<str> = Set.new()
+    let already_tracked: Set<str> = Set.new()
+    let seen_ids: Set<str> = Set.new()
+    let items: Vec<GifItem> = []
+    let kept_trash: Vec<GifItem> = []
     let kept_pending: Vec<str> = []
-    for pe in loaded.index.pending_evictions {
-        if pending_set.insert(pe.clone()) {
-            kept_pending.push(pe.clone())
+    let reconciling_valid = (st is .Valid)
+    if reconciling_valid {
+        for g in loaded.index.items {
+            let _ = already_tracked.insert(gif_item_filename(g.id))
+            let _ = seen_ids.insert(g.id.clone())
+            items.push(g.clone())
+        }
+        for t in loaded.index.trash {
+            let _ = already_tracked.insert(gif_item_filename(t.id))
+            let _ = seen_ids.insert(t.id.clone())
+            kept_trash.push(t.clone())
+        }
+        for pe in loaded.index.pending_evictions {
+            if already_tracked.insert(pe.clone()) {
+                kept_pending.push(pe.clone())
+            }
+        }
+        let has_unindexed = for ent in entries {
+            if ent.kind == std.sys.FileKind.File
+                && is_hex_payload_filename(ent.name, ".gif")
+                && !already_tracked.contains(ent.name) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !has_unindexed {
+            return GifRecoverResult {
+                ok: false,
+                msg: "GIF Vault index is healthy — no rebuild needed",
+            }
+        }
+    } else {
+        // Preserve validated `pending_evictions` so Rebuild excludes pending-deleted GIFs from active
+        // recovery and retires or retains them instead of resurrecting deleted items (P1-2)!
+        for pe in loaded.index.pending_evictions {
+            if already_tracked.insert(pe.clone()) {
+                kept_pending.push(pe.clone())
+            }
         }
     }
-    let items: Vec<GifItem> = []
+    let added_count: u64 = 0
     let skipped_unreadable: u64 = 0
     let skipped_invalid: u64 = 0
     for ent in entries {
         if ent.kind != std.sys.FileKind.File || !is_hex_payload_filename(ent.name, ".gif") {
             continue
         }
-        if pending_set.contains(ent.name) {
+        if already_tracked.contains(ent.name) {
             continue
         }
         let full = std.path.join(dir, ent.name)
@@ -1095,6 +1176,10 @@ pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.F
                 let stem = std.bytes.Bytes.with_capacity(16)
                 for i in 0..16 { stem.push_byte(ent.name.byte(i)) }
                 let gid = try { stem.to_str()? } catch { std.Malformed { .. } => { skipped_invalid += 1; continue } }
+                if !seen_ids.insert(gid.clone()) {
+                    skipped_invalid += 1
+                    continue
+                }
                 items.push(GifItem {
                     id: gid,
                     title: "Recovered GIF",
@@ -1107,6 +1192,7 @@ pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.F
                     source_url: "",
                     use_count: 0,
                 })
+                added_count += 1
             } else {
                 skipped_invalid += 1
             }
@@ -1128,8 +1214,7 @@ pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.F
             }
         }
     }
-    let cnt = items.len()
-    let rec = GifIndex { items: move items, trash: [], pending_evictions: move kept_pending }
+    let rec = GifIndex { items: move items, trash: move kept_trash, pending_evictions: move kept_pending }
     match write_gif_index_staged(dir, rec) {
         .Committed => {
             retire_gif_pending_evictions(dir, mut rec)
@@ -1140,10 +1225,10 @@ pub fn recover_gif_index_checked(dir: str) -> GifRecoverResult needs { std.sys.F
             msg: "Couldn't write rebuilt gifs/index.json — check permissions",
         },
     }
-    let ok_msg = "Recovered "
-    ok_msg.push(std.json.encode(cnt))
+    let ok_msg = if reconciling_valid { "Reconciled " } else { "Recovered " }
+    ok_msg.push(std.json.encode(added_count))
     ok_msg.push(" GIF(s) into vault index ✓")
-    GifRecoverResult { ok: true, index: move rec, recovered_count: cnt, msg: move ok_msg }
+    GifRecoverResult { ok: true, index: move rec, recovered_count: added_count, msg: move ok_msg }
 }
 
 pub struct GifIngestOutcome {

@@ -315,6 +315,7 @@ static void request_hotkey_install(AppCtx *ctx, bool enable) {
 }
 #endif
 
+#ifndef __APPLE__
 static void on_sw_bg(GObject *obj, GParamSpec *pspec, gpointer data) {
     (void)pspec;
     AppCtx *ctx = (AppCtx *)data;
@@ -322,6 +323,7 @@ static void on_sw_bg(GObject *obj, GParamSpec *pspec, gpointer data) {
     ctx->keep_in_background = gtk_switch_get_active(GTK_SWITCH(obj));
     emocon_set_setting(ctx, "keep_in_background", ctx->keep_in_background ? "1" : "0");
 }
+#endif
 
 #if defined(__linux__) || defined(_WIN32)
 static void on_sw_autostart(GObject *obj, GParamSpec *pspec, gpointer data) {
@@ -1137,7 +1139,9 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
         ctx->sw_snips_hotkey = add_toggle_row(sc_card, "Snips shortcut (Super+V)", "Open Snips & Clipboard directly with Super+V", G_CALLBACK(on_sw_snips_hotkey), ctx);
     }
 #endif
+#ifndef __APPLE__
     ctx->sw_bg = add_toggle_row(sc_card, "Keep running in background", "Stay resident in RAM for instant toggle", G_CALLBACK(on_sw_bg), ctx);
+#endif
 #if defined(__linux__) || defined(_WIN32)
     ctx->sw_autostart = add_toggle_row(sc_card, "Start in background on login", "Launch silently on sign-in for instant toggle", G_CALLBACK(on_sw_autostart), ctx);
 #endif

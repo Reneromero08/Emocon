@@ -92,6 +92,7 @@ typedef struct {
     guint activate_map_id;
     guint reinforce_pos_id;
     guint remap_focus_id;
+    uint64_t remap_show_gen;
     guint bg_trim_id;
     guint scroll_restore_idle_id;
     guint scroll_restore_timer_id;

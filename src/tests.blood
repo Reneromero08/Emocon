@@ -6184,6 +6184,75 @@ test "markdown_strip_and_clean_paste_protocol" {
     }
 }
 
+test "gif_reconcile_unlisted_payloads_preserves_metadata" {
+    provide { std.sys.Host, EmoconHost } {
+        let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-gif-rec")
+        let base = "/tmp/emocon-gif-rec-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
+        let gdir = std.path.join(base, "gifs")
+        let cdir = std.path.join(base, "clip")
+        let cfg_p = std.path.join(base, "config.json")
+        let _ = try { std.sys.Fs.make_dir_all(gdir)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(cdir)? } catch { std.sys.IoError { .. } => () }
+
+        // Build three distinct minimal valid GIF89a payloads (A = active, T = trash, B = unlisted on disk)
+        let gif_a: Vec<u8> = [71u8,73u8,70u8,56u8,57u8,97u8, 1u8,0u8, 1u8,0u8, 0u8,0u8,0u8, 44u8, 0u8,0u8,0u8,0u8, 1u8,0u8,1u8,0u8, 0u8, 2u8, 2u8, 68u8,1u8, 0u8, 59u8]
+        let gif_t: Vec<u8> = [71u8,73u8,70u8,56u8,57u8,97u8, 2u8,0u8, 1u8,0u8, 0u8,0u8,0u8, 44u8, 0u8,0u8,0u8,0u8, 2u8,0u8,1u8,0u8, 0u8, 2u8, 2u8, 68u8,1u8, 0u8, 59u8]
+        let gif_b: Vec<u8> = [71u8,73u8,70u8,56u8,57u8,97u8, 3u8,0u8, 1u8,0u8, 0u8,0u8,0u8, 44u8, 0u8,0u8,0u8,0u8, 3u8,0u8,1u8,0u8, 0u8, 2u8, 2u8, 68u8,1u8, 0u8, 59u8]
+
+        let id_a = fnv1a_hex(gif_a.view_of())
+        let id_t = fnv1a_hex(gif_t.view_of())
+        let id_b = fnv1a_hex(gif_b.view_of())
+        let a_name = id_a.clone(); a_name.push(".gif")
+        let t_name = id_t.clone(); t_name.push(".gif")
+        let _ = try { std.sys.Fs.write(std.path.join(gdir, a_name), gif_a)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.write(std.path.join(gdir, t_name), gif_t)? } catch { std.sys.IoError { .. } => () }
+
+        let init_idx = GifIndex {
+            items: [GifItem { id: id_a.clone(), title: "Favorite Cat", category: "Memes", tags: ["gold"], width: 1, height: 1, bytes: gif_a.len(), pinned: true, source_url: "", use_count: 5 }],
+            trash: [GifItem { id: id_t.clone(), title: "Trashed Gif", category: "Reactions", tags: [], width: 2, height: 1, bytes: gif_t.len(), pinned: false, source_url: "", use_count: 0 }],
+            pending_evictions: [],
+        }
+        assert write_gif_index_staged(gdir, init_idx) is .Committed
+        assert doctor_gif_index_status(gdir) == "healthy"
+
+        // Drop unlisted valid content-addressed GIF B onto disk (simulating an older restored index.json)
+        let b_name = id_b.clone(); b_name.push(".gif")
+        let _ = try { std.sys.Fs.write(std.path.join(gdir, b_name), gif_b)? } catch { std.sys.IoError { .. } => () }
+        let gl = read_gif_index_checked(gdir)
+        assert gl.state is .Valid
+        assert !is_gif_startup_trusted(gdir, gl.state, gl.index)
+        assert doctor_gif_index_status(gdir) == "needs_reconcile"
+
+        // GIF_RECOVER_INDEX reconciles B while preserving A's title/pin/category/tags AND T in Trash!
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let cfg = sanitize_config(Config {})
+        let clip_idx = ClipIndex {}
+        let gif_idx = move gl.index
+        let undo_st = UndoState { gif_index_trusted: false, clip_index_trusted: true }
+        let (rk, rp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_p, cdir, gdir, "GIF_RECOVER_INDEX"))
+        assert rk == "CONFIG" && rp.contains("Reconciled 1 GIF(s)") && rp.contains("gif_index_damaged=0\n")
+        assert undo_st.gif_index_trusted
+        assert gif_idx.items.len() == 2 && gif_idx.trash.len() == 1
+        assert gif_idx.items[0].id == id_a && gif_idx.items[0].title == "Favorite Cat" && gif_idx.items[0].pinned && gif_idx.items[0].category == "Memes"
+        assert gif_idx.items[1].id == id_b
+        assert gif_idx.trash[0].id == id_t
+        assert doctor_gif_index_status(gdir) == "healthy"
+        let r2 = recover_gif_index_checked(gdir)
+        assert !r2.ok && r2.msg.contains("no rebuild needed")
+
+        // Corrupt unlisted payload aborts reconciliation without modifying the healthy index
+        let _ = try { std.sys.Fs.write(std.path.join(gdir, "deadbeefcafebabe.gif"), [0u8, 1u8, 2u8])? } catch { std.sys.IoError { .. } => () }
+        assert doctor_gif_index_status(gdir) == "needs_reconcile"
+        let r_bad = recover_gif_index_checked(gdir)
+        assert !r_bad.ok && r_bad.msg.contains("Recovery aborted")
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

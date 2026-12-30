@@ -1132,4 +1132,23 @@ jobs:
           $savedAfter = Get-Content -Raw (Join-Path $cfgDir "config.json")
           if ($savedAfter -notmatch 'WinKeep') { throw "FAIL: install.ps1 -Uninstall deleted user config!" }
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $unmanagedDir, $sumsGood, $sumsBad
-          Write-Host "ok: scripts/install.ps1 SHA-256, Run-key preservation, self-upgrade, ownership & uninstall verified!"
+          # Verify per-directory Mutex lock prevents overlapping install.ps1 runs from racing
+          $sha = [System.Security.Cryptography.SHA256]::Create()
+          $normB = [System.IO.Path]::GetFullPath($psDirB).TrimEnd('\', '/').ToLowerInvariant()
+          $mHex = ([System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($normB)))).Replace("-", "").ToLowerInvariant().Substring(0, 32)
+          $sha.Dispose()
+          $ciMtx = New-Object System.Threading.Mutex($true, "Local\EmoconInstall_$mHex")
+          $lockContended = $false
+          try {
+            $job = Start-Job -ScriptBlock { param($s, $d, $z, $sm) & $s -InstallDir $d -LocalZip $z -LocalSums $sm -NoShortcut -LockTimeoutMs 500 } -ArgumentList $psInst, $psDirB, $zipPath, $sumsGood
+            Wait-Job $job -Timeout 15 | Out-Null
+            if ($job.State -eq 'Failed' -or ($job.ChildJobs[0].Error -and "$($job.ChildJobs[0].Error)" -match 'already running')) {
+              $lockContended = $true
+            }
+            Remove-Job $job -Force -ErrorAction SilentlyContinue
+          } finally {
+            try { $ciMtx.ReleaseMutex() } catch {}
+            $ciMtx.Dispose()
+          }
+          if (-not $lockContended) { throw "FAIL: overlapping install.ps1 did not block on per-directory Mutex!" }
+          Write-Host "ok: scripts/install.ps1 SHA-256, Run-key preservation, self-upgrade, ownership, Mutex lock & uninstall verified!"

@@ -296,8 +296,10 @@ pub fn apply_startup_clip_state(
 }
 
 fn sync_index_damage_kv(mut kv: std.bytes.Bytes, gif_dir: str, clip_dir: str, mut undo_st: UndoState) needs { std.sys.Fs } {
-    let gs = inspect_gif_index(gif_dir)
-    if !(gs is .Valid || gs is .EmptyNew) {
+    let gl = read_gif_index_checked(gif_dir)
+    if !(gl.state is .Valid || gl.state is .EmptyNew) {
+        undo_st.gif_index_trusted = false
+    } else if (gl.state is .Valid) && !(check_unindexed_gif_payloads(gif_dir, gl.index) is .Some(false)) {
         undo_st.gif_index_trusted = false
     }
     let cl = read_clip_index_checked(clip_dir)
@@ -2865,10 +2867,17 @@ pub fn handle_host_cmd(
         kv.push_str(") ✓\n")
         return reply_bytes("CONFIG", move kv)
     } else if op == "GIF_RECOVER_INDEX" {
-        // Single-read authoritative check FIRST (even if previously trusted, so a restored healthy
-        // disk index ALWAYS replaces stale in-memory data and .EmptyNew ALWAYS promotes trust!).
+        // Single-read authoritative check FIRST: reload cleanly ONLY when `.EmptyNew` or `.Valid`
+        // with verified zero unlisted GIF files on disk; otherwise reconcile or rebuild!
         let gl = read_gif_index_checked(gif_dir)
-        if gl.state is .Valid || gl.state is .EmptyNew {
+        let gif_clean_reload = if gl.state is .EmptyNew {
+            true
+        } else if gl.state is .Valid {
+            check_unindexed_gif_payloads(gif_dir, gl.index) is .Some(false)
+        } else {
+            false
+        }
+        if gif_clean_reload {
             gif_idx = if gl.state is .Valid { move gl.index } else { GifIndex {} }
             undo_st.gif_index_trusted = true
             let kv = encode_config_kv(cfg)

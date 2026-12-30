@@ -253,7 +253,11 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->close_on_pick = false;
     ctx->close_on_enter = true;
     ctx->always_on_top = true;
+#ifdef __APPLE__
+    ctx->keep_in_background = false;
+#else
     ctx->keep_in_background = true;
+#endif
     ctx->start_on_login = false;
     ctx->start_hidden = false;
     ctx->gnome_session = true;
@@ -261,6 +265,7 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->clipboard_enabled = true;
     ctx->clipboard_clear_on_startup = false;
     ctx->clipboard_auto_gif_url = false;
+    ctx->strip_markdown_paste = false;
     ctx->clipboard_notice_seen = false;
     ctx->gnome_login_tip_seen = false;
     snprintf(ctx->gif_paste_mode, sizeof(ctx->gif_paste_mode), "file");
@@ -304,7 +309,11 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "close_on_pick") == 0) ctx->close_on_pick = (strcmp(v, "1") == 0);
         else if (strcmp(k, "close_on_enter") == 0) ctx->close_on_enter = (strcmp(v, "1") == 0);
         else if (strcmp(k, "always_on_top") == 0) ctx->always_on_top = (strcmp(v, "1") == 0);
+#ifdef __APPLE__
+        else if (strcmp(k, "keep_in_background") == 0) ctx->keep_in_background = false;
+#else
         else if (strcmp(k, "keep_in_background") == 0) ctx->keep_in_background = (strcmp(v, "1") == 0);
+#endif
         else if (strcmp(k, "start_on_login") == 0) ctx->start_on_login = (strcmp(v, "1") == 0);
         else if (strcmp(k, "start_hidden") == 0) ctx->start_hidden = (strcmp(v, "1") == 0);
         else if (strcmp(k, "gnome_session") == 0) ctx->gnome_session = (strcmp(v, "1") == 0);
@@ -468,7 +477,10 @@ static gboolean remap_after_search_cb(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx) return G_SOURCE_REMOVE;
     ctx->remap_focus_id = 0;
-    if (!ctx->running) return G_SOURCE_REMOVE;
+    if (!ctx->running || ctx->remap_show_gen != ctx->show_generation) {
+        ctx->restoring_focus = false;
+        return G_SOURCE_REMOVE;
+    }
     if (ctx->xid) {
         emocon_x11_map_no_focus(
             ctx->xid, ctx->always_on_top, true,
@@ -479,6 +491,13 @@ static gboolean remap_after_search_cb(gpointer data) {
     }
     ctx->restoring_focus = false;
     return G_SOURCE_REMOVE;
+}
+
+static void schedule_remap_after_search(AppCtx *ctx, guint delay_ms) {
+    if (!ctx) return;
+    if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
+    ctx->remap_show_gen = ctx->show_generation;
+    ctx->remap_focus_id = g_timeout_add(delay_ms, remap_after_search_cb, ctx);
 }
 
 typedef struct {
@@ -783,8 +802,11 @@ static gboolean commit_after_unmap_cb(gpointer data) {
         finish_close_after_deliver(ctx, direct_ok);
         return G_SOURCE_REMOVE;
     }
-    if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
-    ctx->remap_focus_id = g_timeout_add(85, remap_after_search_cb, ctx);
+    if (job->show_gen == ctx->show_generation) {
+        schedule_remap_after_search(ctx, 85);
+    } else {
+        ctx->restoring_focus = false;
+    }
     return G_SOURCE_REMOVE;
 }
 
@@ -1382,8 +1404,7 @@ bool emocon_finish_clipboard_paste_delivery_for_target(
             pasted = emocon_bridge_paste_clipboard_for_target(0);
         }
         if (!should_close && hid_window && ctx->running && ctx->show_generation == start_gen) {
-            if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
-            ctx->remap_focus_id = g_timeout_add(95, remap_after_search_cb, ctx);
+            schedule_remap_after_search(ctx, 95);
         }
         if (pasted) {
             if (ctx->footer_label && pasted_msg) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
@@ -1419,8 +1440,7 @@ bool emocon_finish_clipboard_paste_delivery_for_target(
         ctx->has_pre_unmap_pos = emocon_x11_get_window_pos(ctx->xid, &ctx->pre_unmap_x, &ctx->pre_unmap_y);
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
         emocon_x11_withdraw_window(ctx->xid);
-        if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
-        ctx->remap_focus_id = g_timeout_add(90, remap_after_search_cb, ctx);
+        schedule_remap_after_search(ctx, 90);
     }
     return false;
 }
@@ -3644,6 +3664,11 @@ static bool hide_window_to_bg_capturing_target(AppCtx *ctx, bool has_preset_toke
     if (!ctx || !ctx->running) return false;
     ctx->pending_enter_pick = false;
     ctx->show_generation++;
+    if (ctx->remap_focus_id) {
+        g_source_remove(ctx->remap_focus_id);
+        ctx->remap_focus_id = 0;
+    }
+    ctx->restoring_focus = false;
     if (ctx->post_paste_close_id) {
         g_source_remove(ctx->post_paste_close_id);
         ctx->post_paste_close_id = 0;
@@ -3708,12 +3733,19 @@ static bool hide_window_to_bg(AppCtx *ctx) {
 
 void emocon_hide_or_quit(AppCtx *ctx) {
     if (!ctx->running) return;
+#ifndef __APPLE__
     if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
         hide_window_to_bg(ctx);
         return;
     }
+#endif
     ctx->pending_enter_pick = false;
     ctx->show_generation++;
+    if (ctx->remap_focus_id) {
+        g_source_remove(ctx->remap_focus_id);
+        ctx->remap_focus_id = 0;
+    }
+    ctx->restoring_focus = false;
     if (ctx->post_paste_close_id) {
         g_source_remove(ctx->post_paste_close_id);
         ctx->post_paste_close_id = 0;
@@ -3738,6 +3770,11 @@ void emocon_hide_or_quit(AppCtx *ctx) {
 static void show_window_from_bg(AppCtx *ctx, const char *target_page) {
     ctx->show_generation++;
     ctx->clip_fallback_hold = false;
+    if (ctx->remap_focus_id) {
+        g_source_remove(ctx->remap_focus_id);
+        ctx->remap_focus_id = 0;
+    }
+    ctx->restoring_focus = false;
     if (ctx->clip_fallback_timeout_id) {
         g_source_remove(ctx->clip_fallback_timeout_id);
         ctx->clip_fallback_timeout_id = 0;

@@ -22,7 +22,8 @@ param(
     [switch]$Autostart,
     [switch]$NoShortcut,
     [switch]$Uninstall,
-    [switch]$Purge
+    [switch]$Purge,
+    [int]$LockTimeoutMs = 15000
 )
 
 $ErrorActionPreference = "Stop"
@@ -164,66 +165,93 @@ function Verify-FileSha256 {
     }
 }
 
-if ($Uninstall) {
-    # Validate ownership BEFORE stopping processes or modifying shared Run / Start Menu entries!
-    if (-not (Test-Path -LiteralPath $InstallDir)) {
-        throw "Emocon installation directory not found at '$InstallDir'."
+function Get-InstallMutexName {
+    param([string]$TargetDir)
+    $norm = (Get-NormFullPath $TargetDir).ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($norm)
+        $hash = $sha.ComputeHash($bytes)
+        $hex = ([System.BitConverter]::ToString($hash)).Replace("-", "").ToLowerInvariant().Substring(0, 32)
+        return "Local\EmoconInstall_$hex"
+    } finally {
+        $sha.Dispose()
     }
-    if (-not (Test-Path -LiteralPath $MarkerPath)) {
-        throw "Refusing to uninstall '$InstallDir' because it is missing Emocon's ownership marker ($MarkerPath)."
-    }
-    Write-Host "Uninstalling Emocon from $InstallDir..."
-    $exePath = Join-Path $AppDir "emocon-blood.exe"
-    Stop-EmoconIfRunning -ExePath $exePath
-    Remove-EmoconAutostartForApp -ExpectedExe $exePath
-    Remove-OwnedStartMenuShortcut -ExpectedExe $exePath
+}
 
-    if (Test-Path -LiteralPath $AppDir) {
-        Remove-Item -LiteralPath $AppDir -Recurse -Force
+$MutexName = Get-InstallMutexName -TargetDir $InstallDir
+$InstallMutex = New-Object System.Threading.Mutex($false, $MutexName)
+$LockAcquired = $false
+try {
+    try {
+        $LockAcquired = $InstallMutex.WaitOne([Math]::Max(0, $LockTimeoutMs))
+    } catch [System.Threading.AbandonedMutexException] {
+        $LockAcquired = $true
     }
-    Remove-Item -LiteralPath (Join-Path $InstallDir "install.ps1") -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $MarkerPath -Force -ErrorAction SilentlyContinue
-    $rem = Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
-    if (-not $rem) {
-        Remove-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
+    if (-not $LockAcquired) {
+        throw "Another Emocon install/uninstall is already running for '$InstallDir'. Retry once it completes."
     }
-    if ($Purge) {
-        $cfgDir = Join-Path $env:APPDATA "emocon"
-        $dataDir = Join-Path $env:LOCALAPPDATA "emocon"
-        foreach ($d in @($cfgDir, $dataDir)) {
-            if (Test-Path -LiteralPath $d) {
-                Remove-Item -LiteralPath $d -Recurse -Force
+
+    if ($Uninstall) {
+        # Validate ownership BEFORE stopping processes or modifying shared Run / Start Menu entries!
+        if (-not (Test-Path -LiteralPath $InstallDir)) {
+            throw "Emocon installation directory not found at '$InstallDir'."
+        }
+        if (-not (Test-Path -LiteralPath $MarkerPath)) {
+            throw "Refusing to uninstall '$InstallDir' because it is missing Emocon's ownership marker ($MarkerPath)."
+        }
+        Write-Host "Uninstalling Emocon from $InstallDir..."
+        $exePath = Join-Path $AppDir "emocon-blood.exe"
+        Stop-EmoconIfRunning -ExePath $exePath
+        Remove-EmoconAutostartForApp -ExpectedExe $exePath
+        Remove-OwnedStartMenuShortcut -ExpectedExe $exePath
+
+        if (Test-Path -LiteralPath $AppDir) {
+            Remove-Item -LiteralPath $AppDir -Recurse -Force
+        }
+        Remove-Item -LiteralPath (Join-Path $InstallDir "install.ps1") -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $MarkerPath -Force -ErrorAction SilentlyContinue
+        $rem = Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
+        if (-not $rem) {
+            Remove-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
+        }
+        if ($Purge) {
+            $cfgDir = Join-Path $env:APPDATA "emocon"
+            $dataDir = Join-Path $env:LOCALAPPDATA "emocon"
+            foreach ($d in @($cfgDir, $dataDir)) {
+                if (Test-Path -LiteralPath $d) {
+                    Remove-Item -LiteralPath $d -Recurse -Force
+                }
+            }
+            Write-Host "Removed Emocon application and Emocon user data directories."
+        } else {
+            Write-Host "Uninstalled Emocon. Your snippets, settings, and GIF Vault in %APPDATA%\emocon and %LOCALAPPDATA%\emocon were preserved."
+        }
+        exit 0
+    }
+
+    # Safety check: refuse to install into an existing non-empty directory that Emocon does not own
+    if (Test-Path -LiteralPath $InstallDir) {
+        $hasItems = @(Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue).Count -gt 0
+        if ($hasItems -and -not (Test-Path -LiteralPath $MarkerPath)) {
+            throw "Refusing to install into non-empty unmanaged directory '$InstallDir'."
+        }
+    }
+    # Safety check: refuse before modifying files if -Autostart would overwrite another installation's Run entry
+    if ($Autostart -and (Test-Path -LiteralPath $RunRegPath)) {
+        $preRun = Get-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue
+        $expectedPreExe = Join-Path $AppDir "emocon-blood.exe"
+        if ($null -ne $preRun -and -not [string]::IsNullOrWhiteSpace([string]$preRun.$RunRegName)) {
+            if (-not (Test-RunEntryOwnedByExe -CommandLine ([string]$preRun.$RunRegName) -ExpectedExe $expectedPreExe)) {
+                throw "Refusing to overwrite existing HKCU\...\Run\Emocon entry owned by another installation: $($preRun.$RunRegName)"
             }
         }
-        Write-Host "Removed Emocon application and Emocon user data directories."
-    } else {
-        Write-Host "Uninstalled Emocon. Your snippets, settings, and GIF Vault in %APPDATA%\emocon and %LOCALAPPDATA%\emocon were preserved."
     }
-    exit 0
-}
 
-# Safety check: refuse to install into an existing non-empty directory that Emocon does not own
-if (Test-Path -LiteralPath $InstallDir) {
-    $hasItems = @(Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue).Count -gt 0
-    if ($hasItems -and -not (Test-Path -LiteralPath $MarkerPath)) {
-        throw "Refusing to install into non-empty unmanaged directory '$InstallDir'."
-    }
-}
-# Safety check: refuse before modifying files if -Autostart would overwrite another installation's Run entry
-if ($Autostart -and (Test-Path -LiteralPath $RunRegPath)) {
-    $preRun = Get-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue
-    $expectedPreExe = Join-Path $AppDir "emocon-blood.exe"
-    if ($null -ne $preRun -and -not [string]::IsNullOrWhiteSpace([string]$preRun.$RunRegName)) {
-        if (-not (Test-RunEntryOwnedByExe -CommandLine ([string]$preRun.$RunRegName) -ExpectedExe $expectedPreExe)) {
-            throw "Refusing to overwrite existing HKCU\...\Run\Emocon entry owned by another installation: $($preRun.$RunRegName)"
-        }
-    }
-}
+    $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("emocon-install-" + [System.Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
 
-$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("emocon-install-" + [System.Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
-
-try {
+    try {
     $AssetName = "emocon-windows-x86_64.zip"
     $ZipFile = ""
     $SumsFile = ""
@@ -359,8 +387,16 @@ try {
     if (Test-Path -LiteralPath $DestScript) {
         Write-Host "Uninstall anytime: & `"$DestScript`" -InstallDir `"$InstallDir`" -Uninstall"
     }
+    } finally {
+        if (Test-Path -LiteralPath $TmpDir) {
+            Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 } finally {
-    if (Test-Path -LiteralPath $TmpDir) {
-        Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ($LockAcquired) {
+        try { $InstallMutex.ReleaseMutex() } catch {}
+    }
+    if ($null -ne $InstallMutex) {
+        $InstallMutex.Dispose()
     }
 }
