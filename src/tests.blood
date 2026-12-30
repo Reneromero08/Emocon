@@ -5888,6 +5888,148 @@ test "final_p1_deferred_clear_and_p2_polish_regressions" {
     }
 }
 
+test "autostart_linux_lifecycle_and_safety" {
+    provide { std.sys.Host } {
+        let base = "/tmp/emocon-test-autostart-life"
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        let home = std.path.join(base, "home")
+        let cfg_root = std.path.join(home, ".config")
+        let cfg_dir = std.path.join(cfg_root, "emocon")
+        let data_root = std.path.join(std.path.join(home, ".local"), "share")
+        let exe_cmd = "/opt/Emocon App/emocon-blood"
+
+        let entry = build_autostart_desktop_entry(exe_cmd)
+        assert entry.contains("Exec=\"/opt/Emocon App/emocon-blood\" --background")
+        assert entry.contains("X-GNOME-Autostart-enabled=true")
+        assert is_stock_emocon_autostart_text(entry, exe_cmd)
+        assert is_stock_emocon_autostart_text(entry, "")
+        let mod_entry = entry.clone(); mod_entry.push("# user edit\n")
+        assert !is_stock_emocon_autostart_text(mod_entry, exe_cmd)
+
+        // Enable -> creates file + integration.json digest
+        assert !is_linux_autostart_enabled_in(cfg_root)
+        let r_on = set_linux_autostart_checked(cfg_root, cfg_dir, exe_cmd, true)
+        assert r_on.ok
+        assert is_linux_autostart_enabled_in(cfg_root)
+        let auto_p = autostart_desktop_path(cfg_root)
+        let st_opt = load_integration_state_from(integration_state_path(cfg_dir))
+        assert st_opt is .Some(st) && st.created_autostart && !st.autostart_hash.is_empty()
+
+        // Customized autostart file MUST NOT be overwritten or deleted!
+        let _ = try { std.sys.write_text(auto_p, mod_entry)? } catch { std.sys.IoError { .. } => () }
+        let r_ow = set_linux_autostart_checked(cfg_root, cfg_dir, exe_cmd, true)
+        assert !r_ow.ok
+        let r_rm_cust = set_linux_autostart_checked(cfg_root, cfg_dir, exe_cmd, false)
+        assert !r_rm_cust.ok
+        let u_cust = uninstall_user_setup_checked(home, data_root, cfg_dir, false)
+        assert u_cust.ok && u_cust.msg.contains("preserved customized files")
+        assert (try { std.sys.Fs.exists(auto_p)? } catch { std.sys.IoError { .. } => false })
+
+        // Restoring stock entry allows clean disable AND clean uninstall removal
+        let _ = try { std.sys.write_text(auto_p, entry)? } catch { std.sys.IoError { .. } => () }
+        let r_re = set_linux_autostart_checked(cfg_root, cfg_dir, exe_cmd, true)
+        assert r_re.ok
+        let r_off = set_linux_autostart_checked(cfg_root, cfg_dir, exe_cmd, false)
+        assert r_off.ok
+        assert !is_linux_autostart_enabled_in(cfg_root)
+        assert !(try { std.sys.Fs.exists(auto_p)? } catch { std.sys.IoError { .. } => true })
+
+        let r_on2 = set_linux_autostart_checked(cfg_root, cfg_dir, exe_cmd, true)
+        assert r_on2.ok
+        let u_clean = uninstall_user_setup_checked(home, data_root, cfg_dir, false)
+        assert u_clean.ok
+        assert !(try { std.sys.Fs.exists(auto_p)? } catch { std.sys.IoError { .. } => true })
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "autostart_backup_strip_and_kv" {
+    provide { std.sys.Host } {
+        let base = "/tmp/emocon-test-autostart-bak"
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(base)? } catch { std.sys.IoError { .. } => () }
+        let cfg_p = std.path.join(base, "config.json")
+        let bak_p = std.path.join(base, "backup.json")
+
+        let cfg = sanitize_config(Config { start_on_login: true, keep_in_background: true })
+        let kv = try { encode_config_kv(cfg).to_str()? } catch { std.Malformed { .. } => "" }
+        assert kv.contains("start_on_login=1\n")
+
+        // Export strips start_on_login so machine-local autostart never leaks across machines
+        let exp_ok = try { export_backup(cfg, bak_p)?; true } catch { std.sys.IoError { .. } => false }
+        assert exp_ok
+        let exported = load_config_from(bak_p)
+        assert !exported.start_on_login
+
+        // Import strips start_on_login=true from untrusted backup and preserves local setting
+        let raw_bad_bak = "{\"theme\":\"light\",\"start_on_login\":true}\n"
+        let _ = try { std.sys.write_text(bak_p, raw_bad_bak)? } catch { std.sys.IoError { .. } => () }
+        let local_cfg = sanitize_config(Config { start_on_login: false })
+        let _ = try { save_config_to(local_cfg, cfg_p)? } catch { std.sys.IoError { .. } => () }
+        let imp1 = try { import_backup_to(bak_p, cfg_p)? } catch { _ => Config {} }
+        assert imp1.theme == "light" && !imp1.start_on_login
+
+        let local_on = sanitize_config(Config { start_on_login: true })
+        let _ = try { save_config_to(local_on, cfg_p)? } catch { std.sys.IoError { .. } => () }
+        let raw_off_bak = "{\"theme\":\"dark\",\"start_on_login\":false}\n"
+        let _ = try { std.sys.write_text(bak_p, raw_off_bak)? } catch { std.sys.IoError { .. } => () }
+        let imp2 = try { import_backup_to(bak_p, cfg_p)? } catch { _ => Config {} }
+        assert imp2.theme == "dark" && imp2.start_on_login
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+test "desktop_detection_kde_and_wlroots_parsers" {
+    provide { std.sys.Host } {
+        assert detect_linux_desktop_env("ubuntu:GNOME", "ubuntu", false, false) == "gnome"
+        assert detect_linux_desktop_env("KDE", "plasma", false, false) == "kde"
+        assert detect_linux_desktop_env("", "plasmawayland", false, false) == "kde"
+        assert detect_linux_desktop_env("Hyprland", "", false, false) == "hyprland"
+        assert detect_linux_desktop_env("", "", true, false) == "hyprland"
+        assert detect_linux_desktop_env("sway", "", false, false) == "sway"
+        assert detect_linux_desktop_env("", "", false, true) == "sway"
+        assert detect_linux_desktop_env("XFCE", "xubuntu", false, false) == "xfce"
+        assert detect_linux_desktop_env("COSMIC", "cosmic", false, false) == "other"
+
+        let hypr_cfg = "# bind = SUPER, period, exec, ~/.local/bin/emocon-toggle\nbind = SUPER, period, exec, /usr/bin/emocon-toggle\n"
+        assert parse_wlroots_config_for_emocon(hypr_cfg, false)
+        assert !parse_wlroots_config_for_emocon(hypr_cfg, true)
+        let hypr_commented = "# bind = SUPER, period, exec, ~/.local/bin/emocon-toggle\n"
+        assert !parse_wlroots_config_for_emocon(hypr_commented, false)
+        let sway_cfg = "bindsym $$mod+period exec ~/.local/bin/emocon-toggle\nbindsym $$mod+v exec ~/.local/bin/emocon-toggle --snips\n"
+        assert parse_wlroots_config_for_emocon(sway_cfg, false)
+        assert parse_wlroots_config_for_emocon(sway_cfg, true)
+
+        let kde_rc = "[services][emocon.desktop]\n_launch=Meta+.,none,Emocon\n[services][emocon-snips.desktop]\n_launch=none,none,Emocon Snips\n"
+        assert parse_kde_kglobalshortcutsrc(kde_rc, false)
+        assert !parse_kde_kglobalshortcutsrc(kde_rc, true)
+        let kde_rc2 = "[services][emocon-snips.desktop]\n_launch=Meta+V,none,Emocon Snips\n"
+        assert parse_kde_kglobalshortcutsrc(kde_rc2, true)
+
+        // KDE snips desktop entry ownership, refusal on custom edit, and clean uninstall
+        let base = "/tmp/emocon-test-kde-setup"
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        let home = std.path.join(base, "home")
+        let data_root = std.path.join(std.path.join(home, ".local"), "share")
+        let cfg_dir = std.path.join(std.path.join(home, ".config"), "emocon")
+        let tog = "/usr/bin/emocon-toggle"
+        let rk = install_kde_shortcuts_checked(data_root, cfg_dir, tog, true, false)
+        assert rk.ok
+        let snips_d = std.path.join(std.path.join(data_root, "applications"), "emocon-snips.desktop")
+        assert (try { std.sys.Fs.exists(snips_d)? } catch { std.sys.IoError { .. } => false })
+        let _ = try { std.sys.write_text(snips_d, "[Desktop Entry]\nName=Custom\n")? } catch { std.sys.IoError { .. } => () }
+        let rk_fail = install_kde_shortcuts_checked(data_root, cfg_dir, tog, true, false)
+        assert !rk_fail.ok
+        let _ = try { std.sys.write_text(snips_d, build_snips_desktop_entry(tog))? } catch { std.sys.IoError { .. } => () }
+        let rk2 = install_kde_shortcuts_checked(data_root, cfg_dir, tog, true, false)
+        assert rk2.ok
+        let ru = uninstall_user_setup_checked(home, data_root, cfg_dir, false)
+        assert ru.ok
+        assert !(try { std.sys.Fs.exists(snips_d)? } catch { std.sys.IoError { .. } => true })
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

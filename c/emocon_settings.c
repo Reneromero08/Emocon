@@ -15,6 +15,32 @@ static void refresh_hotkey_switch(AppCtx *ctx) {
     emocon_queue_cmd(ctx, "SYS_CHECK_HOTKEY");
 }
 
+static void refresh_autostart_switch(AppCtx *ctx) {
+    if (!ctx || !ctx->sw_autostart) return;
+    ctx->autostart_checked = true;
+    emocon_queue_cmd(ctx, "SYS_CHECK_AUTOSTART");
+}
+
+void emocon_apply_autostart_state(AppCtx *ctx, bool enabled, int keep_bg_opt, const char *status_msg) {
+    if (!ctx) return;
+    bool prev = ctx->syncing_settings;
+    ctx->syncing_settings = true;
+    ctx->start_on_login = enabled;
+    if (ctx->sw_autostart) {
+        gtk_switch_set_active(GTK_SWITCH(ctx->sw_autostart), enabled);
+    }
+    if (keep_bg_opt >= 0) {
+        ctx->keep_in_background = (keep_bg_opt != 0);
+        if (ctx->sw_bg) {
+            gtk_switch_set_active(GTK_SWITCH(ctx->sw_bg), ctx->keep_in_background);
+        }
+    }
+    ctx->syncing_settings = prev;
+    if (status_msg && status_msg[0] && ctx->footer_label) {
+        gtk_label_set_text(GTK_LABEL(ctx->footer_label), status_msg);
+    }
+}
+
 void emocon_apply_hotkey_state(AppCtx *ctx, bool main_bound, bool snips_bound, const char *status_msg) {
     if (!ctx) return;
     bool prev = ctx->syncing_settings;
@@ -78,6 +104,7 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     if (ctx->sw_always_on_top) gtk_switch_set_active(GTK_SWITCH(ctx->sw_always_on_top), ctx->always_on_top);
     if (ctx->sw_snips_hotkey) gtk_switch_set_active(GTK_SWITCH(ctx->sw_snips_hotkey), ctx->snips_hotkey_enabled);
     if (ctx->sw_bg) gtk_switch_set_active(GTK_SWITCH(ctx->sw_bg), ctx->keep_in_background);
+    if (ctx->sw_autostart) gtk_switch_set_active(GTK_SWITCH(ctx->sw_autostart), ctx->start_on_login);
     if (ctx->sw_clipboard) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clipboard), ctx->clipboard_enabled);
     if (ctx->sw_clip_clear_startup) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clip_clear_startup), ctx->clipboard_clear_on_startup);
     if (ctx->sw_clip_auto_gif_url) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clip_auto_gif_url), ctx->clipboard_auto_gif_url);
@@ -182,6 +209,7 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     if (ctx->sw_hotkey) gtk_widget_set_sensitive(ctx->sw_hotkey, rw);
     if (ctx->sw_snips_hotkey) gtk_widget_set_sensitive(ctx->sw_snips_hotkey, rw);
     if (ctx->sw_bg) gtk_widget_set_sensitive(ctx->sw_bg, rw);
+    if (ctx->sw_autostart) gtk_widget_set_sensitive(ctx->sw_autostart, rw);
     if (ctx->sw_clipboard) gtk_widget_set_sensitive(ctx->sw_clipboard, rw);
     if (ctx->sw_clip_clear_startup) gtk_widget_set_sensitive(ctx->sw_clip_clear_startup, rw);
     if (ctx->sw_clip_auto_gif_url) gtk_widget_set_sensitive(ctx->sw_clip_auto_gif_url, rw);
@@ -292,6 +320,16 @@ static void on_sw_bg(GObject *obj, GParamSpec *pspec, gpointer data) {
     ctx->keep_in_background = gtk_switch_get_active(GTK_SWITCH(obj));
     emocon_set_setting(ctx, "keep_in_background", ctx->keep_in_background ? "1" : "0");
 }
+
+#if defined(__linux__) || defined(_WIN32)
+static void on_sw_autostart(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->syncing_settings) return;
+    bool active = gtk_switch_get_active(GTK_SWITCH(obj));
+    emocon_queue_cmdf(ctx, "SYS_SET_AUTOSTART\t%d", active ? 1 : 0);
+}
+#endif
 
 static void on_sw_clipboard(GObject *obj, GParamSpec *pspec, gpointer data) {
     (void)pspec;
@@ -616,8 +654,9 @@ void emocon_show_settings_tab(AppCtx *ctx, const char *tab) {
     emocon_dismiss_action_sheet(ctx);
     gtk_widget_add_css_class(ctx->settings_btn, "active");
     emocon_sync_settings_ui(ctx);
-    if (strcmp(target, "system") == 0 && !ctx->hotkey_checked) {
-        refresh_hotkey_switch(ctx);
+    if (strcmp(target, "system") == 0) {
+        if (!ctx->hotkey_checked) refresh_hotkey_switch(ctx);
+        if (!ctx->autostart_checked) refresh_autostart_switch(ctx);
     }
     update_settings_tab_indicators(ctx);
     if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
@@ -1086,6 +1125,9 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     ctx->sw_snips_hotkey = add_toggle_row(sc_card, "Snips shortcut (Super+V)", "Open Snips & Clipboard directly with Super+V", G_CALLBACK(on_sw_snips_hotkey), ctx);
 #endif
     ctx->sw_bg = add_toggle_row(sc_card, "Keep running in background", "Stay resident in RAM for instant toggle", G_CALLBACK(on_sw_bg), ctx);
+#if defined(__linux__) || defined(_WIN32)
+    ctx->sw_autostart = add_toggle_row(sc_card, "Start in background on login", "Launch silently on sign-in for instant toggle", G_CALLBACK(on_sw_autostart), ctx);
+#endif
 
 #ifdef __linux__
     GtkWidget *srow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);

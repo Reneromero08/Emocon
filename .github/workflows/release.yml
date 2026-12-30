@@ -32,6 +32,7 @@ jobs:
             libadwaita-1-dev \
             libibus-1.0-dev \
             libsoup-3.0-dev \
+            libwayland-dev \
             ibus-data \
             libx11-dev \
             fonts-noto-color-emoji
@@ -246,10 +247,16 @@ jobs:
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dest
           }
 
+      - name: Stage Windows PowerShell installer
+        shell: bash
+        run: cp scripts/install.ps1 install.ps1
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: emocon-windows-x86_64.zip
+          path: |
+            emocon-windows-x86_64.zip
+            install.ps1
 
   publish:
     name: Publish GitHub Release
@@ -272,7 +279,8 @@ jobs:
           test -f emocon-linux-x86_64.deb
           test -f emocon-windows-x86_64.zip
           test -f install.sh
-          sha256sum emocon-* install.sh > SHA256SUMS.txt
+          test -f install.ps1
+          sha256sum emocon-* install.sh install.ps1 > SHA256SUMS.txt
           ls -lh
 
       - name: Publish Release
@@ -283,4 +291,5 @@ jobs:
           files: |
             artifacts/emocon-*
             artifacts/install.sh
+            artifacts/install.ps1
             artifacts/SHA256SUMS.txt

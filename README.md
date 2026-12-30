@@ -15,9 +15,9 @@ Search across everything, press Enter, and get back to typing. Works offline. No
 
 | Platform | Recommended installation | Open Emocon |
 |---|---|---|
-| **Ubuntu / Debian / Mint** | Download `.deb` | `Super+.` on GNOME after setup |
-| **Other Linux desktops** | One-command installer | GNOME shortcut or custom binding |
-| **Windows (`x86_64`)** | Download portable ZIP | `Win+Shift+.` while running |
+| **Ubuntu / Debian / Mint** | Download `.deb` | `Super+.` on GNOME / `Meta+.` on KDE after setup |
+| **Arch / Other Linux desktops** | One-command installer *(or AUR / Flatpak packaging)* | GNOME / KDE auto-setup, or Hyprland / Sway bind |
+| **Windows (`x86_64`)** | PowerShell installer or portable ZIP *(or Winget manifest)* | `Win+Shift+.` while running |
 | **macOS (`arm64`)** | Experimental builds | See compatibility notes below |
 
 > **Try it in 10 seconds**
@@ -71,42 +71,56 @@ Downloads the release-matched installer to a private temporary file, verifies th
 > - **`.deb` package:** `/usr/bin/emocon --quit && /usr/bin/emocon --uninstall-user && sudo apt remove emocon`
 
 <details>
-<summary><strong>Using KDE Plasma, Hyprland, Sway, or XFCE?</strong> (2-line shortcut setup)</summary>
+<summary><strong>Using KDE Plasma, Hyprland, Sway, Arch/AUR, or Flatpak?</strong></summary>
 
-Run the installer above, then bind these two commands in your desktop/WM shortcut settings:
+- **KDE Plasma 6 / 5:** `emocon --setup` installs the launcher and registers **`Meta+.`** (Emocon) and **`Meta+V`** (Snips & Clipboard) automatically via `kwriteconfig6`/`kwriteconfig5` + `kglobalaccel` reload (tracked in `integration.json` and cleaned up on `--uninstall-user`).
+- **Hyprland / Sway / River / Niri / Wayfire (wlroots Wayland):** Emocon includes a native `libwayland-client` `zwp_virtual_keyboard_v1` backend (zero external tools) for direct Unicode typing and automated GIF/image `Ctrl+V` paste! Run `emocon --setup` to install the launcher and print ready-to-paste bindings, or add them directly:
 
-- **Toggle Emocon (`Super+.`):** `~/.local/bin/emocon-toggle` *(or `/usr/bin/emocon-toggle` for `.deb`)*
-- **Open Snips & Clipboard (`Super+V`):** `~/.local/bin/emocon-toggle --snips` *(or `/usr/bin/emocon-toggle --snips` for `.deb`)*
-
-Example for **Hyprland** (`hyprland.conf`):
+Example for **Hyprland** (`~/.config/hypr/hyprland.conf`):
 ```ini
 bind = SUPER, period, exec, ~/.local/bin/emocon-toggle
 bind = SUPER, V, exec, ~/.local/bin/emocon-toggle --snips
 ```
 
-<sub>On desktops without IBus or the GNOME Wayland bridge, Emocon copies your selection to the clipboard and prompts you to press `Ctrl+V`.</sub>
+Example for **Sway** (`~/.config/sway/config`):
+```ini
+bindsym $mod+period exec ~/.local/bin/emocon-toggle
+bindsym $mod+v exec ~/.local/bin/emocon-toggle --snips
+```
+
+- **Arch Linux (AUR) & Flatpak packaging:** Maintained in [`packaging/aur/`](packaging/aur/) (`emocon-bin` `PKGBUILD` + `.SRCINFO`) and [`packaging/flatpak/`](packaging/flatpak/) (`io.github.reneromero08.Emocon.yml` + validated AppStream metainfo). Release checksums are stamped with `scripts/update-packaging.sh`.
+
+<sub>Run `emocon --doctor` on any Linux desktop to verify whether GNOME bridge v2, Wayland virtual-keyboard, IBus, shortcuts, and login autostart are active.</sub>
 
 </details>
 
-### Windows (`x86_64` Portable ZIP)
+### Windows (`x86_64` PowerShell Installer or Portable ZIP)
 
-1. **Install:** Download [**`emocon-windows-x86_64.zip`**](https://github.com/Reneromero08/Emocon/releases/latest/download/emocon-windows-x86_64.zip) and verify its SHA-256 against [`SHA256SUMS.txt`](https://github.com/Reneromero08/Emocon/releases/latest/download/SHA256SUMS.txt). Extract the **entire folder** to a permanent location (keep `emocon-blood.exe`, the included DLLs, and `assets/` + `data/` together; adding to `PATH` is optional).
-2. **Launch:** Double-click **`emocon-blood.exe`**. Press **`Win+Shift+.`** to toggle Emocon while running.
-3. **Check setup:** Open PowerShell in the extracted folder and run `.\emocon-blood.exe --doctor`.
-4. **Upgrade:** Quit Emocon completely (`Ctrl+Q` or `.\emocon-blood.exe --quit`), extract the new release into a fresh folder, and launch it. Your settings, snippets, and GIF Vault are stored separately in Windows user-data directories.
-5. **Uninstall:** Quit Emocon and delete the extracted application folder. Your saved snippets, settings, and GIFs remain safely in `%APPDATA%\emocon\` and `%LOCALAPPDATA%\emocon\` unless you delete them too.
+**One-command zero-admin installer (PowerShell):** Downloads `emocon-windows-x86_64.zip`, verifies its SHA-256 against `SHA256SUMS.txt`, installs to `%LOCALAPPDATA%\Emocon\app`, and creates a Start Menu shortcut:
+
+```powershell
+irm https://github.com/Reneromero08/Emocon/releases/latest/download/install.ps1 | iex
+```
+
+<sub>Or download `install.ps1` first to pass `-Autostart` (silent login startup), `-NoShortcut`, or `-Uninstall` (preserves `%APPDATA%\emocon` & `%LOCALAPPDATA%\emocon` unless `-Purge` is added).</sub>
+
+**Portable ZIP / Winget:**
+1. **Install:** Download [**`emocon-windows-x86_64.zip`**](https://github.com/Reneromero08/Emocon/releases/latest/download/emocon-windows-x86_64.zip) and verify its SHA-256 against [`SHA256SUMS.txt`](https://github.com/Reneromero08/Emocon/releases/latest/download/SHA256SUMS.txt). Extract the **entire folder** to a permanent location (keep `emocon-blood.exe`, the included DLLs, and `assets/` + `data/` together). Winget manifests are tracked in [`packaging/winget/`](packaging/winget/).
+2. **Launch & Start on Login:** Open **Emocon** from the Start Menu or double-click **`emocon-blood.exe`**. Press **`Win+Shift+.`** to toggle Emocon while running, or enable **Settings → System → Start in background on login** (`--background`).
+3. **Check setup:** Run `emocon-blood.exe --doctor` in PowerShell.
+4. **Upgrade / Uninstall:** Re-run the PowerShell installer to upgrade in place, or run `& "$env:LOCALAPPDATA\Emocon\install.ps1" -Uninstall`. Your saved snippets, settings, and GIFs remain safely in `%APPDATA%\emocon\` and `%LOCALAPPDATA%\emocon\`.
 
 <sub>Unsigned Windows builds may show Windows SmartScreen — verify the release SHA-256 checksum above (or build from source) before choosing **More info → Run anyway**.</sub>
 
 ### macOS (`arm64`, experimental)
 
-Experimental builds are attached to [**GitHub Releases**](https://github.com/Reneromero08/Emocon/releases/latest) when the macOS CI runner completes (requires `brew install gtk4 libadwaita libsoup`). Because Apple Silicon delivery is not yet hardware-verified, Emocon defaults to explicit clipboard copy (`Cmd+V`) on macOS.
+Experimental builds are attached to [**GitHub Releases**](https://github.com/Reneromero08/Emocon/releases/latest) when the macOS CI runner completes (requires `brew install gtk4 libadwaita libsoup`). Because Apple Silicon delivery is not yet hardware-verified, Emocon defaults to explicit clipboard copy (`Cmd+V`) on macOS. Run `./emocon-blood --doctor` to inspect Accessibility permission (`AXIsProcessTrusted`), and launch with `EMOCON_MACOS_EXPERIMENTAL_DIRECT=1` after granting Accessibility access to test target-verified CoreGraphics direct insertion.
 
 ---
 
 ## Highlights
 
-- **Direct text insertion on supported desktops** — Inserts emojis, kaomojis, symbols, text snippets, and short clipboard items atomically when the target window is verified (GNOME Wayland v2 bridge, IBus on X11/XWayland, or Win32 `SendInput`), and falls back cleanly to clipboard copy (`Ctrl+V` / `Cmd+V`) otherwise. Direct text insertion leaves your clipboard untouched; image/GIF paste and clipboard fallback temporarily use the clipboard (auto-restoring prior clipboard content when supported and enabled).
+- **Direct text insertion on supported desktops** — Inserts emojis, kaomojis, symbols, text snippets, and short clipboard items atomically when supported (GNOME Wayland v2 bridge, wlroots `zwp_virtual_keyboard_v1` on Hyprland/Sway/River/Niri/Wayfire, IBus on X11/XWayland, or Win32 `SendInput`), and falls back cleanly to clipboard copy (`Ctrl+V` / `Cmd+V`) otherwise. Direct text insertion leaves your clipboard untouched; image/GIF paste and clipboard fallback temporarily use the clipboard (auto-restoring prior clipboard content when supported and enabled).
 - **Search that actually works** — **3,944 Unicode Emoji 17.0** entries (subject to local emoji font coverage) enriched with **5,594 CLDR English annotation keys** and everyday slang (`laugh`, `lmao`, `pray`, `dead`, `lit`, `sob`, `poop`, `100`, `tada`), **fuzzy typo tolerance** (`frie` → 🔥, `shrg` → `¯\_(ツ)_/¯`), **frecency boosting**, **cross-tab unified search** (Emoji + Snips + Saved GIFs + Kaomoji + Symbols), and custom user tags.
 - **Full keyboard flow** — Opens with search focused and cell 0 selected: move with **`Ctrl+Arrows`**, press **`Enter`** to insert & close (clicks stay open for multi-picking; **`Shift+Enter` / `Shift+Click`** inverts close), switch tabs with **`Ctrl+1..5`** / **`Ctrl+Tab`**, reorder snips with **`Ctrl+Shift+↑/↓`**, undo/redo with **`Ctrl+Z` / `Ctrl+Y`**, and view platform shortcuts with **`Ctrl+/`**.
 - **Local-First Animated GIF Vault (Zero API Keys Required)** — Permanent local `.gif` library (`~/.local/share/emocon/gifs/`) with 2-column masonry and 0.0% idle CPU:
@@ -143,6 +157,7 @@ Experimental builds are attached to [**GitHub Releases**](https://github.com/Ren
 emocon --snips                        # Open directly on Snips & Clipboard
 emocon --page gifs                    # Open on emoji|kaomoji|symbols|gifs|snippets
 emocon --query laugh                  # Launch with search prefilled
+emocon --background                   # Start silently in background (for login autostart)
 emocon --doctor [--json]              # Inspect catalog, storage, shortcuts & bridge health
 emocon --doctor --fix [--dry-run]     # Safely repair missing owned launcher or stock GNOME bridge
 emocon --setup [--no-snips-shortcut]  # Configure launcher, .desktop, shortcuts & GNOME bridge
@@ -193,7 +208,10 @@ gnome-extension/               Hot-reloadable GNOME Shell Wayland bridge (v2 tar
 data/                          Unicode Emoji 18.0 table (3,944 rendered entries), CLDR EN (5,594 keys),
                                Kaomoji (470), Symbols (1,273), UNICODE-LICENSE.txt
 install.sh                     Zero-sudo SHA-256-verified Linux installer & uninstaller
+scripts/install.ps1            Zero-admin SHA-256-verified Windows PowerShell installer
 scripts/build-deb.sh           Debian/Ubuntu .deb package builder
+scripts/update-packaging.sh    Release checksum stamper for AUR, Winget & Flatpak
+packaging/                     AUR (emocon-bin), Winget & Flatpak + AppStream manifests
 ```
 
 </details>
@@ -201,7 +219,7 @@ scripts/build-deb.sh           Debian/Ubuntu .deb package builder
 <details>
 <summary><strong>Build from Source &amp; Development</strong></summary>
 
-Requirements: **Blood `0.0.25`** (`~/.blood/bin/blood`), Clang/lld, GTK4 (`libgtk-4-dev`), libadwaita (`libadwaita-1-dev`), IBus (`libibus-1.0-dev`), libsoup-3.0 (`libsoup-3.0-dev`), libX11 (`libx11-dev`), Noto Color Emoji font.
+Requirements: **Blood `0.0.25`** (`~/.blood/bin/blood`), Clang/lld, GTK4 (`libgtk-4-dev`), libadwaita (`libadwaita-1-dev`), IBus (`libibus-1.0-dev`), libsoup-3.0 (`libsoup-3.0-dev`), libwayland (`libwayland-dev`), libX11 (`libx11-dev`), Noto Color Emoji font.
 
 ```bash
 make build-data            # Compile ./emocon-blood (-O2) & generate data/emoji.json

@@ -1,4 +1,5 @@
 #include "emocon_ibus.h"
+#include "emocon_wayland_vk.h"
 
 #include <gio/gio.h>
 #include <glob.h>
@@ -655,7 +656,14 @@ int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) 
     int br = bridge_insert_text_for_target(utf8_text, target_token);
     if (br == 1) return 1;
     if (br < 0) return -1;
-    return ibus_daemon_commit(utf8_text, target_token) ? 1 : 0;
+    if (ibus_daemon_commit(utf8_text, target_token)) return 1;
+    /* On non-GNOME wlroots Wayland compositors (Hyprland, Sway, River, Niri, Wayfire) where
+     * GNOME bridge is confirmed absent (target_token == 0) and IBus is unavailable, type directly
+     * via native libwayland-client zwp_virtual_keyboard_v1! */
+    if (target_token == 0 && getenv("WAYLAND_DISPLAY") && !g_bridge_legacy_detected) {
+        if (emocon_wayland_vk_type_utf8(utf8_text)) return 1;
+    }
+    return 0;
 }
 
 bool emocon_ibus_commit(const char *utf8_text) {
@@ -752,8 +760,16 @@ bool emocon_bridge_focus_last(void) {
 }
 
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
-    if (target_token == 0 || target_token == EMOCON_TARGET_INVALID) return false;
+    if (target_token == EMOCON_TARGET_INVALID) return false;
     if (!getenv("WAYLAND_DISPLAY")) return false;
+    if (target_token == 0) {
+        /* Confirmed non-GNOME Wayland (bridge absent, never legacy): use native wlroots
+         * zwp_virtual_keyboard_v1 Ctrl+V when supported by the compositor. */
+        if (!g_bridge_legacy_detected && emocon_wayland_vk_paste_ctrl_v()) {
+            return true;
+        }
+        return false;
+    }
     GDBusConnection *conn = get_session_bus();
     if (!conn) return false;
     GError *err = NULL;
@@ -772,6 +788,10 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
     if (err) g_error_free(err);
     /* Never fall back to target-unaware legacy PasteClipboard() — leave on clipboard for manual paste. */
     return false;
+}
+
+bool emocon_bridge_wayland_vk_ready(void) {
+    return emocon_wayland_vk_probe();
 }
 
 bool emocon_bridge_paste_clipboard(void) {

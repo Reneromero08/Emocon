@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: Reneromero08.Emocon
+PackageVersion: 2.1.2
+PackageLocale: en-US
+Publisher: Reneromero08
+PublisherUrl: https://github.com/Reneromero08/Emocon
+PublisherSupportUrl: https://github.com/Reneromero08/Emocon/issues
+PackageName: Emocon
+PackageUrl: https://github.com/Reneromero08/Emocon
+License: MIT
+LicenseUrl: https://github.com/Reneromero08/Emocon/blob/main/LICENSE
+ShortDescription: Fast, offline-first emoji, kaomoji, symbol, GIF, snippet, and clipboard picker.
+Description: >-
+  Emocon puts 3,944 Unicode 17.0 emojis, 470 kaomojis, 1,273 symbols, a local-first animated GIF Vault,
+  reusable text and image snippets, and local clipboard history behind one keyboard shortcut (Win+Shift+.).
+  Works offline with zero telemetry and native Win32 Unicode text insertion.
+Moniker: emocon
+Tags:
+  - emoji
+  - gif
+  - snippets
+  - clipboard
+  - kaomoji
+  - unicode
+  - picker
+ReleaseNotesUrl: https://github.com/Reneromero08/Emocon/releases/tag/v2.1.2
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

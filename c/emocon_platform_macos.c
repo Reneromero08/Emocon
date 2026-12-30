@@ -6,6 +6,8 @@
 #include <ApplicationServices/ApplicationServices.h>
 #include <glib.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 void emocon_x11_set_window_states(unsigned long xid, bool above, bool sticky) {
     (void)xid; (void)above; (void)sticky;
@@ -112,11 +114,51 @@ static bool macos_experimental_direct_enabled(void) {
     return strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "TRUE") == 0;
 }
 
+/* Return the immutable CoreGraphics CGWindowID of the frontmost normal-layer on-screen window
+ * belonging to another process (0 if none found). Used to fail closed when target focus shifts. */
+static uint64_t macos_frontmost_other_window_id(void) {
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID);
+    if (!list) return 0;
+    pid_t self_pid = getpid();
+    CFIndex n = CFArrayGetCount(list);
+    uint64_t found = 0;
+    for (CFIndex i = 0; i < n; i++) {
+        CFDictionaryRef d = (CFDictionaryRef)CFArrayGetValueAtIndex(list, i);
+        if (!d || CFGetTypeID(d) != CFDictionaryGetTypeID()) continue;
+        CFNumberRef layer_ref = (CFNumberRef)CFDictionaryGetValue(d, kCGWindowLayer);
+        int layer = 0;
+        if (!layer_ref || !CFNumberGetValue(layer_ref, kCFNumberIntType, &layer) || layer != 0) {
+            continue;
+        }
+        CFNumberRef pid_ref = (CFNumberRef)CFDictionaryGetValue(d, kCGWindowOwnerPID);
+        int64_t owner_pid = 0;
+        if (!pid_ref || !CFNumberGetValue(pid_ref, kCFNumberSInt64Type, &owner_pid)) {
+            continue;
+        }
+        if ((pid_t)owner_pid == self_pid) continue;
+        CFNumberRef wid_ref = (CFNumberRef)CFDictionaryGetValue(d, kCGWindowNumber);
+        int64_t wid = 0;
+        if (wid_ref && CFNumberGetValue(wid_ref, kCFNumberSInt64Type, &wid) && wid > 0) {
+            found = (uint64_t)wid;
+            break;
+        }
+    }
+    CFRelease(list);
+    return found;
+}
+
 int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
+    if (!utf8_text || !*utf8_text) return 0;
     if (target_token == EMOCON_TARGET_INVALID) return -1;
-    /* macOS lacks verified immutable destination tracking; prefer explicit clipboard (Cmd+V)
-     * delivery by default unless user explicitly opts in with EMOCON_MACOS_EXPERIMENTAL_DIRECT=1. */
+    /* macOS direct insertion remains opt-in behind EMOCON_MACOS_EXPERIMENTAL_DIRECT=1 until
+     * hardware-verified; when enabled, verify the frontmost window still matches target_token! */
     if (!macos_experimental_direct_enabled()) return 0;
+    if (target_token != 0) {
+        uint64_t cur = macos_frontmost_other_window_id();
+        if (cur == 0 || cur != target_token) return -1;
+    }
     return emocon_ibus_commit(utf8_text) ? 1 : 0;
 }
 
@@ -125,11 +167,13 @@ bool emocon_ibus_has_pending(void) { return false; }
 void emocon_ibus_restore_sync(void) {}
 
 uint64_t emocon_bridge_capture_target(void) {
-    return 0;
+    uint64_t wid = macos_frontmost_other_window_id();
+    return (wid != 0) ? wid : EMOCON_TARGET_INVALID;
 }
 
 uint64_t emocon_bridge_peek_target(void) {
-    return 0;
+    uint64_t wid = macos_frontmost_other_window_id();
+    return (wid != 0) ? wid : EMOCON_TARGET_INVALID;
 }
 
 uint64_t emocon_bridge_capture_online_target(void) {
@@ -144,6 +188,10 @@ bool emocon_bridge_focus_last(void) {
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
     if (target_token == EMOCON_TARGET_INVALID) return false;
     if (!macos_experimental_direct_enabled()) return false;
+    if (target_token != 0) {
+        uint64_t cur = macos_frontmost_other_window_id();
+        if (cur == 0 || cur != target_token) return false;
+    }
     return emocon_bridge_paste_clipboard();
 }
 
@@ -171,11 +219,31 @@ bool emocon_bridge_is_legacy(void) {
     return false;
 }
 
+bool emocon_bridge_wayland_vk_ready(void) {
+    return false;
+}
+
 int emocon_bridge_hotkey_status(void) {
     return 0;
 }
 
 bool emocon_bridge_get_pointer_monitor(int *px, int *py, int *mx, int *my, int *mw, int *mh) {
-    (void)px; (void)py; (void)mx; (void)my; (void)mw; (void)mh;
-    return false;
+    CGEventRef ev = CGEventCreate(NULL);
+    if (!ev) return false;
+    CGPoint pt = CGEventGetLocation(ev);
+    CFRelease(ev);
+    CGDirectDisplayID did = 0;
+    uint32_t count = 0;
+    if (CGGetDisplaysWithPoint(pt, 1, &did, &count) != kCGErrorSuccess || count == 0) {
+        did = CGMainDisplayID();
+    }
+    CGRect bounds = CGDisplayBounds(did);
+    if (bounds.size.width <= 0 || bounds.size.height <= 0) return false;
+    if (px) *px = (int)pt.x;
+    if (py) *py = (int)pt.y;
+    if (mx) *mx = (int)bounds.origin.x;
+    if (my) *my = (int)bounds.origin.y;
+    if (mw) *mw = (int)bounds.size.width;
+    if (mh) *mh = (int)bounds.size.height;
+    return true;
 }

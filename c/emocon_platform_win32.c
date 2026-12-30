@@ -56,11 +56,12 @@ static DWORD WINAPI emocon_win32_hotkey_thread(LPVOID param) {
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         HWND self_hwnd = load_emocon_hwnd();
-        if (msg.message == WM_HOTKEY && msg.wParam == 1 && self_hwnd && IsWindow(self_hwnd)) {
+        if (msg.message == WM_HOTKEY && msg.wParam == 1) {
             /* NEVER hide or foreground windows off-thread! Capture foreground target if currently
-             * hidden, then route the toggle cleanly through GTK's main loop via EmoconWakeEvent so
-             * hide_window_to_bg() invalidates show_generation and pending operations properly. */
-            if (!IsWindowVisible(self_hwnd)) {
+             * hidden (or not yet realized after --background launch), then route the toggle cleanly
+             * through GTK's main loop via EmoconWakeEvent so hide_window_to_bg() invalidates
+             * show_generation and pending operations properly. */
+            if (!self_hwnd || !IsWindow(self_hwnd) || !IsWindowVisible(self_hwnd)) {
                 HWND fg = GetForegroundWindow();
                 if (fg && fg != self_hwnd) store_target_hwnd(fg);
             }
@@ -326,6 +327,10 @@ bool emocon_bridge_paste_clipboard(void) {
 }
 
 bool emocon_bridge_is_legacy(void) {
+    return false;
+}
+
+bool emocon_bridge_wayland_vk_ready(void) {
     return false;
 }
 

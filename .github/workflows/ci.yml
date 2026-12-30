@@ -39,6 +39,7 @@ jobs:
             libadwaita-1-dev \
             libibus-1.0-dev \
             libsoup-3.0-dev \
+            libwayland-dev \
             ibus-data \
             libx11-dev \
             xvfb \
@@ -78,8 +79,8 @@ jobs:
       - name: Run C syntax & warning check
         run: |
           clang -fsyntax-only -Wall -Wextra -Wshadow -Wformat=2 -Werror=unused-function \
-            $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0 libsoup-3.0 libpng) -Ic \
-            c/emocon_x11.c c/emocon_ibus.c c/emocon_draw.c c/emocon_gif.c c/emocon_sheet.c \
+            $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0 libsoup-3.0 libpng wayland-client) -Ic \
+            c/emocon_x11.c c/emocon_wayland_vk.c c/emocon_ibus.c c/emocon_draw.c c/emocon_gif.c c/emocon_sheet.c \
             c/emocon_settings.c c/emocon_placement.c c/emocon_host.c
 
       - name: Type-check Blood
@@ -125,6 +126,7 @@ jobs:
           unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME
           bash -n install.sh
           bash -n scripts/build-deb.sh
+          bash -n scripts/update-packaging.sh
           T_HOME="$(mktemp -d)"
           T_RUN="$(mktemp -d)"
           trap 'rm -rf "$T_HOME" "$T_RUN"' EXIT
@@ -409,6 +411,14 @@ jobs:
             HOME="$H" DISPLAY="$DISP_NUM" GDK_BACKEND=x11 GSK_RENDERER=cairo EMOCON_NO_GSETTINGS=1 ./emocon-blood --page gifs
             HOME="$H" EMOCON_NO_GSETTINGS=1 ./emocon-blood --quit | grep -q "stopped"
             wait "$P1"
+            # Silent --background startup + duplicate --background no-op + wake via D-Bus + clean --quit
+            HOME="$H" DISPLAY="$DISP_NUM" GDK_BACKEND=x11 GSK_RENDERER=cairo EMOCON_NO_GSETTINGS=1 ./emocon-blood --background >/dev/null 2>&1 &
+            P2=$!
+            sleep 1.0
+            HOME="$H" DISPLAY="$DISP_NUM" GDK_BACKEND=x11 GSK_RENDERER=cairo EMOCON_NO_GSETTINGS=1 ./emocon-blood --background
+            HOME="$H" DISPLAY="$DISP_NUM" GDK_BACKEND=x11 GSK_RENDERER=cairo EMOCON_NO_GSETTINGS=1 ./emocon-blood --query fire
+            HOME="$H" EMOCON_NO_GSETTINGS=1 ./emocon-blood --quit | grep -q "stopped"
+            wait "$P2"
           '
           kill "$XPID" 2>/dev/null || true
           rm -f "$F_DISP"
@@ -444,9 +454,10 @@ jobs:
             }
             return g_bus_obj;
           }
+          static gboolean g_ibus_connected = TRUE;
           void __wrap_ibus_init(void) {}
           IBusBus *__wrap_ibus_bus_new(void) { return g_object_ref(make_fake_bus()); }
-          gboolean __wrap_ibus_bus_is_connected(IBusBus *b) { return b != NULL; }
+          gboolean __wrap_ibus_bus_is_connected(IBusBus *b) { return b != NULL && g_ibus_connected; }
           GDBusConnection *__wrap_ibus_bus_get_connection(IBusBus *b) { (void)b; if (!g_conn_obj) g_conn_obj = g_object_new(G_TYPE_OBJECT, NULL); return (GDBusConnection *)g_conn_obj; }
           IBusFactory *__wrap_ibus_factory_new(GDBusConnection *c) { (void)c; return (IBusFactory *)g_object_new(G_TYPE_OBJECT, NULL); }
           IBusEngine *__wrap_ibus_engine_new(const gchar *n, const gchar *p, GDBusConnection *c) { (void)n;(void)p;(void)c; return (IBusEngine *)g_object_new(G_TYPE_OBJECT, NULL); }
@@ -467,14 +478,19 @@ jobs:
           gboolean __wrap_ibus_bus_set_global_engine(IBusBus *b, const gchar *e) { (void)b; g_set_sync++; snprintf(g_last_sync, sizeof(g_last_sync), "%s", e ? e : ""); return TRUE; }
           void __wrap_ibus_engine_commit_text(IBusEngine *e, IBusText *t) { (void)e; g_commits++; snprintf(g_last_commit, sizeof(g_last_commit), "%s", ibus_text_get_text(t)); }
           static int g_bridge_rc = 0;
-          static int g_bridge_mode = 0; /* 0=normal, 1=timeout, 2=legacy_true */
+          static int g_bridge_mode = 0; /* 0=normal, 1=timeout, 2=legacy_true, 3=absent */
           static gboolean g_verify_active = TRUE;
           static gboolean g_bus_fail = FALSE;
+          static int g_vk_types = 0, g_vk_pastes = 0;
+          static char g_last_vk_type[256] = {0};
+          bool __wrap_emocon_wayland_vk_type_utf8(const char *t) { g_vk_types++; snprintf(g_last_vk_type, sizeof(g_last_vk_type), "%s", t ? t : ""); return true; }
+          bool __wrap_emocon_wayland_vk_paste_ctrl_v(void) { g_vk_pastes++; return true; }
           GVariant *__wrap_g_dbus_connection_call_sync(GDBusConnection *c, const gchar *b, const gchar *p, const gchar *i, const gchar *m, GVariant *pa, const GVariantType *rt, GDBusCallFlags f, gint t, GCancellable *ca, GError **e) {
             (void)c;(void)b;(void)p;(void)i;(void)pa;(void)rt;(void)f;(void)t;(void)ca;
             if (m && strcmp(m, "InsertTextForTarget") == 0) {
               if (g_bridge_mode == 1) { g_set_error(e, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "timeout"); return NULL; }
               if (g_bridge_mode == 2) { g_set_error(e, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD, "legacy"); return NULL; }
+              if (g_bridge_mode == 3) { g_set_error(e, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN, "absent"); return NULL; }
               return g_variant_new("(i)", (gint32)g_bridge_rc);
             }
             if (m && strcmp(m, "InsertTextV2") == 0) {
@@ -484,6 +500,7 @@ jobs:
             if (m && strcmp(m, "CaptureAndFocusTarget") == 0) {
               if (g_bridge_mode == 1) { g_set_error(e, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "timeout"); return NULL; }
               if (g_bridge_mode == 2) { g_set_error(e, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD, "legacy"); return NULL; }
+              if (g_bridge_mode == 3) { g_set_error(e, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN, "absent"); return NULL; }
               return g_variant_new("(t)", (guint64)0);
             }
             if (m && strcmp(m, "FocusLastWindow") == 0) {
@@ -587,12 +604,13 @@ jobs:
             assert(!emocon_bridge_paste_clipboard_for_target(42));
             assert(emocon_bridge_is_legacy());
             assert(g_set_async == prev_async && g_commits == prev_commits);
-            /* 6b. Session-bus acquisition failure on Wayland MUST fail closed with 0 IBus commits! */
+            /* 6b. Session-bus acquisition failure on Wayland MUST fail closed with 0 IBus & 0 Wayland VK commits! */
             g_bus_fail = TRUE;
             assert(emocon_bridge_capture_target() == EMOCON_TARGET_INVALID);
             assert(emocon_ibus_commit_for_target("bus-fail-secret", 42) == -1);
             assert(!emocon_bridge_paste_clipboard_for_target(42));
             assert(g_set_async == prev_async && g_commits == prev_commits);
+            assert(g_vk_types == 0 && g_vk_pastes == 0);
             g_bus_fail = FALSE;
             /* 7. Verified XWayland fallback (InsertTextForTarget=0), focus changes to B before engine enable -> 0 IBus commits! */
             g_bridge_mode = 0; g_bridge_rc = 0; g_verify_active = FALSE;
@@ -602,6 +620,16 @@ jobs:
             g_enable_cb(eng);
             assert(g_commits == prev_commits);
             assert(g_fails == fails_before + 1 && strcmp(g_last_fail, "xwayland-retargeted") == 0);
+            assert(g_vk_types == 0 && g_vk_pastes == 0);
+            /* 7b. Confirmed non-GNOME wlroots Wayland (bridge SERVICE_UNKNOWN + no IBus) uses zwp_virtual_keyboard_v1! */
+            g_bridge_mode = 3;
+            g_ibus_connected = FALSE;
+            assert(emocon_bridge_capture_target() == 0);
+            assert(emocon_ibus_commit_for_target("wlroots-direct-🎉", 0) == 1);
+            assert(g_vk_types == 1 && strcmp(g_last_vk_type, "wlroots-direct-🎉") == 0);
+            assert(emocon_bridge_paste_clipboard_for_target(0));
+            assert(g_vk_pastes == 1);
+            g_ibus_connected = TRUE;
             /* 8. Production emocon_bridge_capture_online_target() on native X11 returns EMOCON_TARGET_INVALID -> 0 IBus commits! */
             unsetenv("WAYLAND_DISPLAY");
             assert(emocon_bridge_peek_target() == 0);
@@ -609,22 +637,22 @@ jobs:
             assert(x11_online_tok == EMOCON_TARGET_INVALID);
             assert(emocon_ibus_commit_for_target("https://example.invalid/x11-gif.gif", x11_online_tok) == -1);
             assert(g_commits == prev_commits);
-            printf("ok: IBus nested GlobalEngine + bus-fail + legacy-fail-closed + X11-online-invalid + overlapping restore + async target check verified\n");
+            printf("ok: IBus nested GlobalEngine + bus-fail + legacy-fail-closed + wlroots-VK + X11-online-invalid + overlapping restore + async target check verified\n");
             return 0;
           }
           EOF
-          clang -Wall -Wextra -Wno-unused-parameter -I c $(pkg-config --cflags ibus-1.0 gio-2.0) \
-            "$T_ACC/test_ibus.c" c/emocon_ibus.c -o "$T_ACC/test_ibus" \
-            $(pkg-config --libs ibus-1.0 gio-2.0) \
-            -Wl,--wrap=ibus_init,--wrap=ibus_bus_new,--wrap=ibus_bus_is_connected,--wrap=ibus_bus_get_connection,--wrap=ibus_factory_new,--wrap=ibus_engine_new,--wrap=ibus_bus_register_component,--wrap=ibus_bus_request_name,--wrap=g_signal_connect_data,--wrap=g_timeout_add,--wrap=g_source_remove,--wrap=ibus_bus_set_global_engine_async,--wrap=ibus_bus_set_global_engine_async_finish,--wrap=ibus_bus_set_global_engine,--wrap=ibus_engine_commit_text,--wrap=g_dbus_connection_call_sync,--wrap=g_bus_get_sync,--wrap=g_dbus_connection_is_closed
+          clang -Wall -Wextra -Wno-unused-parameter -I c $(pkg-config --cflags ibus-1.0 gio-2.0 wayland-client) \
+            "$T_ACC/test_ibus.c" c/emocon_ibus.c c/emocon_wayland_vk.c -o "$T_ACC/test_ibus" \
+            $(pkg-config --libs ibus-1.0 gio-2.0 wayland-client) \
+            -Wl,--wrap=ibus_init,--wrap=ibus_bus_new,--wrap=ibus_bus_is_connected,--wrap=ibus_bus_get_connection,--wrap=ibus_factory_new,--wrap=ibus_engine_new,--wrap=ibus_bus_register_component,--wrap=ibus_bus_request_name,--wrap=g_signal_connect_data,--wrap=g_timeout_add,--wrap=g_source_remove,--wrap=ibus_bus_set_global_engine_async,--wrap=ibus_bus_set_global_engine_async_finish,--wrap=ibus_bus_set_global_engine,--wrap=ibus_engine_commit_text,--wrap=g_dbus_connection_call_sync,--wrap=g_bus_get_sync,--wrap=g_dbus_connection_is_closed,--wrap=emocon_wayland_vk_type_utf8,--wrap=emocon_wayland_vk_paste_ctrl_v
           G_DEBUG=fatal-warnings "$T_ACC/test_ibus"
           # Production-C 16-case tracked-response + lossless command transport + KV dir + INDEX_HEALTH + libpng suite (G_DEBUG=fatal-warnings)
           clang -DG_DISABLE_CAST_CHECKS -Wall -Wextra -Wno-unused-parameter -I c \
-            $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0 libsoup-3.0 libpng) \
+            $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0 libsoup-3.0 libpng wayland-client) \
             tests/test_c_protocol.c c/emocon_host.c c/emocon_gif.c c/emocon_draw.c c/emocon_sheet.c \
-            c/emocon_settings.c c/emocon_placement.c c/emocon_x11.c c/emocon_ibus.c \
+            c/emocon_settings.c c/emocon_placement.c c/emocon_x11.c c/emocon_wayland_vk.c c/emocon_ibus.c \
             -o "$T_ACC/test_c_protocol" \
-            $(pkg-config --libs gtk4 libadwaita-1 ibus-1.0 libsoup-3.0 libpng) -lX11 -lm \
+            $(pkg-config --libs gtk4 libadwaita-1 ibus-1.0 libsoup-3.0 libpng wayland-client) -lX11 -lm \
             -Wl,--wrap=gtk_widget_get_visible,--wrap=gtk_window_is_active,--wrap=gdk_display_get_default,--wrap=emocon_deliver_gif_file_for_target,--wrap=emocon_ibus_commit_for_target
           G_DEBUG=fatal-warnings "$T_ACC/test_c_protocol"
           # Historical Git tag bridge & legacy SHA-256 allowlist verification + 1-byte mutation guard
@@ -884,7 +912,12 @@ jobs:
 
       - name: Verify macOS doctor & selftest against canonical catalog
         run: |
-          ./emocon-blood --doctor --json | grep -q '"catalog_ok":true'
+          ./emocon-blood --version | grep -q '^Emocon '
+          ./emocon-blood --doctor
+          DOC="$(./emocon-blood --doctor --json)"
+          printf '%s\n' "$DOC" | grep -q '"catalog_ok":true'
+          printf '%s\n' "$DOC" | grep -q '"accessibility_granted":'
+          printf '%s\n' "$DOC" | grep -q '"autostart_enabled":'
           EMOCON_SELFTEST=1 ./emocon-blood --selftest --query laugh | grep -q '"result_count":[1-9]'
 
   windows:
@@ -1003,3 +1036,36 @@ jobs:
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dest, $destV2
           }
           Write-Host "ok: clean-PATH Windows ZIP extraction, non-ASCII dir, upgrade & user-data preservation verified!"
+
+          # Smoke-test scripts/install.ps1: tampered SHA-256 fail-closed, valid install + Start Menu shortcut, and clean uninstall preserving user data!
+          $psInst = (Resolve-Path "scripts\install.ps1").Path
+          $psDir = "C:\Temp\EmoconPsInstall"
+          $sumsGood = "C:\Temp\SHA256SUMS.good.txt"
+          $sumsBad = "C:\Temp\SHA256SUMS.bad.txt"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $psDir, $sumsGood, $sumsBad
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+          "$zipHash  emocon-windows-x86_64.zip" | Set-Content -Encoding ASCII $sumsGood
+          "0000000000000000000000000000000000000000000000000000000000000000  emocon-windows-x86_64.zip" | Set-Content -Encoding ASCII $sumsBad
+          $tamperedOk = $false
+          try {
+            & $psInst -InstallDir $psDir -LocalZip $zipPath -LocalSums $sumsBad
+            $tamperedOk = $true
+          } catch {
+            Write-Host "ok: tampered SHA-256 rejected cleanly: $_"
+          }
+          if ($tamperedOk) { throw "FAIL: install.ps1 accepted tampered SHA-256!" }
+          if (Test-Path $psDir) { throw "FAIL: tampered install left behind $psDir!" }
+          & $psInst -InstallDir $psDir -LocalZip $zipPath -LocalSums $sumsGood
+          $psExe = Join-Path $psDir "app\emocon-blood.exe"
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Emocon.lnk"
+          if (-not (Test-Path $psExe)) { throw "FAIL: missing installed emocon-blood.exe" }
+          if (-not (Test-Path $lnk)) { throw "FAIL: missing Start Menu shortcut $lnk" }
+          $psDoc = & $psExe --doctor --json
+          if ($LASTEXITCODE -ne 0 -or $psDoc -notmatch '"catalog_ok":true' -or $psDoc -notmatch '"autostart_enabled":') { throw "Bad install.ps1 doctor: $psDoc" }
+          & (Join-Path $psDir "install.ps1") -InstallDir $psDir -Uninstall
+          if (Test-Path $psExe) { throw "FAIL: uninstall left behind $psExe" }
+          if (Test-Path $lnk) { throw "FAIL: uninstall left behind Start Menu shortcut $lnk" }
+          $savedAfter = Get-Content -Raw (Join-Path $cfgDir "config.json")
+          if ($savedAfter -notmatch 'WinKeep') { throw "FAIL: install.ps1 -Uninstall deleted user config!" }
+          Remove-Item -Force -ErrorAction SilentlyContinue $sumsGood, $sumsBad
+          Write-Host "ok: scripts/install.ps1 SHA-256 verification, Start Menu shortcut & uninstall preservation verified!"

@@ -18,6 +18,7 @@ extern service EmoconHost {
     fn try_activate_existing(arg: [u8]) -> u64 = "emocon_host_try_activate_existing";
     fn check_bridge_ready() -> u64 = "emocon_host_check_bridge_ready";
     fn check_ibus_ready() -> u64 = "emocon_host_check_ibus_ready";
+    fn check_wayland_vk_ready() -> u64 = "emocon_host_check_wayland_vk_ready";
     fn hotkey_status() -> u64 = "emocon_host_hotkey_status";
     fn platform_id() -> u64 = "emocon_host_platform_id";
     fn verify_png(data: [u8]) -> u64 = "emocon_host_verify_png";
@@ -337,6 +338,7 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("close_on_enter="); b.push_str(if cfg.close_on_enter { "1\n" } else { "0\n" })
     b.push_str("always_on_top="); b.push_str(if cfg.always_on_top { "1\n" } else { "0\n" })
     b.push_str("keep_in_background="); b.push_str(if cfg.keep_in_background { "1\n" } else { "0\n" })
+    b.push_str("start_on_login="); b.push_str(if cfg.start_on_login { "1\n" } else { "0\n" })
     b.push_str("snips_hotkey_enabled="); b.push_str(if cfg.snips_hotkey_enabled { "1\n" } else { "0\n" })
     b.push_str("clipboard_enabled="); b.push_str(if cfg.clipboard_enabled { "1\n" } else { "0\n" })
     b.push_str("clipboard_clear_on_startup="); b.push_str(if cfg.clipboard_clear_on_startup { "1\n" } else { "0\n" })
@@ -3098,6 +3100,63 @@ pub fn dispatch_host_cmd_checked(
         }
         let msg = install_gnome_bridge_for_exe(exe_dir)
         return reply_str("STATUS", msg)
+    }
+    if raw == "SYS_CHECK_AUTOSTART" {
+        let plat_id = EmoconHost.platform_id()
+        let on = if no_gsettings && plat_id == 1 {
+            cfg.start_on_login
+        } else {
+            is_autostart_enabled(plat_id)
+        }
+        return reply_str("AUTOSTART_STATE", if on { "1" } else { "0" })
+    }
+    if raw.starts_with("SYS_SET_AUTOSTART\t") {
+        let plat_id = EmoconHost.platform_id()
+        let cur_on = if no_gsettings && plat_id == 1 { cfg.start_on_login } else { is_autostart_enabled(plat_id) }
+        if undo_st.config_read_only {
+            let resp = if cur_on { "1\t" } else { "0\t" }
+            resp.push(if cfg.keep_in_background { "1\t" } else { "0\t" })
+            resp.push("Read-only recovery mode: fix, import a backup, or reset damaged settings first")
+            return reply_str("AUTOSTART_STATUS", resp)
+        }
+        let parts = raw.split("\t")
+        let enable = (parts.len() >= 2 && parts[1] == "1")
+        let prev_auto = cfg.start_on_login
+        let prev_bg = cfg.keep_in_background
+        let os_res = if no_gsettings && plat_id == 1 {
+            SysResult {
+                ok: true,
+                msg: if enable { "Start in background on login enabled ✓" } else { "Start in background on login disabled" },
+            }
+        } else {
+            set_autostart_for_exe_checked(plat_id, exe_dir, enable)
+        }
+        if !os_res.ok {
+            let now_on = if no_gsettings && plat_id == 1 { prev_auto } else { is_autostart_enabled(plat_id) }
+            let resp = if now_on { "1\t" } else { "0\t" }
+            resp.push(if cfg.keep_in_background { "1\t" } else { "0\t" })
+            resp.push(os_res.msg)
+            return reply_str("AUTOSTART_STATUS", resp)
+        }
+        cfg.start_on_login = enable
+        if enable {
+            cfg.keep_in_background = true
+        }
+        if !persist_config_ok(cfg, cfg_path, undo_st) {
+            if !(no_gsettings && plat_id == 1) {
+                let _ = set_autostart_for_exe_checked(plat_id, exe_dir, prev_auto)
+            }
+            cfg.start_on_login = prev_auto
+            cfg.keep_in_background = prev_bg
+            let resp = if prev_auto { "1\t" } else { "0\t" }
+            resp.push(if prev_bg { "1\t" } else { "0\t" })
+            resp.push("Couldn't save login autostart setting")
+            return reply_str("AUTOSTART_STATUS", resp)
+        }
+        let resp = if enable { "1\t" } else { "0\t" }
+        resp.push(if cfg.keep_in_background { "1\t" } else { "0\t" })
+        resp.push(os_res.msg)
+        return reply_str("AUTOSTART_STATUS", resp)
     }
     handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, raw)
 }

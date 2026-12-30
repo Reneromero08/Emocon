@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+# Stamp real release InstallerSha256 before submitting to microsoft/winget-pkgs with:
+#   scripts/update-packaging.sh <version> <SHA256SUMS.txt>
+PackageIdentifier: Reneromero08.Emocon
+PackageVersion: 2.1.2
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: emocon/emocon-blood.exe
+    PortableCommandAlias: emocon
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Reneromero08/Emocon/releases/download/v2.1.2/emocon-windows-x86_64.zip
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: installer
+ManifestVersion: 1.6.0

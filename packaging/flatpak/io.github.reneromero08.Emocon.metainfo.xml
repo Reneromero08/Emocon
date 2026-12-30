@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.reneromero08.Emocon</id>
+  <name>Emocon</name>
+  <summary>Fast emoji, kaomoji, symbol, GIF, snippet, and clipboard picker</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.reneromero08">
+    <name>Reneromero08</name>
+  </developer>
+  <description>
+    <p>
+      Emocon brings 3,944 Unicode 17.0 emojis, 470 kaomojis, 1,273 symbols, a local-first animated GIF Vault,
+      reusable text and image snippets, and local clipboard history together behind one keyboard shortcut.
+    </p>
+    <p>
+      Built with a Blood core and native GTK4/libadwaita interface, Emocon runs completely offline by default
+      with zero telemetry and no account required.
+    </p>
+    <ul>
+      <li>Fuzzy search across Emoji, Kaomoji, Symbols, Snips, and Saved GIFs with frecency ranking</li>
+      <li>Direct text insertion on supported desktops (GNOME Wayland bridge, wlroots virtual-keyboard, IBus)</li>
+      <li>Local-first animated GIF Vault with drag-and-drop and optional KLIPY/GIPHY search</li>
+      <li>Full skin-tone support, custom tags, drag-to-reorder snippets, and 25-item Trash with Undo/Redo</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.reneromero08.Emocon.desktop</launchable>
+  <url type="homepage">https://github.com/Reneromero08/Emocon</url>
+  <url type="bugtracker">https://github.com/Reneromero08/Emocon/issues</url>
+  <url type="vcs-browser">https://github.com/Reneromero08/Emocon</url>
+  <content_rating type="oars-1.1" />
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>emoji</keyword>
+    <keyword>kaomoji</keyword>
+    <keyword>symbol</keyword>
+    <keyword>gif</keyword>
+    <keyword>snippet</keyword>
+    <keyword>clipboard</keyword>
+  </keywords>
+  <releases>
+    <release version="2.1.2" date="2026-12-29">
+      <description>
+        <p>First-run onboarding polish, login autostart toggle, wlroots Wayland direct paste, KDE/Hyprland/Sway setup helpers, and Windows/AUR/Winget/Flatpak packaging.</p>
+      </description>
+    </release>
+  </releases>
+</component>

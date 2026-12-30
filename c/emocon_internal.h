@@ -54,6 +54,7 @@ void emocon_host_close(uint64_t handle);
 uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len);
 uint64_t emocon_host_check_bridge_ready(void);
 uint64_t emocon_host_check_ibus_ready(void);
+uint64_t emocon_host_check_wayland_vk_ready(void);
 uint64_t emocon_host_platform_id(void);
 
 extern const char *EMOJI_CATS[6];
@@ -88,6 +89,8 @@ typedef struct {
     guint edit_debounce_id;
     guint clip_suppress_id;
     guint post_paste_close_id;
+    guint wl_paste_id;
+    uint64_t wl_paste_gen;
     guint activate_map_id;
     guint reinforce_pos_id;
     guint remap_focus_id;
@@ -189,6 +192,7 @@ typedef struct {
     GtkWidget *place_desc_label;
     char settings_tab[16];
     bool hotkey_checked;
+    bool autostart_checked;
     GtkWidget *theme_btns[3];
     GtkWidget *density_btns[3];
     GtkWidget *accent_btns[5];
@@ -201,6 +205,7 @@ typedef struct {
     GtkWidget *sw_hotkey;
     GtkWidget *sw_snips_hotkey;
     GtkWidget *sw_bg;
+    GtkWidget *sw_autostart;
     GtkWidget *sw_clipboard;
     GtkWidget *sw_clip_clear_startup;
     GtkWidget *sw_clip_auto_gif_url;
@@ -259,6 +264,8 @@ typedef struct {
     bool suppress_search_changed;
     bool always_on_top;
     bool keep_in_background;
+    bool start_on_login;
+    bool start_hidden;
     bool snips_hotkey_enabled;
     bool clipboard_enabled;
     bool clipboard_clear_on_startup;
@@ -424,6 +431,7 @@ void emocon_gif_cleanup(AppCtx *ctx);
 /* Settings view (4 top tabs, lazy-built) (emocon_settings.c) */
 void emocon_sync_settings_ui(AppCtx *ctx);
 void emocon_apply_hotkey_state(AppCtx *ctx, bool main_bound, bool snips_bound, const char *status_msg);
+void emocon_apply_autostart_state(AppCtx *ctx, bool enabled, int keep_bg_opt, const char *status_msg);
 void emocon_show_settings(AppCtx *ctx);
 void emocon_show_settings_tab(AppCtx *ctx, const char *tab);
 void emocon_step_settings_tab(AppCtx *ctx, int dir);

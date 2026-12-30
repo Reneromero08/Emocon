@@ -32,6 +32,9 @@ struct DoctorOut {
     bridge_paste_ready: bool
     bridge_status: str
     ibus_ready: bool
+    wayland_vk_ready: bool
+    autostart_enabled: bool
+    accessibility_granted: bool
     text_delivery: str
     gif_delivery: str
     main_shortcut_bound: bool
@@ -245,6 +248,7 @@ pub fn main() -> u8 {
         let no_snips_shortcut = false
         let json_out = false
         let send_quit = false
+        let start_background = false
         let quit_dir_requested = false
         let quit_dir = ""
         let explicit_page = false
@@ -285,6 +289,8 @@ pub fn main() -> u8 {
                 json_out = true
             } else if a == "--quit" {
                 send_quit = true
+            } else if a == "--background" || a == "--start-hidden" {
+                start_background = true
             } else if a == "--quit-dir" {
                 send_quit = true
                 quit_dir_requested = true
@@ -323,6 +329,7 @@ pub fn main() -> u8 {
             help.push("  --snips                 Open directly on the Snips & Clipboard tab\n")
             help.push("  --page <tab>            Open on emoji|kaomoji|symbols|gifs|snippets\n")
             help.push("  --query <text>          Prefill search box\n")
+            help.push("  --background            Start silently in the background (for login autostart)\n")
             help.push("  --doctor [--json]       Check runtime, catalog, storage, shortcuts & GNOME bridge\n")
             help.push("  --doctor --fix [--dry-run] Safely repair missing owned launcher or stock GNOME bridge\n")
             help.push("  --setup                 Install launcher, .desktop entry, shortcuts & GNOME bridge\n")
@@ -439,7 +446,8 @@ pub fn main() -> u8 {
             }
             let desk_s = if plat_id == 1 { "Windows" } else if plat_id == 2 { "macOS" } else { std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "" }
             let sess_t = if plat_id == 1 { "win32" } else if plat_id == 2 { "quartz" } else { std.sys.Env.var("XDG_SESSION_TYPE") ?? "" }
-            let gnome_s = (plat_id == 0) && is_gnome_session()
+            let linux_desk = if plat_id == 0 { detect_linux_desktop() } else { "" }
+            let gnome_s = (plat_id == 0) && (linux_desk == "gnome")
             let bridge_caps: u64 = if plat_id == 0 {
                 provide { EmoconHost } { EmoconHost.check_bridge_ready() }
             } else {
@@ -456,28 +464,60 @@ pub fn main() -> u8 {
             let bridge_st = classify_gnome_bridge_status(gnome_s, sess_t, bridge_caps, bridge_disk)
             let input_ok = provide { EmoconHost } { EmoconHost.check_ibus_ready() != 0 }
             let ibus_ok = (plat_id == 0) && input_ok
+            let vk_ok = (plat_id == 0) && (provide { EmoconHost } { EmoconHost.check_wayland_vk_ready() != 0 })
+            let ax_ok = (plat_id == 2) && input_ok
+            let auto_ok = is_autostart_enabled(plat_id)
             let no_gs = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_)
-            let main_sc_st = if !gnome_s {
-                "not_applicable"
-            } else if no_gs {
-                "unknown"
+            let cfg_root_d = xdg_config_root()
+            let main_sc_st = if gnome_s {
+                if no_gs { "unknown" } else { gnome_main_shortcut_status() }
+            } else if linux_desk == "kde" {
+                if check_kde_hotkey_bound_in(cfg_root_d, false) { "bound" } else { "unbound" }
+            } else if linux_desk == "hyprland" || linux_desk == "sway" {
+                if check_wlroots_hotkey_bound_in(cfg_root_d, linux_desk, false) { "bound" } else { "unbound" }
             } else {
-                gnome_main_shortcut_status()
+                "not_applicable"
             }
-            let per_kb = (main_sc_st == "bound" || main_sc_st == "period_only")
-            let semi_kb = (main_sc_st == "bound" || main_sc_st == "semicolon_only")
-            let main_kb = (per_kb || semi_kb)
-            let snips_kb = if gnome_s && !no_gs { check_gnome_snips_hotkey_bound() } else { false }
-            let snips_sc_st = if !gnome_s {
-                "not_applicable"
-            } else if no_gs {
-                "unknown"
-            } else if snips_kb {
-                "bound"
-            } else if !cfg_d.snips_hotkey_enabled {
-                "disabled"
+            let per_kb = if gnome_s {
+                (main_sc_st == "bound" || main_sc_st == "period_only")
             } else {
-                "unbound"
+                main_sc_st == "bound"
+            }
+            let semi_kb = if gnome_s {
+                (main_sc_st == "bound" || main_sc_st == "semicolon_only")
+            } else {
+                false
+            }
+            let main_kb = (per_kb || semi_kb)
+            let snips_kb = if gnome_s {
+                if no_gs { false } else { check_gnome_snips_hotkey_bound() }
+            } else if linux_desk == "kde" {
+                check_kde_hotkey_bound_in(cfg_root_d, true)
+            } else if linux_desk == "hyprland" || linux_desk == "sway" {
+                check_wlroots_hotkey_bound_in(cfg_root_d, linux_desk, true)
+            } else {
+                false
+            }
+            let snips_sc_st = if gnome_s {
+                if no_gs {
+                    "unknown"
+                } else if snips_kb {
+                    "bound"
+                } else if !cfg_d.snips_hotkey_enabled {
+                    "disabled"
+                } else {
+                    "unbound"
+                }
+            } else if linux_desk == "kde" || linux_desk == "hyprland" || linux_desk == "sway" {
+                if snips_kb {
+                    "bound"
+                } else if !cfg_d.snips_hotkey_enabled {
+                    "disabled"
+                } else {
+                    "unbound"
+                }
+            } else {
+                "not_applicable"
             }
             let hk_raw = provide { EmoconHost } { EmoconHost.hotkey_status() }
             let hk_reg_st = if plat_id == 1 {
@@ -489,7 +529,11 @@ pub fn main() -> u8 {
             let text_mode = if plat_id == 1 {
                 "Native Win32 SendInput (with clipboard fallback)"
             } else if plat_id == 2 {
-                "Clipboard copy fallback (Cmd+V; macOS support is experimental)"
+                if ax_ok {
+                    "Clipboard copy fallback (Cmd+V; Accessibility granted for EMOCON_MACOS_EXPERIMENTAL_DIRECT=1)"
+                } else {
+                    "Clipboard copy fallback (Cmd+V; macOS support is experimental)"
+                }
             } else if bridge_v2 && bridge_im {
                 "Direct (GNOME Wayland bridge v2)"
             } else if bridge_legacy || bridge_outdated {
@@ -498,8 +542,12 @@ pub fn main() -> u8 {
                 } else {
                     "Outdated GNOME bridge on disk (run `emocon --install-bridge` then log out and back in once)"
                 }
+            } else if ibus_ok && vk_ok {
+                "Direct (IBus + Wayland virtual-keyboard)"
             } else if ibus_ok {
                 "Direct (IBus)"
+            } else if vk_ok {
+                "Direct (Wayland virtual-keyboard)"
             } else {
                 "Clipboard copy fallback (Ctrl+V)"
             }
@@ -511,6 +559,8 @@ pub fn main() -> u8 {
                 } else {
                     "Copy and press Ctrl+V (run `emocon --install-bridge` then log out and back in once)"
                 }
+            } else if plat_id == 0 && vk_ok {
+                "Automated paste (Wayland virtual-keyboard) + drag-and-drop"
             } else if plat_id == 2 {
                 "Copy and press Cmd+V / drag-and-drop"
             } else {
@@ -540,14 +590,44 @@ pub fn main() -> u8 {
                 }
             } else if plat_id == 0 {
                 let tog_cmd = if pkg_mode { "/usr/bin/emocon-toggle" } else { "~/.local/bin/emocon-toggle" }
-                let m = "Bind `"
-                m.push(tog_cmd)
-                m.push("` (and `")
-                m.push(tog_cmd)
-                m.push(" --snips`) in your desktop shortcut settings")
-                recs.push(move m)
+                if linux_desk == "kde" {
+                    if main_sc_st != "bound" {
+                        recs.push("Run `emocon --setup` to register KDE Plasma shortcuts (Meta+. and Meta+V)")
+                    }
+                } else if linux_desk == "hyprland" {
+                    if main_sc_st != "bound" {
+                        let m = "Add to ~/.config/hypr/hyprland.conf: `bind = SUPER, period, exec, "
+                        m.push(tog_cmd)
+                        m.push("` and `bind = SUPER, V, exec, ")
+                        m.push(tog_cmd)
+                        m.push(" --snips`")
+                        recs.push(move m)
+                    }
+                } else if linux_desk == "sway" {
+                    if main_sc_st != "bound" {
+                        let m = "Add to ~/.config/sway/config: `bindsym $$mod+period exec "
+                        m.push(tog_cmd)
+                        m.push("` and `bindsym $$mod+v exec ")
+                        m.push(tog_cmd)
+                        m.push(" --snips`")
+                        recs.push(move m)
+                    }
+                } else {
+                    let m = "Bind `"
+                    m.push(tog_cmd)
+                    m.push("` (and `")
+                    m.push(tog_cmd)
+                    m.push(" --snips`) in your desktop shortcut settings")
+                    recs.push(move m)
+                }
             } else if plat_id == 1 {
                 recs.push("Keep emocon-blood.exe together with its DLLs and data/ folder; press Win+Shift+. while running")
+            } else if plat_id == 2 {
+                if !ax_ok {
+                    recs.push("Clipboard copy (Cmd+V) works immediately; for experimental direct typing (EMOCON_MACOS_EXPERIMENTAL_DIRECT=1), grant Accessibility permission in System Settings → Privacy & Security → Accessibility")
+                } else {
+                    recs.push("macOS support is experimental; clipboard copy (Cmd+V) is default, or launch with EMOCON_MACOS_EXPERIMENTAL_DIRECT=1 to test direct typing")
+                }
             }
 
             let ikind = if pkg_mode { "package" } else { "portable" }
@@ -570,6 +650,9 @@ pub fn main() -> u8 {
                 bridge_paste_ready: bridge_v2 && bridge_seat,
                 bridge_status: bridge_st.clone(),
                 ibus_ready: ibus_ok,
+                wayland_vk_ready: vk_ok,
+                autostart_enabled: auto_ok,
+                accessibility_granted: ax_ok,
                 text_delivery: text_mode.clone(),
                 gif_delivery: gif_mode.clone(),
                 main_shortcut_bound: main_kb,
@@ -651,9 +734,43 @@ pub fn main() -> u8 {
                 } else {
                     "  ! GNOME integration     Not installed (run `emocon --setup` or `emocon --install-bridge`)"
                 })
+            } else if linux_desk == "kde" || linux_desk == "hyprland" || linux_desk == "sway" {
+                write_stdout_line(if main_sc_st == "bound" {
+                    "  ✓ Main shortcut         Bound"
+                } else {
+                    "  ! Main shortcut         Not detected in desktop config"
+                })
+                write_stdout_line(if snips_sc_st == "bound" {
+                    "  ✓ Snips shortcut        Bound"
+                } else if snips_sc_st == "disabled" {
+                    "  • Snips shortcut        Disabled by preference"
+                } else {
+                    "  • Snips shortcut        Not detected"
+                })
             }
             if plat_id == 0 {
                 write_stdout_line(if ibus_ok { "  ✓ IBus                  Available" } else { "  • IBus                  Not running" })
+                if !gnome_s && sess_t == "wayland" {
+                    write_stdout_line(if vk_ok {
+                        "  ✓ Wayland direct paste  Available (zwp_virtual_keyboard_v1)"
+                    } else {
+                        "  • Wayland direct paste  Compositor does not expose zwp_virtual_keyboard_v1 (uses IBus or Ctrl+V)"
+                    })
+                }
+            }
+            if plat_id == 2 {
+                write_stdout_line(if ax_ok {
+                    "  ✓ Accessibility         Granted (optional experimental direct typing available)"
+                } else {
+                    "  • Accessibility         Not granted (Cmd+V clipboard works; optional for EMOCON_MACOS_EXPERIMENTAL_DIRECT=1)"
+                })
+            }
+            if plat_id == 0 || plat_id == 1 {
+                write_stdout_line(if auto_ok {
+                    "  ✓ Start on login        Enabled (launches silently with --background)"
+                } else {
+                    "  • Start on login        Off (enable in Settings → System)"
+                })
             }
             let t_ln = "  • Text insertion        "; t_ln.push(text_mode); write_stdout_line(t_ln)
             let g_ln = "  • GIF and image paste   "; g_ln.push(gif_mode); write_stdout_line(g_ln)
@@ -1002,13 +1119,20 @@ pub fn main() -> u8 {
                     }
                 }
                 if run_setup && !install_shortcuts && !is_gnome_session() {
+                    let linux_desk_s = detect_linux_desktop()
+                    let home_s = resolve_home_dir()
+                    let data_r = xdg_data_root()
+                    let cfg_d = config_dir()
+                    let run_desk_tools = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
+                    let tog_display = if pkg_mode {
+                        SYSTEM_TOGGLE_BIN.clone()
+                    } else {
+                        std.path.join(std.path.join(std.path.join(home_s, ".local"), "bin"), "emocon-toggle")
+                    }
+                    let launcher_ok = true
                     if pkg_mode {
                         write_stdout_line("System package launcher already installed at /usr/bin/emocon-toggle ✓")
-                        exit_code = 0
                     } else {
-                        let home_s = resolve_home_dir()
-                        let data_r = xdg_data_root()
-                        let cfg_d = config_dir()
                         let cwd_s = try { std.path.resolve(".")? } catch { std.sys.IoError { .. } => "." }
                         let app_d = resolve_app_dir_in(cwd_s, exe_dir)
                         let tog_p_s = std.path.join(std.path.join(std.path.join(home_s, ".local"), "bin"), "emocon-toggle")
@@ -1042,10 +1166,37 @@ pub fn main() -> u8 {
                             if !res.written_integration_bytes.is_empty() {
                                 rollback_doctor_file(st_p_setup, snap_int_s, res.written_integration_bytes, 384u16, "0600")
                             }
+                            launcher_ok = false
                             exit_code = 1
                         } else {
                             write_stdout_line("Desktop launcher & emocon-toggle installed ✓")
                             exit_code = 0
+                        }
+                    }
+                    if launcher_ok {
+                        if linux_desk_s == "kde" {
+                            let want_kde_snips = cfg_sc.snips_hotkey_enabled && !no_snips_shortcut
+                            let rk = install_kde_shortcuts_checked(data_r, cfg_d_lock, tog_display, want_kde_snips, run_desk_tools)
+                            write_stdout_line(rk.msg)
+                            if !rk.ok {
+                                exit_code = 1
+                            }
+                        } else if linux_desk_s == "hyprland" {
+                            if check_wlroots_hotkey_bound_in(xdg_config_root(), "hyprland", false) {
+                                write_stdout_line("Hyprland keybinding already detected in ~/.config/hypr/ ✓")
+                            } else {
+                                write_stdout_line("Add these 2 lines to ~/.config/hypr/hyprland.conf:")
+                                let l1 = "  bind = SUPER, period, exec, "; l1.push(tog_display); write_stdout_line(l1)
+                                let l2 = "  bind = SUPER, V, exec, "; l2.push(tog_display); l2.push(" --snips"); write_stdout_line(l2)
+                            }
+                        } else if linux_desk_s == "sway" {
+                            if check_wlroots_hotkey_bound_in(xdg_config_root(), "sway", false) {
+                                write_stdout_line("Sway keybinding already detected in ~/.config/sway/config ✓")
+                            } else {
+                                write_stdout_line("Add these 2 lines to ~/.config/sway/config:")
+                                let l1 = "  bindsym $$mod+period exec "; l1.push(tog_display); write_stdout_line(l1)
+                                let l2 = "  bindsym $$mod+v exec "; l2.push(tog_display); l2.push(" --snips"); write_stdout_line(l2)
+                            }
                         }
                     }
                 } else {
@@ -1247,6 +1398,9 @@ pub fn main() -> u8 {
                 return 1
             }
             if lock_res == 0 {
+                if start_background {
+                    return 0
+                }
                 let retry_arg = "__retry__:"
                 retry_arg.push(act_arg)
                 let activated = provide { EmoconHost } {
@@ -1263,6 +1417,10 @@ pub fn main() -> u8 {
             if plat_id == 0 {
                 let dbus_res = provide { EmoconHost } { EmoconHost.reserve_dbus_instance() }
                 if dbus_res == 0 {
+                    if start_background {
+                        provide { EmoconHost } { EmoconHost.release_instance_lock() }
+                        return 0
+                    }
                     let legacy_activated = provide { EmoconHost } {
                         EmoconHost.try_activate_existing(std.bytes.of_str(act_arg)) != 0
                     }
@@ -1446,6 +1604,10 @@ pub fn main() -> u8 {
                 kv.push_str("start_page=")
                 kv.push_str(start_page)
                 kv.push_str("\n")
+            }
+            if start_background {
+                kv.push_str("start_hidden=1\n")
+                kv.push_str("keep_in_background=1\n")
             }
             let handle = EmoconHost.open(
                 std.bytes.of_str(css_path),

@@ -7,6 +7,7 @@ Package {
         linux: Link {
             c_sources: [
                 "c/emocon_x11.c",
+                "c/emocon_wayland_vk.c",
                 "c/emocon_ibus.c",
                 "c/emocon_draw.c",
                 "c/emocon_gif.c",
@@ -53,6 +54,7 @@ Package {
                 "gio-2.0",
                 "gobject-2.0",
                 "glib-2.0",
+                "wayland-client",
                 "X11",
             ],
         },

@@ -38,6 +38,7 @@ pub struct Config {
     pub close_on_enter: bool = true
     pub always_on_top: bool = true
     pub keep_in_background: bool = true
+    pub start_on_login: bool = false
     pub snips_hotkey_enabled: bool = true
     pub snips_hotkey_synced: bool = false
     pub clipboard_enabled: bool = true
@@ -842,6 +843,7 @@ pub fn export_backup(cfg: Config, path: str) needs { std.sys.Fs } fails { std.sy
     safe.klipy_key_confirmed = false
     safe.giphy_key_confirmed = false
     safe.gif_keys_confirmed = false
+    safe.start_on_login = false
     safe.pending_snippet_img_evictions = []
     save_config_to(safe, path)?
 }
@@ -858,6 +860,7 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
     decoded.giphy_key_confirmed = false
     decoded.gif_keys_confirmed = false
     decoded.gif_key_schema = 3
+    decoded.start_on_login = false
     decoded.pending_snippet_img_evictions = []
     let clean = sanitize_config(move decoded)
     // Preserve existing locally configured provider slots separately (if existing config is valid)
@@ -869,6 +872,7 @@ pub fn import_backup_to(src_path: str, dst_cfg_path: str) -> Config needs { std.
         clean.giphy_key_confirmed = existing.giphy_key_confirmed
         clean.gif_keys_confirmed = existing.gif_keys_confirmed
         clean.gif_key_schema = existing.gif_key_schema
+        clean.start_on_login = existing.start_on_login
         clean.pending_snippet_img_evictions = existing.pending_snippet_img_evictions.clone()
         if active_gif_api_key(clean).is_empty() && !active_gif_api_key(existing).is_empty() {
             clean.gif_provider = existing.gif_provider.clone()

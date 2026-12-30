@@ -254,6 +254,8 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->close_on_enter = true;
     ctx->always_on_top = true;
     ctx->keep_in_background = true;
+    ctx->start_on_login = false;
+    ctx->start_hidden = false;
     ctx->snips_hotkey_enabled = true;
     ctx->clipboard_enabled = true;
     ctx->clipboard_clear_on_startup = false;
@@ -302,6 +304,8 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "close_on_enter") == 0) ctx->close_on_enter = (strcmp(v, "1") == 0);
         else if (strcmp(k, "always_on_top") == 0) ctx->always_on_top = (strcmp(v, "1") == 0);
         else if (strcmp(k, "keep_in_background") == 0) ctx->keep_in_background = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "start_on_login") == 0) ctx->start_on_login = (strcmp(v, "1") == 0);
+        else if (strcmp(k, "start_hidden") == 0) ctx->start_hidden = (strcmp(v, "1") == 0);
         else if (strcmp(k, "snips_hotkey_enabled") == 0) ctx->snips_hotkey_enabled = (strcmp(v, "1") == 0);
         else if (strcmp(k, "start_page") == 0) {
             if (strcmp(v, "emoji") == 0 || strcmp(v, "kaomoji") == 0 || strcmp(v, "symbols") == 0
@@ -1319,11 +1323,44 @@ static void schedule_post_paste_close(AppCtx *ctx) {
     ctx->post_paste_close_id = g_timeout_add(delay_ms, delayed_hide_or_quit_cb, ctx);
 }
 
+static gboolean wl_delayed_paste_cb(gpointer data) {
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx) return G_SOURCE_REMOVE;
+    ctx->wl_paste_id = 0;
+    if (ctx->running && ctx->wl_paste_gen == ctx->show_generation) {
+        (void)emocon_bridge_paste_clipboard_for_target(0);
+    }
+    return G_SOURCE_REMOVE;
+}
+
 bool emocon_finish_clipboard_paste_delivery_for_target(
     AppCtx *ctx, bool had_focus, bool should_close, bool has_preset_token, uint64_t target_token,
     const char *pasted_msg, const char *copied_msg)
 {
     uint64_t tok = has_preset_token ? target_token : emocon_bridge_capture_target();
+    if (tok == 0 && emocon_bridge_wayland_vk_ready()) {
+        /* Non-GNOME wlroots Wayland (Hyprland/Sway/River/Niri/Wayfire): drop Emocon focus first
+         * so keyboard focus returns to the underlying window, then emit Ctrl+V after 45ms! */
+        ctx->search_active = false;
+        ctx->esc_cleared_search = false;
+        if (ctx->win) gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+        if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
+        if (should_close) {
+            if (ctx->win) gtk_widget_set_visible(ctx->win, FALSE);
+        } else if (ctx->xid && !ctx->restoring_focus) {
+            ctx->restoring_focus = true;
+            ctx->has_pre_unmap_pos = emocon_x11_get_window_pos(ctx->xid, &ctx->pre_unmap_x, &ctx->pre_unmap_y);
+            emocon_x11_withdraw_window(ctx->xid);
+            if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
+            ctx->remap_focus_id = g_timeout_add(140, remap_after_search_cb, ctx);
+        }
+        if (ctx->wl_paste_id) g_source_remove(ctx->wl_paste_id);
+        ctx->wl_paste_gen = ctx->show_generation;
+        ctx->wl_paste_id = g_timeout_add(45, wl_delayed_paste_cb, ctx);
+        if (ctx->footer_label && pasted_msg) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
+        if (should_close) schedule_post_paste_close(ctx);
+        return true;
+    }
     if (tok != EMOCON_TARGET_INVALID && emocon_bridge_paste_clipboard_for_target(tok)) {
         if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
         if (should_close) schedule_post_paste_close(ctx);
@@ -3639,6 +3676,10 @@ static void show_window_from_bg(AppCtx *ctx, const char *target_page) {
         g_source_remove(ctx->post_paste_close_id);
         ctx->post_paste_close_id = 0;
     }
+    if (ctx->wl_paste_id) {
+        g_source_remove(ctx->wl_paste_id);
+        ctx->wl_paste_id = 0;
+    }
     if (ctx->bg_trim_id) {
         g_source_remove(ctx->bg_trim_id);
         ctx->bg_trim_id = 0;
@@ -4922,6 +4963,10 @@ uint64_t emocon_host_check_ibus_ready(void) {
     return emocon_ibus_probe_readonly() ? 1 : 0;
 }
 
+uint64_t emocon_host_check_wayland_vk_ready(void) {
+    return emocon_bridge_wayland_vk_ready() ? 1 : 0;
+}
+
 uint64_t emocon_host_platform_id(void) {
 #ifdef _WIN32
     return 1;
@@ -5338,7 +5383,9 @@ uint64_t emocon_host_open(
     g_signal_connect(ctx->win, "realize", G_CALLBACK(emocon_on_window_realize), ctx);
     g_signal_connect(ctx->win, "map", G_CALLBACK(emocon_on_window_map), ctx);
     g_signal_connect(ctx->win, "close-request", G_CALLBACK(emocon_on_window_close_request), ctx);
-    ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
+    if (!(ctx->start_hidden && ctx->keep_in_background)) {
+        ctx->tick_id = g_timeout_add(120, emocon_on_window_tick, ctx);
+    }
     emocon_ibus_set_fail_cb(on_ibus_commit_failed, ctx);
 #ifdef __linux__
     ctx->sigusr1_id = g_unix_signal_add(SIGUSR1, on_sigusr1_toggle, ctx);
@@ -5372,12 +5419,23 @@ uint64_t emocon_host_open(
         emocon_update_tab_indicators(ctx);
         emocon_request_chips(ctx, ctx->page);
     }
-    emocon_request_view(ctx, false);
-    ctx->search_active = true;
-    ctx->esc_cleared_search = false;
-    gtk_window_present(GTK_WINDOW(ctx->win));
-    gtk_widget_grab_focus(ctx->search_entry);
-    gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+    if (ctx->start_hidden && ctx->keep_in_background) {
+        ctx->search_active = false;
+        ctx->esc_cleared_search = false;
+        ctx->view_needs_reload = true;
+#ifdef _WIN32
+        /* Register Win+Shift+. global hotkey right away even while starting hidden */
+        emocon_ibus_init();
+#endif
+        gtk_widget_set_visible(ctx->win, FALSE);
+    } else {
+        emocon_request_view(ctx, false);
+        ctx->search_active = true;
+        ctx->esc_cleared_search = false;
+        gtk_window_present(GTK_WINDOW(ctx->win));
+        gtk_widget_grab_focus(ctx->search_entry);
+        gtk_editable_select_region(GTK_EDITABLE(ctx->search_entry), 0, -1);
+    }
     return (uint64_t)(uintptr_t)ctx;
 }
 
@@ -5721,6 +5779,23 @@ void emocon_host_apply_response(
             emocon_apply_hotkey_state(ctx, buf[0] == '1', ctx->snips_hotkey_enabled, NULL);
         }
     }
+    else if (strcmp(kind, "AUTOSTART_STATE") == 0) {
+        emocon_apply_autostart_state(ctx, buf[0] == '1', -1, NULL);
+    }
+    else if (strcmp(kind, "AUTOSTART_STATUS") == 0) {
+        char *t1 = strchr(buf, '\t');
+        char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        if (t1 && t2) {
+            *t1 = '\0';
+            *t2 = '\0';
+            emocon_apply_autostart_state(ctx, buf[0] == '1', (t1[1] == '1') ? 1 : 0, t2 + 1);
+        } else if (t1) {
+            *t1 = '\0';
+            emocon_apply_autostart_state(ctx, buf[0] == '1', -1, t1 + 1);
+        } else {
+            emocon_apply_autostart_state(ctx, buf[0] == '1', -1, NULL);
+        }
+    }
     else if (strcmp(kind, "GIF_PROVIDER_STATE") == 0) {
         char *t1 = strchr(buf, '\t');
         char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
@@ -5841,6 +5916,7 @@ void emocon_host_close(uint64_t handle) {
     if (ctx->edit_debounce_id) g_source_remove(ctx->edit_debounce_id);
     if (ctx->clip_suppress_id) g_source_remove(ctx->clip_suppress_id);
     if (ctx->post_paste_close_id) g_source_remove(ctx->post_paste_close_id);
+    if (ctx->wl_paste_id) g_source_remove(ctx->wl_paste_id);
     if (ctx->activate_map_id) g_source_remove(ctx->activate_map_id);
     if (ctx->reinforce_pos_id) g_source_remove(ctx->reinforce_pos_id);
     if (ctx->remap_focus_id) g_source_remove(ctx->remap_focus_id);
