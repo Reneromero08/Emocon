@@ -655,7 +655,17 @@ void emocon_gif_cancel_pending_restore(AppCtx *ctx) {
     }
 }
 
+static void invalidate_in_flight_snapshot(AppCtx *ctx) {
+    if (!ctx) return;
+    ctx->gif_snap_seq++;
+    ctx->gif_snap_in_flight = false;
+    g_clear_pointer(&ctx->gif_pending_path, g_free);
+    ctx->gif_pending_is_text = false;
+    g_clear_pointer(&ctx->gif_pending_msg, g_free);
+}
+
 void emocon_gif_discard_pending_restore(AppCtx *ctx) {
+    invalidate_in_flight_snapshot(ctx);
     clear_saved_clipboard(ctx);
 }
 
@@ -723,6 +733,7 @@ typedef struct {
     bool restore_clipboard;
     uint64_t target_token;
     uint64_t show_gen;
+    uint64_t snap_seq;
 } GifDeliverReq;
 
 static void gif_deliver_req_free(GifDeliverReq *req) {
@@ -824,6 +835,13 @@ static void gif_deliver_now(
 
 static void finish_snapshot_and_deliver(GifDeliverReq *req, char *txt, GdkTexture *tex) {
     AppCtx *ctx = req->ctx;
+    /* Ignore snapshots superseded by a later immediate delivery, discard, or new snapshot! */
+    if (!ctx || !ctx->running || req->snap_seq != ctx->gif_snap_seq) {
+        g_free(txt);
+        if (tex) g_object_unref(tex);
+        gif_deliver_req_free(req);
+        return;
+    }
     if (ctx && ctx->running) {
         ctx->gif_snap_in_flight = false;
         /* Validate the snapshot's OWN picker generation FIRST so a newly opened picker cycle
@@ -994,6 +1012,7 @@ void emocon_deliver_clipboard_text(
                 || gdk_content_formats_contain_mime_type(fmts, "image/png")
                 || gdk_content_formats_contain_mime_type(fmts, "image/jpeg")) {
                 ctx->gif_snap_in_flight = true;
+                uint64_t seq = ++ctx->gif_snap_seq;
                 GifDeliverReq *req = g_new0(GifDeliverReq, 1);
                 req->ctx = ctx;
                 req->path = g_strdup(text);
@@ -1003,6 +1022,7 @@ void emocon_deliver_clipboard_text(
                 req->restore_clipboard = true;
                 req->target_token = target_token;
                 req->show_gen = show_gen;
+                req->snap_seq = seq;
                 gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_saved_clip_tex_ready, req);
                 return;
             }
@@ -1010,6 +1030,7 @@ void emocon_deliver_clipboard_text(
                 || gdk_content_formats_contain_mime_type(fmts, "text/plain;charset=utf-8")
                 || gdk_content_formats_contain_mime_type(fmts, "text/plain")) {
                 ctx->gif_snap_in_flight = true;
+                uint64_t seq = ++ctx->gif_snap_seq;
                 GifDeliverReq *req = g_new0(GifDeliverReq, 1);
                 req->ctx = ctx;
                 req->path = g_strdup(text);
@@ -1019,11 +1040,13 @@ void emocon_deliver_clipboard_text(
                 req->restore_clipboard = true;
                 req->target_token = target_token;
                 req->show_gen = show_gen;
+                req->snap_seq = seq;
                 gdk_clipboard_read_text_async(cb, ctx->gif_cancellable, on_saved_clip_text_ready, req);
                 return;
             }
         }
     }
+    invalidate_in_flight_snapshot(ctx);
     clear_saved_clipboard(ctx);
     plain_text_deliver_now(ctx, text, should_close, false, target_token, pasted_msg);
 }
@@ -1080,6 +1103,7 @@ void emocon_deliver_gif_file_for_target(
                     || gdk_content_formats_contain_mime_type(fmts, "image/png")
                     || gdk_content_formats_contain_mime_type(fmts, "image/jpeg")) {
                     ctx->gif_snap_in_flight = true;
+                    uint64_t seq = ++ctx->gif_snap_seq;
                     GifDeliverReq *req = g_new0(GifDeliverReq, 1);
                     req->ctx = ctx;
                     req->path = g_strdup(path);
@@ -1087,6 +1111,7 @@ void emocon_deliver_gif_file_for_target(
                     req->restore_clipboard = true;
                     req->target_token = target_token;
                     req->show_gen = show_gen;
+                    req->snap_seq = seq;
                     gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_saved_clip_tex_ready, req);
                     return;
                 }
@@ -1094,6 +1119,7 @@ void emocon_deliver_gif_file_for_target(
                     || gdk_content_formats_contain_mime_type(fmts, "text/plain;charset=utf-8")
                     || gdk_content_formats_contain_mime_type(fmts, "text/plain")) {
                     ctx->gif_snap_in_flight = true;
+                    uint64_t seq = ++ctx->gif_snap_seq;
                     GifDeliverReq *req = g_new0(GifDeliverReq, 1);
                     req->ctx = ctx;
                     req->path = g_strdup(path);
@@ -1101,12 +1127,14 @@ void emocon_deliver_gif_file_for_target(
                     req->restore_clipboard = true;
                     req->target_token = target_token;
                     req->show_gen = show_gen;
+                    req->snap_seq = seq;
                     gdk_clipboard_read_text_async(cb, ctx->gif_cancellable, on_saved_clip_text_ready, req);
                     return;
                 }
             }
         }
     }
+    invalidate_in_flight_snapshot(ctx);
     clear_saved_clipboard(ctx);
     gif_deliver_now(ctx, path, should_close, false, target_token);
 }
@@ -2142,10 +2170,7 @@ void emocon_gif_cleanup(AppCtx *ctx) {
         g_source_remove(ctx->gif_sync_retry_id);
         ctx->gif_sync_retry_id = 0;
     }
-    ctx->gif_snap_in_flight = false;
-    g_clear_pointer(&ctx->gif_pending_path, g_free);
-    ctx->gif_pending_is_text = false;
-    g_clear_pointer(&ctx->gif_pending_msg, g_free);
+    invalidate_in_flight_snapshot(ctx);
     g_clear_pointer(&ctx->last_auto_gif_url, g_free);
     g_clear_pointer(&ctx->gif_online_query, g_free);
     g_clear_pointer(&ctx->gif_online_next_cursor, g_free);

@@ -6123,6 +6123,20 @@ test "markdown_strip_and_clean_paste_protocol" {
         assert strip_markdown_plain_text("[https://a.co](https://a.co)") == "https://a.co"
         assert strip_markdown_plain_text("---") == "---"
 
+        // Issue #4 regression: inline code pipes outside a real table (and inside a real table cell) MUST stay intact!
+        assert strip_markdown_plain_text("Run `cat a | grep b | wc -l` to count") == "Run cat a | grep b | wc -l to count"
+        assert strip_markdown_plain_text("| Cmd | Desc |\n|---|---|\n| `cat a | grep b` | filter |") == "Cmd\tDesc\ncat a | grep b\tfilter"
+
+        // Issue #2 regression: 20,000 unmatched `[` / `*` / backticks stay O(n) without hanging!
+        let stress_b = std.bytes.Bytes.with_capacity(42000)
+        for _ in 0..10000 {
+            stress_b.push_str("[a")
+        }
+        stress_b.push_str(" **end**")
+        let stress_s = try { stress_b.to_str()? } catch { std.Malformed { .. } => "" }
+        let stress_out = strip_markdown_plain_text(stress_s)
+        assert stress_out.ends_with(" end") && stress_out.len() > 19000
+
         // 2. Protocol: SET strip_markdown_paste, CLIP_PICK (raw vs clean), and SNIP_PICK_CLEAN
         let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-md-clean")
         let base = "/tmp/emocon-md-clean-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))

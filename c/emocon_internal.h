@@ -166,6 +166,7 @@ typedef struct {
     bool gif_clip_active;
     bool gif_close_after_restore;
     bool gif_snap_in_flight;
+    uint64_t gif_snap_seq;
     char *gif_pending_path;
     bool gif_pending_is_text;
     char *gif_pending_msg;

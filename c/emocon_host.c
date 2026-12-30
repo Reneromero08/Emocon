@@ -785,9 +785,10 @@ static gboolean commit_after_unmap_cb(gpointer data) {
     untrack_deliver_job(job);
     AppCtx *ctx = job->ctx;
     bool should_close = job->should_close;
+    uint64_t job_show_gen = job->show_gen;
     bool direct_ok = true;
     if (ctx && ctx->running) {
-        if (job->show_gen != ctx->show_generation) {
+        if (job_show_gen != ctx->show_generation) {
             copy_text_fallback(ctx, job->text);
             direct_ok = false;
         } else {
@@ -802,7 +803,7 @@ static gboolean commit_after_unmap_cb(gpointer data) {
         finish_close_after_deliver(ctx, direct_ok);
         return G_SOURCE_REMOVE;
     }
-    if (job->show_gen == ctx->show_generation) {
+    if (job_show_gen == ctx->show_generation) {
         schedule_remap_after_search(ctx, 85);
     } else {
         ctx->restoring_focus = false;
