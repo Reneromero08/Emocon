@@ -141,6 +141,7 @@ Experimental builds are attached to [**GitHub Releases**](https://github.com/Ren
 | `Left-click` | Insert item and keep Emocon open for multi-picking *(unless **Close after picking** is enabled)* |
 | `Enter` | Insert selected item and auto-close Emocon *(default via **Close on Enter**)* |
 | `Shift+Click` / `Shift+Enter` | Invert the close behavior on the fly |
+| `Alt+Click` / `Alt+Enter` | Paste Markdown-cleaned plain text on Clipboard items & Snippets *(inverts the Settings default)* |
 | `Ctrl+Arrows` / `Up` `Down` | Move grid selection while keeping search focused |
 | `Ctrl+1..5` / `Ctrl+Tab` | Switch between **Emoji / Kaomoji / Symbols / GIFs / Snips** |
 | `Ctrl+Shift+←` / `→` | Switch category, sub-menu chip, or Settings tab |
@@ -201,9 +202,9 @@ See [PRIVACY.md](PRIVACY.md) for full data-flow & zero-telemetry guarantees, [DE
 ```text
 package.blood                  Blood package manifest (-O2 C11 FFI link)
 src/                           Blood core: main, bridge, catalog (3,944 Emoji 17.0), search, layout,
-                               config, clipboard, gif, system, repo_check, build_data, verify_ui, tests
+                               markdown, config, clipboard, gif, system, repo_check, build_data, verify_ui, tests
 c/                             C11 GTK4 / libadwaita host & Linux / Win32 / macOS platform backends
-assets/                        Vector logo (emocon.svg) & Dark/Light CSS themes
+assets/                        Vector logos (emocon.svg, emocon-symbolic.svg) & Dark/Light CSS themes
 gnome-extension/               Hot-reloadable GNOME Shell Wayland bridge (v2 target-aware)
 data/                          Unicode Emoji 18.0 table (3,944 rendered entries), CLDR EN (5,594 keys),
                                Kaomoji (470), Symbols (1,273), UNICODE-LICENSE.txt
