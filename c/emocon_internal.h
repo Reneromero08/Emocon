@@ -166,6 +166,8 @@ typedef struct {
     bool gif_close_after_restore;
     bool gif_snap_in_flight;
     char *gif_pending_path;
+    bool gif_pending_is_text;
+    char *gif_pending_msg;
     bool gif_pending_close;
     uint64_t gif_pending_target_token;
     uint64_t gif_pending_show_gen;
@@ -207,6 +209,7 @@ typedef struct {
     GtkWidget *sw_clipboard;
     GtkWidget *sw_clip_clear_startup;
     GtkWidget *sw_clip_auto_gif_url;
+    GtkWidget *sw_strip_markdown_paste;
     GtkWidget *gif_paste_btns[2];
     GtkWidget *gif_anim_btns[2];
     GtkWidget *sw_gif_restore_clip;
@@ -259,6 +262,7 @@ typedef struct {
     bool close_on_enter;
     bool pending_enter_pick;
     bool pending_enter_shift;
+    bool pending_enter_alt;
     bool suppress_search_changed;
     bool always_on_top;
     bool keep_in_background;
@@ -269,6 +273,7 @@ typedef struct {
     bool clipboard_enabled;
     bool clipboard_clear_on_startup;
     bool clipboard_auto_gif_url;
+    bool strip_markdown_paste;
     bool clipboard_notice_seen;
     bool gnome_login_tip_seen;
     char gif_paste_mode[16];
@@ -413,6 +418,8 @@ void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
 void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
 void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard);
 void emocon_deliver_gif_file_for_target(AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard, bool has_preset_token, uint64_t preset_token);
+void emocon_deliver_clipboard_text(AppCtx *ctx, const char *text, bool should_close, bool restore_clipboard, const char *pasted_msg);
+bool emocon_text_needs_clipboard_paste(const char *text, size_t len);
 uint64_t emocon_gif_stash_dl_target(AppCtx *ctx, uint64_t target_token, uint64_t show_gen);
 bool emocon_gif_take_dl_target(AppCtx *ctx, uint64_t req_id, uint64_t *out_token, uint64_t *out_gen);
 void emocon_gif_copy_file_to_clipboard(AppCtx *ctx, const char *gif_path);

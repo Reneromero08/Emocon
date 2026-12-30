@@ -44,6 +44,7 @@ pub struct Config {
     pub clipboard_enabled: bool = true
     pub clipboard_clear_on_startup: bool = false
     pub clipboard_auto_gif_url: bool = false
+    pub strip_markdown_paste: bool = false
     pub clipboard_notice_seen: bool = false
     pub gnome_login_tip_seen: bool = false
     pub clipboard_limit: u64 = 25

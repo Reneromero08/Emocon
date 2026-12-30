@@ -6103,6 +6103,87 @@ test "desktop_detection_kde_and_wlroots_parsers" {
     }
 }
 
+test "markdown_strip_and_clean_paste_protocol" {
+    provide { std.sys.Host, EmoconHost } {
+        // 1. Headings, inline emphasis, links, images, lists, tables, blockquotes, escapes, <br>
+        let md = "### Summary ##\r\n\r\n> **Bold** and *italic* and ~~old~~ with `code_with_*stars*` and snake_case_var\r\n\r\n- [x] Ship [Emocon](https://example.com) + ![logo](emocon.svg)\r\n- Compute 2 * 3 * 4 and \\*literal\\*<br>next line\r\n1. First step\r\n\r\n| Tool | Speed |\r\n| --- | :---: |\r\n| **Emocon** | `10ms` |\r\n\r\n---\r\n\r\n```python\r\n# Keep comment & *stars* verbatim\r\ndef my_fn(x):\r\n    return x * 2\r\n```\r\n"
+        let clean = strip_markdown_plain_text(md)
+        assert clean.contains("Summary\n")
+        assert !clean.contains("###")
+        assert clean.contains("Bold and italic and old with code_with_*stars* and snake_case_var")
+        assert clean.contains("[x] Ship Emocon (https://example.com) + logo")
+        assert clean.contains("• Compute 2 * 3 * 4 and *literal*\nnext line")
+        assert clean.contains("1. First step")
+        assert clean.contains("Tool\tSpeed\nEmocon\t10ms")
+        assert !clean.contains("| ---")
+        assert clean.contains("# Keep comment & *stars* verbatim\ndef my_fn(x):\n    return x * 2")
+        assert !clean.contains("```")
+
+        // Equal label & URL deduplicates cleanly; pure HR falls back to raw so we never paste empty
+        assert strip_markdown_plain_text("[https://a.co](https://a.co)") == "https://a.co"
+        assert strip_markdown_plain_text("---") == "---"
+
+        // 2. Protocol: SET strip_markdown_paste, CLIP_PICK (raw vs clean), and SNIP_PICK_CLEAN
+        let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-md-clean")
+        let base = "/tmp/emocon-md-clean-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
+        let cfg_p = std.path.join(base, "config.json")
+        let clip_d = std.path.join(base, "clip")
+        let gif_d = std.path.join(base, "gifs")
+        let _ = try { std.sys.Fs.make_dir_all(clip_d)? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.Fs.make_dir_all(gif_d)? } catch { std.sys.IoError { .. } => () }
+
+        let cat = try { load_catalog("data")? } catch {
+            std.sys.IoError { .. } => { assert false; return },
+            std.Malformed { .. } => { assert false; return },
+            std.json.Bad { .. } => { assert false; return },
+        }
+        let cfg = sanitize_config(Config {
+            text_snippets: [TextSnippet { title: "AI Prompt", text: "## Role\n- **Be concise**\n", category: "AI Prompts" }],
+        })
+        let clip_idx = ClipIndex {}
+        let gif_idx = GifIndex {}
+        let undo_st = UndoState {}
+
+        assert !cfg.strip_markdown_paste
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_p, clip_d, gif_d, "SET\tstrip_markdown_paste\t1")
+        assert cfg.strip_markdown_paste
+        assert load_config_from(cfg_p).strip_markdown_paste
+        let kv = try { encode_config_kv(cfg).to_str()? } catch { std.Malformed { .. } => "" }
+        assert kv.contains("strip_markdown_paste=1\n")
+
+        let inc = std.path.join(clip_d, ".incoming-md.tmp")
+        let _ = try { std.sys.write_text(inc, "# Hello\n- **World**\n")? } catch { std.sys.IoError { .. } => () }
+        let cmd_ing = "CLIP_INGEST\t"; cmd_ing.push(inc)
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_p, clip_d, gif_d, cmd_ing)
+        assert !clip_idx.items.is_empty()
+        let cid = clip_idx.items[0].id.clone()
+
+        let cmd_raw = "CLIP_PICK\t"; cmd_raw.push(cid); cmd_raw.push("\t1\t0")
+        let r_raw = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_p, clip_d, gif_d, cmd_raw)
+        assert r_raw is .Some(hr) && hr.kind == "CLIP_DELIVER"
+
+        let cmd_cln = "CLIP_PICK\t"; cmd_cln.push(cid); cmd_cln.push("\t1\t1")
+        let r_cln = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_p, clip_d, gif_d, cmd_cln)
+        if r_cln is .Some(hr) {
+            assert hr.kind == "TEXT_DELIVER"
+            let body = try { std.bytes.Bytes.from_vec(hr.payload).to_str()? } catch { std.Malformed { .. } => "" }
+            assert body == "1\t0\tHello\n• World"
+        } else {
+            assert false
+        }
+
+        let r_sn = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_p, clip_d, gif_d, "SNIP_PICK_CLEAN\tAI Prompt\t1")
+        if r_sn is .Some(hr) {
+            assert hr.kind == "TEXT_DELIVER"
+            let body = try { std.bytes.Bytes.from_vec(hr.payload).to_str()? } catch { std.Malformed { .. } => "" }
+            assert body == "1\t1\tRole\n• Be concise"
+        } else {
+            assert false
+        }
+        let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+    }
+}
+
 test "emoji_font_zero_tofu" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {

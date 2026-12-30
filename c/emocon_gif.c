@@ -717,11 +717,60 @@ static gboolean restore_saved_clipboard_cb(gpointer data) {
 typedef struct {
     AppCtx *ctx;
     char *path;
+    bool is_plain_text;
+    char *pasted_msg;
     bool should_close;
     bool restore_clipboard;
     uint64_t target_token;
     uint64_t show_gen;
 } GifDeliverReq;
+
+static void gif_deliver_req_free(GifDeliverReq *req) {
+    if (!req) return;
+    g_free(req->path);
+    g_free(req->pasted_msg);
+    g_free(req);
+}
+
+static void plain_text_deliver_now(
+    AppCtx *ctx, const char *text, bool should_close, bool restore_clipboard,
+    uint64_t target_token, const char *pasted_msg)
+{
+    if (!ctx || !ctx->running || !text || !*text) return;
+    GdkDisplay *disp = gdk_display_get_default();
+    GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+    if (cb) {
+        emocon_arm_clip_suppress(ctx);
+        gdk_clipboard_set_text(cb, text);
+        if (disp) gdk_display_flush(disp);
+    }
+
+    bool had_focus = (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win)));
+    if (had_focus) {
+        ctx->search_active = false;
+        ctx->esc_cleared_search = false;
+        gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
+        if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
+    }
+
+    bool verified_target = (target_token != 0 && target_token != EMOCON_TARGET_INVALID);
+    bool has_saved = restore_clipboard && verified_target
+        && (ctx->saved_clip_text != NULL || ctx->saved_clip_tex != NULL);
+    const char *ok_msg = (pasted_msg && pasted_msg[0]) ? pasted_msg : "Pasted ✓";
+    bool auto_pasted = emocon_finish_clipboard_paste_delivery_for_target(
+        ctx, had_focus, has_saved ? false : should_close, true, target_token,
+        ok_msg,
+        "Copied to clipboard · press " EMOCON_PASTE_KEY " to paste");
+
+    if (auto_pasted && has_saved) {
+        ctx->gif_clip_active = true;
+        ctx->gif_close_after_restore = should_close;
+        if (ctx->gif_restore_clip_id) g_source_remove(ctx->gif_restore_clip_id);
+        ctx->gif_restore_clip_id = g_timeout_add(450, restore_saved_clipboard_cb, ctx);
+    } else {
+        clear_saved_clipboard(ctx);
+    }
+}
 
 static void gif_deliver_now(
     AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard, uint64_t target_token)
@@ -785,29 +834,42 @@ static void finish_snapshot_and_deliver(GifDeliverReq *req, char *txt, GdkTextur
             if (ctx->gif_pending_path && ctx->win && gtk_widget_get_visible(ctx->win)
                 && ctx->gif_pending_show_gen == ctx->show_generation) {
                 char *next_path = ctx->gif_pending_path;
+                bool next_is_text = ctx->gif_pending_is_text;
+                char *next_msg = ctx->gif_pending_msg;
                 bool next_close = ctx->gif_pending_close;
                 uint64_t next_tok = ctx->gif_pending_target_token;
                 bool next_restore = req->restore_clipboard;
                 ctx->gif_pending_path = NULL;
-                g_free(req->path);
-                g_free(req);
+                ctx->gif_pending_is_text = false;
+                ctx->gif_pending_msg = NULL;
+                gif_deliver_req_free(req);
                 /* Take a fresh clipboard snapshot for the new picker cycle's pending selection! */
-                emocon_deliver_gif_file_for_target(ctx, next_path, next_close, next_restore, true, next_tok);
+                if (next_is_text) {
+                    emocon_deliver_clipboard_text(ctx, next_path, next_close, next_restore, next_msg);
+                } else {
+                    emocon_deliver_gif_file_for_target(ctx, next_path, next_close, next_restore, true, next_tok);
+                }
                 g_free(next_path);
+                g_free(next_msg);
                 return;
             }
             g_clear_pointer(&ctx->gif_pending_path, g_free);
-            g_free(req->path);
-            g_free(req);
+            ctx->gif_pending_is_text = false;
+            g_clear_pointer(&ctx->gif_pending_msg, g_free);
+            gif_deliver_req_free(req);
             return;
         }
-        /* Same picker generation: if user clicked a second GIF while snapshot was in flight, deliver latest */
-        char *deliver_path = req->path;
+        /* Same picker generation: if user clicked a second item while snapshot was in flight, deliver latest */
+        char *deliver_payload = req->path;
+        bool deliver_is_text = req->is_plain_text;
+        const char *deliver_msg = req->pasted_msg;
         bool deliver_close = req->should_close;
         uint64_t deliver_tok = req->target_token;
         uint64_t deliver_gen = req->show_gen;
         if (ctx->gif_pending_path) {
-            deliver_path = ctx->gif_pending_path;
+            deliver_payload = ctx->gif_pending_path;
+            deliver_is_text = ctx->gif_pending_is_text;
+            deliver_msg = ctx->gif_pending_msg;
             deliver_close = ctx->gif_pending_close;
             deliver_tok = ctx->gif_pending_target_token;
             deliver_gen = ctx->gif_pending_show_gen;
@@ -817,22 +879,28 @@ static void finish_snapshot_and_deliver(GifDeliverReq *req, char *txt, GdkTextur
             g_free(txt);
             if (tex) g_object_unref(tex);
             g_clear_pointer(&ctx->gif_pending_path, g_free);
-            g_free(req->path);
-            g_free(req);
+            ctx->gif_pending_is_text = false;
+            g_clear_pointer(&ctx->gif_pending_msg, g_free);
+            gif_deliver_req_free(req);
             return;
         }
         g_clear_pointer(&ctx->saved_clip_text, g_free);
         g_clear_object(&ctx->saved_clip_tex);
         ctx->saved_clip_text = txt;
         ctx->saved_clip_tex = tex;
-        gif_deliver_now(ctx, deliver_path, deliver_close, req->restore_clipboard, deliver_tok);
+        if (deliver_is_text) {
+            plain_text_deliver_now(ctx, deliver_payload, deliver_close, req->restore_clipboard, deliver_tok, deliver_msg);
+        } else {
+            gif_deliver_now(ctx, deliver_payload, deliver_close, req->restore_clipboard, deliver_tok);
+        }
         g_clear_pointer(&ctx->gif_pending_path, g_free);
+        ctx->gif_pending_is_text = false;
+        g_clear_pointer(&ctx->gif_pending_msg, g_free);
     } else {
         g_free(txt);
         if (tex) g_object_unref(tex);
     }
-    g_free(req->path);
-    g_free(req);
+    gif_deliver_req_free(req);
 }
 
 static void on_saved_clip_text_ready(GObject *src, GAsyncResult *res, gpointer data) {
@@ -845,8 +913,7 @@ static void on_saved_clip_text_ready(GObject *src, GAsyncResult *res, gpointer d
         g_free(txt);
         if (cancelled) {
             /* Do not touch req->ctx on cancel: emocon_gif_cleanup already reset snapshot state before free */
-            g_free(req->path);
-            g_free(req);
+            gif_deliver_req_free(req);
             return;
         }
         txt = NULL;
@@ -864,13 +931,101 @@ static void on_saved_clip_tex_ready(GObject *src, GAsyncResult *res, gpointer da
         if (tex) g_object_unref(tex);
         if (cancelled) {
             /* Do not touch req->ctx on cancel: emocon_gif_cleanup already reset snapshot state before free */
-            g_free(req->path);
-            g_free(req);
+            gif_deliver_req_free(req);
             return;
         }
         tex = NULL;
     }
     finish_snapshot_and_deliver(req, NULL, tex);
+}
+
+void emocon_deliver_clipboard_text(
+    AppCtx *ctx, const char *text, bool should_close, bool restore_clipboard, const char *pasted_msg)
+{
+    if (!ctx || !text || !*text || getenv("EMOCON_SELFTEST")) return;
+    if (!ctx->win || !gtk_widget_get_visible(ctx->win)) return;
+
+    uint64_t target_token = emocon_bridge_peek_target();
+    uint64_t show_gen = ctx->show_generation;
+    bool verified_target = (target_token != 0 && target_token != EMOCON_TARGET_INVALID);
+    bool want_restore = restore_clipboard && verified_target;
+
+    if (!want_restore) {
+        emocon_gif_discard_pending_restore(ctx);
+        clear_saved_clipboard(ctx);
+        plain_text_deliver_now(ctx, text, should_close, false, target_token, pasted_msg);
+        return;
+    }
+
+    if (ctx->gif_clip_active && (ctx->saved_clip_text != NULL || ctx->saved_clip_tex != NULL)) {
+        if (ctx->gif_restore_clip_id) {
+            g_source_remove(ctx->gif_restore_clip_id);
+            ctx->gif_restore_clip_id = 0;
+        }
+        if (ctx->gif_close_after_id) {
+            g_source_remove(ctx->gif_close_after_id);
+            ctx->gif_close_after_id = 0;
+        }
+        plain_text_deliver_now(ctx, text, should_close, true, target_token, pasted_msg);
+        return;
+    }
+
+    if (ctx->gif_snap_in_flight) {
+        g_free(ctx->gif_pending_path);
+        g_free(ctx->gif_pending_msg);
+        ctx->gif_pending_path = g_strdup(text);
+        ctx->gif_pending_is_text = true;
+        ctx->gif_pending_msg = g_strdup(pasted_msg ? pasted_msg : "Pasted ✓");
+        ctx->gif_pending_close = should_close;
+        ctx->gif_pending_target_token = target_token;
+        ctx->gif_pending_show_gen = show_gen;
+        return;
+    }
+
+    GdkDisplay *disp = gdk_display_get_default();
+    GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
+    GdkContentFormats *fmts = cb ? gdk_clipboard_get_formats(cb) : NULL;
+    if (cb && fmts) {
+        bool is_concealed = gdk_content_formats_contain_mime_type(fmts, "x-kde-passwordManagerHint")
+            || gdk_content_formats_contain_mime_type(fmts, "application/x-nspasteboard-concealed");
+        if (!is_concealed) {
+            if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
+            if (gdk_content_formats_contain_gtype(fmts, GDK_TYPE_TEXTURE)
+                || gdk_content_formats_contain_mime_type(fmts, "image/png")
+                || gdk_content_formats_contain_mime_type(fmts, "image/jpeg")) {
+                ctx->gif_snap_in_flight = true;
+                GifDeliverReq *req = g_new0(GifDeliverReq, 1);
+                req->ctx = ctx;
+                req->path = g_strdup(text);
+                req->is_plain_text = true;
+                req->pasted_msg = g_strdup(pasted_msg ? pasted_msg : "Pasted ✓");
+                req->should_close = should_close;
+                req->restore_clipboard = true;
+                req->target_token = target_token;
+                req->show_gen = show_gen;
+                gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_saved_clip_tex_ready, req);
+                return;
+            }
+            if (gdk_content_formats_contain_gtype(fmts, G_TYPE_STRING)
+                || gdk_content_formats_contain_mime_type(fmts, "text/plain;charset=utf-8")
+                || gdk_content_formats_contain_mime_type(fmts, "text/plain")) {
+                ctx->gif_snap_in_flight = true;
+                GifDeliverReq *req = g_new0(GifDeliverReq, 1);
+                req->ctx = ctx;
+                req->path = g_strdup(text);
+                req->is_plain_text = true;
+                req->pasted_msg = g_strdup(pasted_msg ? pasted_msg : "Pasted ✓");
+                req->should_close = should_close;
+                req->restore_clipboard = true;
+                req->target_token = target_token;
+                req->show_gen = show_gen;
+                gdk_clipboard_read_text_async(cb, ctx->gif_cancellable, on_saved_clip_text_ready, req);
+                return;
+            }
+        }
+    }
+    clear_saved_clipboard(ctx);
+    plain_text_deliver_now(ctx, text, should_close, false, target_token, pasted_msg);
 }
 
 void emocon_deliver_gif_file_for_target(
@@ -904,7 +1059,9 @@ void emocon_deliver_gif_file_for_target(
         /* Snapshot already in flight: update pending target instead of re-reading our own GIF */
         if (ctx->gif_snap_in_flight) {
             g_free(ctx->gif_pending_path);
+            g_clear_pointer(&ctx->gif_pending_msg, g_free);
             ctx->gif_pending_path = g_strdup(path);
+            ctx->gif_pending_is_text = false;
             ctx->gif_pending_close = should_close;
             ctx->gif_pending_target_token = target_token;
             ctx->gif_pending_show_gen = show_gen;
@@ -1987,6 +2144,8 @@ void emocon_gif_cleanup(AppCtx *ctx) {
     }
     ctx->gif_snap_in_flight = false;
     g_clear_pointer(&ctx->gif_pending_path, g_free);
+    ctx->gif_pending_is_text = false;
+    g_clear_pointer(&ctx->gif_pending_msg, g_free);
     g_clear_pointer(&ctx->last_auto_gif_url, g_free);
     g_clear_pointer(&ctx->gif_online_query, g_free);
     g_clear_pointer(&ctx->gif_online_next_cursor, g_free);

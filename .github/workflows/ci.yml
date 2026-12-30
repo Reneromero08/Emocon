@@ -842,9 +842,20 @@ jobs:
             const t0_new = impl2.CaptureTarget();
             assert.ok(t0_new > 0 && t0_new !== t0);
             assert.equal(impl2.VerifyTargetActive(t0_new), true);
+            // 8. Terminal windows emit Ctrl+Shift+V (6 key events with KEY_LEFTSHIFT=42) instead of Ctrl+V!
+            const termW = { n: 'Terminal', destroyed: false, get_title: () => 'bash', get_gtk_application_id: () => 'org.gnome.Terminal', get_wm_class: () => 'gnome-terminal-server', get_wm_class_instance: () => 'gnome-terminal-server', get_client_type: () => 0, get_compositor_private: () => ({}), activate: () => { focusWin = termW; } };
+            setF(termW, true);
+            const tokTerm = impl2.CaptureTarget();
+            const keysBeforeTerm = keys.length;
+            res = null; impl2.PasteClipboardForTargetAsync(tokTerm, { return_value: (v) => { res = v.val[0]; } });
+            flush();
+            assert.equal(res, true);
+            const termKeys = keys.slice(keysBeforeTerm);
+            assert.equal(termKeys.length, 6);
+            assert.deepEqual(termKeys.map(e => [e.k, e.s]), [[29,1],[42,1],[47,1],[47,0],[42,0],[29,0]]);
           };
           runCase(false); runCase(true);
-          console.log('ok: GNOME 46/51 notified transition, disappeared target, reload & eviction verified');
+          console.log('ok: GNOME 46/51 notified transition, disappeared target, reload, eviction & terminal Ctrl+Shift+V verified');
           EOF
 
       - name: Run Xvfb UI & geometry governance suite (Blood)

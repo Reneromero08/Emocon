@@ -108,6 +108,7 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     if (ctx->sw_clipboard) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clipboard), ctx->clipboard_enabled);
     if (ctx->sw_clip_clear_startup) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clip_clear_startup), ctx->clipboard_clear_on_startup);
     if (ctx->sw_clip_auto_gif_url) gtk_switch_set_active(GTK_SWITCH(ctx->sw_clip_auto_gif_url), ctx->clipboard_auto_gif_url);
+    if (ctx->sw_strip_markdown_paste) gtk_switch_set_active(GTK_SWITCH(ctx->sw_strip_markdown_paste), ctx->strip_markdown_paste);
     const char *gpmodes[2] = { "file", "url" };
     for (int i = 0; i < 2; i++) {
         if (ctx->gif_paste_btns[i]) {
@@ -213,6 +214,7 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     if (ctx->sw_clipboard) gtk_widget_set_sensitive(ctx->sw_clipboard, rw);
     if (ctx->sw_clip_clear_startup) gtk_widget_set_sensitive(ctx->sw_clip_clear_startup, rw);
     if (ctx->sw_clip_auto_gif_url) gtk_widget_set_sensitive(ctx->sw_clip_auto_gif_url, rw);
+    if (ctx->sw_strip_markdown_paste) gtk_widget_set_sensitive(ctx->sw_strip_markdown_paste, rw);
     if (ctx->sw_gif_restore_clip) gtk_widget_set_sensitive(ctx->sw_gif_restore_clip, rw);
     if (ctx->gif_api_entry) gtk_widget_set_sensitive(ctx->gif_api_entry, rw);
     if (ctx->gif_api_save_btn) gtk_widget_set_sensitive(ctx->gif_api_save_btn, rw);
@@ -354,6 +356,14 @@ static void on_sw_clip_auto_gif_url(GObject *obj, GParamSpec *pspec, gpointer da
     if (ctx->syncing_settings) return;
     ctx->clipboard_auto_gif_url = gtk_switch_get_active(GTK_SWITCH(obj));
     emocon_set_setting(ctx, "clipboard_auto_gif_url", ctx->clipboard_auto_gif_url ? "1" : "0");
+}
+
+static void on_sw_strip_markdown_paste(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = (AppCtx *)data;
+    if (ctx->syncing_settings) return;
+    ctx->strip_markdown_paste = gtk_switch_get_active(GTK_SWITCH(obj));
+    emocon_set_setting(ctx, "strip_markdown_paste", ctx->strip_markdown_paste ? "1" : "0");
 }
 
 static void on_clear_clipboard(GtkButton *btn, gpointer data) {
@@ -1108,6 +1118,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     ctx->sw_clipboard = add_toggle_row(ccard, "Clipboard history", "On by default · Stored locally · Skips copies marked sensitive", G_CALLBACK(on_sw_clipboard), ctx);
     ctx->sw_clip_clear_startup = add_toggle_row(ccard, "Clear clipboard on startup", "Wipe unpinned copies on restart", G_CALLBACK(on_sw_clip_clear_startup), ctx);
     ctx->sw_clip_auto_gif_url = add_toggle_row(ccard, "Auto-download copied .gif URLs", "Fetch direct .gif links copied to clipboard", G_CALLBACK(on_sw_clip_auto_gif_url), ctx);
+    ctx->sw_strip_markdown_paste = add_toggle_row(ccard, "Strip Markdown on paste", "Clean headings, bold & fences by default · Alt inverts", G_CALLBACK(on_sw_strip_markdown_paste), ctx);
     gtk_box_append(GTK_BOX(med_root), ccard);
     gtk_stack_add_named(GTK_STACK(st), med_page, "media");
 
@@ -1245,6 +1256,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
         { "Move selection",         "Ctrl + Arrows" },
         { "Insert & close",         "Enter" },
         { "Insert (stay / invert)", "Shift + Enter" },
+        { "Paste clean (toggle MD)", "Alt + Enter / Click" },
         { "Switch main tab",        "Ctrl + 1–5 / Tab" },
         { "Switch sub-menu / tab",  "Ctrl + Shift + ←/→" },
         { "Reorder snip",           "Ctrl + Shift + ↑/↓" },

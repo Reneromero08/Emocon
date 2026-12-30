@@ -297,12 +297,23 @@ int main(void) {
     assert((dims_ok >> 32) == 8ULL && (dims_ok & 0xFFFFFFFFULL) == 8ULL);
     assert(emocon_host_verify_png(bad_huff_adler_png, sizeof(bad_huff_adler_png)) == 0ULL);
 
+    /* 17. Multiline, tabbed, or >2KB text routes to plain-text clipboard paste (bypassing IME commit_string) */
+    assert(!emocon_text_needs_clipboard_paste("🔥", strlen("🔥")));
+    assert(!emocon_text_needs_clipboard_paste("single line snippet", strlen("single line snippet")));
+    assert(emocon_text_needs_clipboard_paste("line 1\nline 2", strlen("line 1\nline 2")));
+    assert(emocon_text_needs_clipboard_paste("col1\tcol2", strlen("col1\tcol2")));
+    assert(emocon_text_needs_clipboard_paste("cr\rline", strlen("cr\rline")));
+    char long_single[2100];
+    memset(long_single, 'a', sizeof(long_single) - 1);
+    long_single[sizeof(long_single) - 1] = '\0';
+    assert(emocon_text_needs_clipboard_paste(long_single, sizeof(long_single) - 1));
+
     g_free(ctx->clip_dir);
     g_free(ctx->gif_dir);
     g_free(ctx->gif_cache_dir);
     g_hash_table_destroy(ctx->gif_dl_targets);
     g_queue_clear_full(&ctx->cmd_queue, g_free);
     g_free(ctx);
-    printf("ok: all 16 production-C tracked-response, queue, KV dir, INDEX_HEALTH, libpng, and TSV cases passed!\n");
+    printf("ok: all 17 production-C tracked-response, queue, KV dir, INDEX_HEALTH, libpng, multiline-paste, and TSV cases passed!\n");
     return 0;
 }

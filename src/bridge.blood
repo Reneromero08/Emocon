@@ -343,6 +343,7 @@ pub fn encode_config_kv(cfg: Config) -> std.bytes.Bytes {
     b.push_str("clipboard_enabled="); b.push_str(if cfg.clipboard_enabled { "1\n" } else { "0\n" })
     b.push_str("clipboard_clear_on_startup="); b.push_str(if cfg.clipboard_clear_on_startup { "1\n" } else { "0\n" })
     b.push_str("clipboard_auto_gif_url="); b.push_str(if cfg.clipboard_auto_gif_url { "1\n" } else { "0\n" })
+    b.push_str("strip_markdown_paste="); b.push_str(if cfg.strip_markdown_paste { "1\n" } else { "0\n" })
     b.push_str("clipboard_notice_seen="); b.push_str(if cfg.clipboard_notice_seen { "1\n" } else { "0\n" })
     b.push_str("gnome_login_tip_seen="); b.push_str(if cfg.gnome_login_tip_seen { "1\n" } else { "0\n" })
     b.push_str("gif_paste_mode="); b.push_str(cfg.gif_paste_mode); b.push_str("\n")
@@ -957,6 +958,8 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         cfg.clipboard_clear_on_startup = (val == "1" || val == "true")
     } else if key == "clipboard_auto_gif_url" {
         cfg.clipboard_auto_gif_url = (val == "1" || val == "true")
+    } else if key == "strip_markdown_paste" {
+        cfg.strip_markdown_paste = (val == "1" || val == "true")
     } else if key == "clipboard_notice_seen" {
         cfg.clipboard_notice_seen = (val == "1" || val == "true")
     } else if key == "gnome_login_tip_seen" {
@@ -1742,10 +1745,41 @@ pub fn handle_host_cmd(
     } else if op == "CLIP_PICK" && parts.len() >= 3 {
         let cid = resolve_clip_id(clip_idx, undo_st, parts[1])
         let path = clip_file_path(clip_dir, cid)
+        let want_clean = (parts.len() >= 4 && parts[3] == "1")
+        if want_clean {
+            let raw_opt = try { Option.Some(std.sys.Fs.read_text(path)?) } catch {
+                std.sys.IoError { .. } => .None,
+                std.Malformed { .. } => .None,
+            }
+            if raw_opt is .Some(raw_txt) {
+                let clean = strip_markdown_plain_text(raw_txt)
+                let out = std.bytes.Bytes.with_capacity(clean.len() + 8)
+                out.push_str(parts[2])
+                out.push_str("\t0\t")
+                out.push_str(clean)
+                return reply_bytes("TEXT_DELIVER", move out)
+            }
+        }
         let resp = parts[2].clone()
         resp.push("\t")
         resp.push(path)
         return reply_str("CLIP_DELIVER", resp)
+    } else if op == "SNIP_PICK_CLEAN" && parts.len() >= 3 {
+        let title = unescape_tsv(parts[1])
+        let close_f = parts[2]
+        for s in cfg.text_snippets {
+            if !s.is_image && s.title == title {
+                record_recent(mut cfg, "snippet", title)
+                let _ = persist_config_ok(cfg, cfg_path, undo_st)
+                let clean = strip_markdown_plain_text(s.text)
+                let out = std.bytes.Bytes.with_capacity(clean.len() + 8)
+                out.push_str(close_f)
+                out.push_str("\t1\t")
+                out.push_str(clean)
+                return reply_bytes("TEXT_DELIVER", move out)
+            }
+        }
+        return .None
     } else if op == "CLIP_PICK_IMG" && parts.len() >= 2 {
         let path = clip_media_path(clip_dir, parts[1], true)
         let inv = if parts.len() >= 3 { parts[2] } else { "0" }

@@ -89,6 +89,25 @@ static void on_sheet_snip_step(GtkButton *btn, gpointer data) {
     emocon_request_view(ctx, true);
 }
 
+static void on_sheet_paste_clean_text(GtkButton *btn, gpointer data) {
+    (void)btn;
+    AppCtx *ctx = (AppCtx *)data;
+    if (!ctx || !ctx->sheet_kind[0] || !ctx->sheet_val_id) return;
+    emocon_flush_pending_edit(ctx);
+    bool should_close = ctx->close_on_pick;
+    if (strcmp(ctx->sheet_kind, "clip") == 0) {
+        char *ev = emocon_escape_tsv(ctx->sheet_val_id);
+        emocon_dismiss_action_sheet(ctx);
+        emocon_queue_cmdf(ctx, "CLIP_PICK\t%s\t%d\t1", ev, should_close ? 1 : 0);
+        g_free(ev);
+    } else if (strcmp(ctx->sheet_kind, "snippet") == 0) {
+        char *ev = emocon_escape_tsv(ctx->sheet_val_id);
+        emocon_dismiss_action_sheet(ctx);
+        emocon_queue_cmdf(ctx, "SNIP_PICK_CLEAN\t%s\t%d", ev, should_close ? 1 : 0);
+        g_free(ev);
+    }
+}
+
 static void on_sheet_delete_snippet(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
@@ -469,12 +488,21 @@ void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf) {
         || strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0) {
         bool is_clip = (strcmp(ctx->sheet_kind, "clip") == 0 || strcmp(ctx->sheet_kind, "clip_img") == 0);
         bool is_clip_img = (strcmp(ctx->sheet_kind, "clip_img") == 0);
+        bool is_text_item = (strcmp(ctx->sheet_kind, "snippet") == 0 || strcmp(ctx->sheet_kind, "clip") == 0);
         GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         GtkWidget *tlbl = gtk_label_new(is_clip_img ? "Save image as snippet" : (is_clip ? "Save as named snippet" : "Edit snippet details"));
         gtk_widget_add_css_class(tlbl, "emocon-sheet-title");
         gtk_label_set_xalign(GTK_LABEL(tlbl), 0.0f);
         gtk_widget_set_hexpand(tlbl, TRUE);
         gtk_box_append(GTK_BOX(hdr), tlbl);
+        if (is_text_item) {
+            GtkWidget *pbtn = gtk_button_new_with_label("Paste clean");
+            gtk_widget_add_css_class(pbtn, "emocon-action-pill");
+            gtk_widget_set_can_focus(pbtn, FALSE);
+            gtk_widget_set_tooltip_text(pbtn, "Strip Markdown formatting and paste as clean plain text");
+            g_signal_connect(pbtn, "clicked", G_CALLBACK(on_sheet_paste_clean_text), ctx);
+            gtk_box_append(GTK_BOX(hdr), pbtn);
+        }
         GtkWidget *xbtn = emocon_make_vector_btn("emocon-sheet-close", 24, 14, emocon_draw_title_close, NULL);
         g_signal_connect(xbtn, "clicked", G_CALLBACK(on_sheet_close_clicked), ctx);
         gtk_box_append(GTK_BOX(hdr), xbtn);

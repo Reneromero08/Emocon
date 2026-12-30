@@ -163,6 +163,38 @@ export class EmoconBridgeImpl {
             || inst === 'emocon-blood';
     }
 
+    _isTerminalWindow(win) {
+        if (!win)
+            return false;
+        const appId = ((typeof win.get_gtk_application_id === 'function')
+            ? (win.get_gtk_application_id() || '')
+            : '').toLowerCase();
+        const cls = ((typeof win.get_wm_class === 'function')
+            ? (win.get_wm_class() || '')
+            : '').toLowerCase();
+        const inst = ((typeof win.get_wm_class_instance === 'function')
+            ? (win.get_wm_class_instance() || '')
+            : '').toLowerCase();
+        const terms = new Set([
+            'org.gnome.terminal', 'gnome-terminal', 'gnome-terminal-server',
+            'org.gnome.console', 'kgx',
+            'org.gnome.ptyxis', 'app.devsuite.ptyxis', 'ptyxis',
+            'com.mitchellh.ghostty', 'ghostty',
+            'kitty', 'alacritty',
+            'org.wezfurlong.wezterm', 'wezterm', 'wezterm-gui',
+            'foot', 'footclient',
+            'com.gexperts.tilix', 'tilix',
+            'org.kde.konsole', 'konsole',
+            'terminator', 'xfce4-terminal', 'mate-terminal', 'lxterminal',
+            'xterm', 'uxterm', 'urxvt', 'rxvt', 'st', 'st-256color',
+            'rio', 'dev.warp.warp', 'warpterminal',
+            'com.raggesilver.blackbox', 'blackbox',
+            'guake', 'tilda', 'yakuake', 'sakura', 'terminology', 'contour',
+            'tabby', 'hyper',
+        ]);
+        return terms.has(appId) || terms.has(cls) || terms.has(inst);
+    }
+
     _onFocusWindowChanged() {
         try {
             const win = global.display.get_focus_window();
@@ -454,11 +486,21 @@ export class EmoconBridgeImpl {
                     if (nowFocus && nowFocus === expectedWin && this._isWindowAlive(nowFocus)) {
                         const now = GLib.get_monotonic_time();
                         const KEY_LEFTCTRL = 29;
+                        const KEY_LEFTSHIFT = 42;
                         const KEY_V = 47;
-                        vkb.notify_key(now, KEY_LEFTCTRL, Clutter.KeyState.PRESSED);
-                        vkb.notify_key(now + 1000, KEY_V, Clutter.KeyState.PRESSED);
-                        vkb.notify_key(now + 2000, KEY_V, Clutter.KeyState.RELEASED);
-                        vkb.notify_key(now + 3000, KEY_LEFTCTRL, Clutter.KeyState.RELEASED);
+                        if (this._isTerminalWindow(nowFocus)) {
+                            vkb.notify_key(now, KEY_LEFTCTRL, Clutter.KeyState.PRESSED);
+                            vkb.notify_key(now + 500, KEY_LEFTSHIFT, Clutter.KeyState.PRESSED);
+                            vkb.notify_key(now + 1000, KEY_V, Clutter.KeyState.PRESSED);
+                            vkb.notify_key(now + 2000, KEY_V, Clutter.KeyState.RELEASED);
+                            vkb.notify_key(now + 2500, KEY_LEFTSHIFT, Clutter.KeyState.RELEASED);
+                            vkb.notify_key(now + 3000, KEY_LEFTCTRL, Clutter.KeyState.RELEASED);
+                        } else {
+                            vkb.notify_key(now, KEY_LEFTCTRL, Clutter.KeyState.PRESSED);
+                            vkb.notify_key(now + 1000, KEY_V, Clutter.KeyState.PRESSED);
+                            vkb.notify_key(now + 2000, KEY_V, Clutter.KeyState.RELEASED);
+                            vkb.notify_key(now + 3000, KEY_LEFTCTRL, Clutter.KeyState.RELEASED);
+                        }
                         ok = true;
                     }
                 } catch (_e) {
