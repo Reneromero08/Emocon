@@ -648,6 +648,12 @@ static bool ibus_daemon_commit(const char *utf8_text, uint64_t target_token) {
     return true;
 }
 
+static bool wayland_vk_direct_enabled(void) {
+    const char *v = getenv("EMOCON_WAYLAND_VK_DIRECT");
+    if (!v) return false;
+    return strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "TRUE") == 0;
+}
+
 int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
     if (!utf8_text || !*utf8_text) return 0;
     if (target_token == EMOCON_TARGET_INVALID) return -1;
@@ -657,10 +663,10 @@ int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) 
     if (br == 1) return 1;
     if (br < 0) return -1;
     if (ibus_daemon_commit(utf8_text, target_token)) return 1;
-    /* On non-GNOME wlroots Wayland compositors (Hyprland, Sway, River, Niri, Wayfire) where
-     * GNOME bridge is confirmed absent (target_token == 0) and IBus is unavailable, type directly
-     * via native libwayland-client zwp_virtual_keyboard_v1! */
-    if (target_token == 0 && getenv("WAYLAND_DISPLAY") && !g_bridge_legacy_detected) {
+    /* On non-GNOME wlroots Wayland compositors (Hyprland, Sway, River, Niri, Wayfire), Wayland
+     * isolates external window focus from clients; default to safe manual clipboard delivery and
+     * allow opt-in direct typing via native zwp_virtual_keyboard_v1 when EMOCON_WAYLAND_VK_DIRECT=1. */
+    if (target_token == 0 && getenv("WAYLAND_DISPLAY") && !g_bridge_legacy_detected && wayland_vk_direct_enabled()) {
         if (emocon_wayland_vk_type_utf8(utf8_text)) return 1;
     }
     return 0;
@@ -763,9 +769,9 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
     if (target_token == EMOCON_TARGET_INVALID) return false;
     if (!getenv("WAYLAND_DISPLAY")) return false;
     if (target_token == 0) {
-        /* Confirmed non-GNOME Wayland (bridge absent, never legacy): use native wlroots
-         * zwp_virtual_keyboard_v1 Ctrl+V when supported by the compositor. */
-        if (!g_bridge_legacy_detected && emocon_wayland_vk_paste_ctrl_v()) {
+        /* Opt-in non-GNOME Wayland (bridge absent, never legacy, EMOCON_WAYLAND_VK_DIRECT=1):
+         * use native wlroots zwp_virtual_keyboard_v1 Ctrl+V when supported by the compositor. */
+        if (!g_bridge_legacy_detected && wayland_vk_direct_enabled() && emocon_wayland_vk_paste_ctrl_v()) {
             return true;
         }
         return false;
@@ -792,6 +798,10 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
 
 bool emocon_bridge_wayland_vk_ready(void) {
     return emocon_wayland_vk_probe();
+}
+
+bool emocon_bridge_wayland_vk_direct_active(void) {
+    return wayland_vk_direct_enabled() && emocon_wayland_vk_probe();
 }
 
 bool emocon_bridge_paste_clipboard(void) {

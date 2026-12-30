@@ -398,6 +398,8 @@ pub struct SysResult {
     pub ok: bool
     pub msg: str
     pub written_integration_bytes: Vec<u8> = []
+    pub written_icon_bytes: Vec<u8> = []
+    pub written_symbolic_icon_bytes: Vec<u8> = []
 }
 
 fn run_prog_checked1(prog: str, a1: str) -> CmdRes needs { std.sys.Process } {
@@ -1519,6 +1521,8 @@ pub fn install_launcher_and_shortcut_checked(
 
     if enable {
         st.install_kind = if pkg_mode { "package" } else { "user" }
+        let wrote_icon: Vec<u8> = []
+        let wrote_sym: Vec<u8> = []
         if !pkg_mode {
             let pre_l = preflight_user_launchers_checked(home, data_root, cfg_dir, logo_path, false)
             if !pre_l.ok {
@@ -1552,21 +1556,37 @@ pub fn install_launcher_and_shortcut_checked(
                 }
                 st.created_icon = true
                 st.icon_hash = content_digest(svg.view_of())
+                wrote_icon = move svg
             }
-            if !sym_src_p.is_empty() {
+            if !sym_src_p.is_empty() && path_exists_or_symlink(sym_src_p) {
                 let sym_svg = try { std.sys.Fs.read(sym_src_p)? } catch { std.sys.IoError { .. } => [] }
-                if !sym_svg.is_empty() {
-                    if !write_file_with_mode_staged(sym_icon_dst, sym_svg, "0644") {
-                        return SysResult { ok: false, msg: "Failed to install emocon-symbolic.svg icon" }
+                if sym_svg.is_empty() {
+                    return SysResult {
+                        ok: false,
+                        msg: "Failed to read Emocon symbolic SVG icon asset",
+                        written_icon_bytes: move wrote_icon,
                     }
-                    st.created_symbolic_icon = true
-                    st.symbolic_icon_hash = content_digest(sym_svg.view_of())
                 }
+                if !write_file_with_mode_staged(sym_icon_dst, sym_svg, "0644") {
+                    return SysResult {
+                        ok: false,
+                        msg: "Failed to install emocon-symbolic.svg icon",
+                        written_icon_bytes: move wrote_icon,
+                    }
+                }
+                st.created_symbolic_icon = true
+                st.symbolic_icon_hash = content_digest(sym_svg.view_of())
+                wrote_sym = move sym_svg
             }
             let desk_txt = build_desktop_entry(user_toggle)
             let desk_bytes = std.bytes.of_str(desk_txt)
             if !write_file_with_mode_staged(desk_path, desk_bytes, "0644") {
-                return SysResult { ok: false, msg: "Failed to write emocon.desktop launcher" }
+                return SysResult {
+                    ok: false,
+                    msg: "Failed to write emocon.desktop launcher",
+                    written_icon_bytes: move wrote_icon,
+                    written_symbolic_icon_bytes: move wrote_sym,
+                }
             }
             st.created_desktop = true
             st.desktop_hash = content_digest(desk_bytes.view_of())
@@ -1576,12 +1596,24 @@ pub fn install_launcher_and_shortcut_checked(
             let cur = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
             if !cur.ok || cur.out.is_empty() {
                 let wrote_b: Vec<u8> = if save_integration_state_staged(st, st_path) is .FailedBeforePublish { [] } else { encode_integration_state_bytes(st) }
-                return SysResult { ok: false, msg: "Failed to read GNOME custom-keybindings (gsettings unavailable)", written_integration_bytes: move wrote_b }
+                return SysResult {
+                    ok: false,
+                    msg: "Failed to read GNOME custom-keybindings (gsettings unavailable)",
+                    written_integration_bytes: move wrote_b,
+                    written_icon_bytes: move wrote_icon,
+                    written_symbolic_icon_bytes: move wrote_sym,
+                }
             }
             if !slot_safe_to_write(GNOME_KB_PERIOD, st.installed_main_cmd, false)
                 || !slot_safe_to_write(GNOME_KB_SEMICOLON, st.installed_main_cmd, false) {
                 let wrote_b: Vec<u8> = if save_integration_state_staged(st, st_path) is .FailedBeforePublish { [] } else { encode_integration_state_bytes(st) }
-                return SysResult { ok: false, msg: "Refusing to overwrite non-Emocon GNOME custom keybinding slot", written_integration_bytes: move wrote_b }
+                return SysResult {
+                    ok: false,
+                    msg: "Refusing to overwrite non-Emocon GNOME custom keybinding slot",
+                    written_integration_bytes: move wrote_b,
+                    written_icon_bytes: move wrote_icon,
+                    written_symbolic_icon_bytes: move wrote_sym,
+                }
             }
             let list_val = gsettings_list_add(cur.out, GNOME_KB_PERIOD, false)
             list_val = gsettings_list_add(list_val, GNOME_KB_SEMICOLON, false)
@@ -1604,7 +1636,13 @@ pub fn install_launcher_and_shortcut_checked(
                     st.installed_main_cmd = cmd_plain
                 }
                 let wrote_b: Vec<u8> = if save_integration_state_staged(st, st_path) is .FailedBeforePublish { [] } else { encode_integration_state_bytes(st) }
-                return SysResult { ok: false, msg: "Failed to configure GNOME Super+. / Super+; shortcuts", written_integration_bytes: move wrote_b }
+                return SysResult {
+                    ok: false,
+                    msg: "Failed to configure GNOME Super+. / Super+; shortcuts",
+                    written_integration_bytes: move wrote_b,
+                    written_icon_bytes: move wrote_icon,
+                    written_symbolic_icon_bytes: move wrote_sym,
+                }
             }
             st.bound_main_shortcuts = true
             st.installed_main_cmd = cmd_plain
@@ -1615,15 +1653,21 @@ pub fn install_launcher_and_shortcut_checked(
                 ok: true,
                 msg: "Super+. / Super+; shortcut enabled ✓",
                 written_integration_bytes: move int_bytes,
+                written_icon_bytes: move wrote_icon,
+                written_symbolic_icon_bytes: move wrote_sym,
             },
             .PublishedSyncDirFailed => return SysResult {
                 ok: false,
                 msg: "Failed to durably sync Emocon integration state",
                 written_integration_bytes: move int_bytes,
+                written_icon_bytes: move wrote_icon,
+                written_symbolic_icon_bytes: move wrote_sym,
             },
             .FailedBeforePublish => return SysResult {
                 ok: false,
                 msg: "Failed to persist Emocon integration state",
+                written_icon_bytes: move wrote_icon,
+                written_symbolic_icon_bytes: move wrote_sym,
             },
         }
     }
@@ -2452,11 +2496,19 @@ pub fn set_linux_autostart_checked(
             },
         }
     }
+    let prev_existed = false
+    let prev_bytes: Vec<u8> = []
     if path_exists_or_symlink(auto_p) {
         if !is_owned_autostart_file(auto_p, exec_cmd, st.autostart_hash) {
             let m = "Refusing to remove customized or non-Emocon autostart entry at "
             m.push(auto_p)
             return SysResult { ok: false, msg: m }
+        }
+        if is_regular_non_symlink(auto_p) {
+            prev_bytes = try { std.sys.Fs.read(auto_p)? } catch {
+                std.sys.IoError { .. } => return SysResult { ok: false, msg: "Failed to snapshot Emocon login autostart entry before disabling" },
+            }
+            prev_existed = true
         }
         if !remove_file_if_present(auto_p) {
             return SysResult { ok: false, msg: "Failed to remove Emocon login autostart entry" }
@@ -2465,8 +2517,28 @@ pub fn set_linux_autostart_checked(
     st.created_autostart = false
     st.autostart_hash = ""
     if has_existing_st {
-        if !save_integration_state_to(st, st_path) {
-            return SysResult { ok: false, msg: "Disabled autostart, but failed to update integration.json" }
+        let int_bytes = encode_integration_state_bytes(st)
+        match save_integration_state_staged(st, st_path) {
+            .Committed => {},
+            .PublishedSyncDirFailed => {
+                if prev_existed && !prev_bytes.is_empty() {
+                    let _ = write_file_with_mode_staged(auto_p, prev_bytes, "0644")
+                }
+                let cur_int = try { std.sys.Fs.read(st_path)? } catch { std.sys.IoError { .. } => [] }
+                if cur_int == int_bytes {
+                    let wr_rb = try { std.sys.Fs.write(st_path, prev_st_raw)?; true } catch { std.sys.IoError { .. } => false }
+                    if wr_rb && prev_st_mode != 0 && prev_st_mode != 384u16 {
+                        let _ = run_prog_checked2("chmod", octal_perm_str(prev_st_mode, "0600"), st_path)
+                    }
+                }
+                return SysResult { ok: false, msg: "Failed to durably sync integration.json while disabling autostart (rolled back)" }
+            },
+            .FailedBeforePublish => {
+                if prev_existed && !prev_bytes.is_empty() {
+                    let _ = write_file_with_mode_staged(auto_p, prev_bytes, "0644")
+                }
+                return SysResult { ok: false, msg: "Failed to update integration.json while disabling autostart (rolled back)" }
+            },
         }
     }
     SysResult { ok: true, msg: "Start in background on login disabled" }
@@ -2474,24 +2546,157 @@ pub fn set_linux_autostart_checked(
 
 pub const WIN_RUN_KEY: str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 
+pub fn normalize_windows_path(p: str) -> str {
+    let t = p.trim()
+    if t.is_empty() {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(t.len())
+    let prev_sep = false
+    for i in 0..t.len() {
+        let ch = t.byte(i)
+        let norm = if ch == 47u8 { 92u8 } else if ch >= 65u8 && ch <= 90u8 { ch + 32u8 } else { ch }
+        if norm == 92u8 {
+            // Preserve leading UNC `\\`, collapse other duplicate separators
+            if i == 0 || (i == 1 && prev_sep) || !prev_sep {
+                out.push_byte(92u8)
+            }
+            prev_sep = true
+        } else {
+            out.push_byte(norm)
+            prev_sep = false
+        }
+    }
+    let s = try { out.to_str()? } catch { std.Malformed { .. } => "" }
+    // Trim trailing backslash unless it is a drive root like `c:\`
+    let end = s.len()
+    while end > 1 && s.byte(end - 1) == 92u8 {
+        if end == 3 && s.byte(1) == 58u8 {
+            break
+        }
+        end -= 1
+    }
+    if end == s.len() {
+        return s
+    }
+    let trimmed = std.bytes.Bytes.with_capacity(end)
+    for k in 0..end { trimmed.push_byte(s.byte(k)) }
+    try { trimmed.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+fn find_substr_index(hay: str, needle: str) -> Option<u64> {
+    if needle.is_empty() || needle.len() > hay.len() {
+        return .None
+    }
+    let limit = hay.len() - needle.len() + 1
+    for i in 0..limit {
+        let matched = true
+        for j in 0..needle.len() {
+            if hay.byte(i + j) != needle.byte(j) {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn extract_windows_run_exe(reg_query_out: str) -> str {
+    for ln in reg_query_out.lines() {
+        let t = ln.trim()
+        if t.is_empty() {
+            continue
+        }
+        let low = ascii_lower(t)
+        let off = find_substr_index(low, "reg_expand_sz")
+        let tok_len: u64 = 13
+        if off is .None {
+            off = find_substr_index(low, "reg_sz")
+            tok_len = 6
+        }
+        let start: u64 = match off {
+            .Some(idx) => idx + tok_len,
+            .None => continue,
+        }
+        if start >= t.len() {
+            continue
+        }
+        let vb = std.bytes.Bytes.with_capacity(t.len() - start)
+        for k in start..t.len() { vb.push_byte(t.byte(k)) }
+        let val = (try { vb.to_str()? } catch { std.Malformed { .. } => "" }).trim()
+        if val.is_empty() {
+            return ""
+        }
+        if val.byte(0) == 34u8 {
+            // Quoted command path: `"C:\...\emocon-blood.exe" --background`
+            let end_q: u64 = 0
+            for k in 1..val.len() {
+                if val.byte(k) == 34u8 {
+                    end_q = k
+                    break
+                }
+            }
+            if end_q <= 1 {
+                return ""
+            }
+            let pb = std.bytes.Bytes.with_capacity(end_q - 1)
+            for k in 1..end_q { pb.push_byte(val.byte(k)) }
+            return (try { pb.to_str()? } catch { std.Malformed { .. } => "" }).trim()
+        }
+        // Unquoted command path: match up to `.exe` boundary if present, else first whitespace
+        let vlow = ascii_lower(val)
+        if find_substr_index(vlow, ".exe") is .Some(exe_idx) {
+            let exe_end = exe_idx + 4
+            if exe_end == val.len() || val.byte(exe_end) == 32u8 || val.byte(exe_end) == 9u8 {
+                let pb = std.bytes.Bytes.with_capacity(exe_end)
+                for k in 0..exe_end { pb.push_byte(val.byte(k)) }
+                return (try { pb.to_str()? } catch { std.Malformed { .. } => "" }).trim()
+            }
+        }
+        let sp = val.len()
+        for k in 0..val.len() {
+            if val.byte(k) == 32u8 || val.byte(k) == 9u8 {
+                sp = k
+                break
+            }
+        }
+        let pb = std.bytes.Bytes.with_capacity(sp)
+        for k in 0..sp { pb.push_byte(val.byte(k)) }
+        return (try { pb.to_str()? } catch { std.Malformed { .. } => "" }).trim()
+    }
+    ""
+}
+
+pub fn windows_run_entry_matches_exe(reg_query_out: str, expected_exe: str) -> bool {
+    let norm_exp = normalize_windows_path(expected_exe)
+    if norm_exp.is_empty() {
+        return false
+    }
+    let norm_act = normalize_windows_path(extract_windows_run_exe(reg_query_out))
+    !norm_act.is_empty() && norm_act == norm_exp
+}
+
 fn query_windows_autostart_raw() -> CmdRes needs { std.sys.Process } {
     run_prog_checked4("reg", "query", WIN_RUN_KEY, "/v", "Emocon")
 }
 
-pub fn is_windows_autostart_enabled() -> bool needs { std.sys.Process } {
+pub fn is_windows_autostart_enabled_for_exe(exe_path: str) -> bool needs { std.sys.Process } {
     let r = query_windows_autostart_raw()
-    r.ok && ascii_lower(r.out).contains("emocon-blood.exe")
+    r.ok && windows_run_entry_matches_exe(r.out, exe_path)
 }
 
 pub fn set_windows_autostart_checked(exe_path: str, enable: bool) -> SysResult needs { std.sys.Process } {
+    if exe_path.is_empty() {
+        return SysResult { ok: false, msg: "Unable to locate emocon-blood.exe for login autostart" }
+    }
     let existing = query_windows_autostart_raw()
-    if existing.ok && !ascii_lower(existing.out).contains("emocon-blood.exe") {
-        return SysResult { ok: false, msg: "Refusing to overwrite or delete non-Emocon Windows Run entry named Emocon" }
+    if existing.ok && !windows_run_entry_matches_exe(existing.out, exe_path) {
+        return SysResult { ok: false, msg: "Refusing to overwrite or delete Windows Run entry owned by another app or Emocon installation" }
     }
     if enable {
-        if exe_path.is_empty() {
-            return SysResult { ok: false, msg: "Unable to locate emocon-blood.exe for login autostart" }
-        }
         let val = "\""
         val.push(exe_path)
         val.push("\" --background")
@@ -2549,12 +2754,13 @@ pub fn resolve_autostart_exec_cmd(plat_id: u64, exe_dir: str) -> str needs { std
     ""
 }
 
-pub fn is_autostart_enabled(plat_id: u64) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+pub fn is_autostart_enabled_for_exe(plat_id: u64, exe_dir: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if plat_id == 0 {
         return is_linux_autostart_enabled_in(xdg_config_root())
     }
     if plat_id == 1 {
-        return is_windows_autostart_enabled()
+        let exe_cmd = resolve_autostart_exec_cmd(1, exe_dir)
+        return is_windows_autostart_enabled_for_exe(exe_cmd)
     }
     false
 }
@@ -2693,13 +2899,47 @@ pub fn read_kde_launch_binding_from_text(raw: str, desktop_file: str) -> str {
     ""
 }
 
-pub fn read_kde_launch_binding(cfg_root: str, desktop_file: str) -> str needs { std.sys.Fs } {
+pub enum KdeBindingInspect {
+    Absent,
+    Present(str),
+    Unreadable,
+    Malformed,
+}
+
+pub fn inspect_kde_launch_binding(cfg_root: str, desktop_file: str) -> KdeBindingInspect needs { std.sys.Fs, std.sys.Process } {
     let p = std.path.join(cfg_root, "kglobalshortcutsrc")
-    let raw = try { std.sys.Fs.read_text(p)? } catch {
-        std.sys.IoError { .. } => return "",
-        std.Malformed { .. } => return "",
+    if !path_exists_or_symlink(p) {
+        return .Absent
     }
-    read_kde_launch_binding_from_text(raw, desktop_file)
+    let raw = try { std.sys.Fs.read_text(p)? } catch {
+        std.sys.IoError { .. } => return .Unreadable,
+        std.Malformed { .. } => return .Malformed,
+    }
+    let target_hdr = "[services]["
+    target_hdr.push(desktop_file)
+    target_hdr.push("]")
+    let in_grp = false
+    for ln in raw.lines() {
+        let t = ln.trim()
+        if t.starts_with("[") {
+            in_grp = (t == target_hdr)
+            continue
+        }
+        if in_grp && t.starts_with("_launch=") {
+            let b = std.bytes.Bytes.with_capacity(t.len() - 8)
+            for k in 8..t.len() { b.push_byte(t.byte(k)) }
+            let v = try { b.to_str()? } catch { std.Malformed { .. } => return .Malformed }
+            return .Present(v)
+        }
+    }
+    .Absent
+}
+
+pub fn read_kde_launch_binding(cfg_root: str, desktop_file: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    match inspect_kde_launch_binding(cfg_root, desktop_file) {
+        .Present(v) => v,
+        _ => "",
+    }
 }
 
 fn is_kde_binding_empty_or_none(val: str) -> bool {
@@ -2816,8 +3056,8 @@ pub const KDE_STOCK_MAIN_BINDING: str = "Meta+.,none,Emocon"
 pub const KDE_STOCK_SNIPS_BINDING: str = "Meta+V,none,Emocon Snips"
 
 /// Configure KDE Plasma 6/5 global shortcuts (`Meta+.` for Emocon and optionally `Meta+V` for Snips)
-/// via `kwriteconfig6`/`kwriteconfig5` + `emocon-snips.desktop`, with full value ownership,
-/// conflict refusal, and rollback on failure.
+/// via `kwriteconfig6`/`kwriteconfig5` + `emocon-snips.desktop`, with tri-state binding inspection,
+/// conflict refusal, and full rollback (including manifest SyncDir failures).
 pub fn install_kde_shortcuts_checked(
     cfg_root: str,
     data_root: str,
@@ -2827,14 +3067,41 @@ pub fn install_kde_shortcuts_checked(
     run_kde_tools: bool,
 ) -> SysResult needs { std.sys.Fs, std.sys.Process } {
     let st_path = integration_state_path(cfg_dir)
+    let has_existing_st = false
+    let prev_st_raw: Vec<u8> = []
+    let prev_st_mode: u16 = 0
     let st = match inspect_integration_state_from(st_path) {
         .Absent => IntegrationState {},
-        .Valid(s) => move s,
+        .Valid(s) => {
+            has_existing_st = true
+            let st_meta = try { Option.Some(std.sys.Fs.lstat(st_path)?) } catch { std.sys.IoError { .. } => .None }
+            if st_meta is .Some(sm) {
+                prev_st_mode = sm.mode & 511u16
+            }
+            prev_st_raw = try { std.sys.Fs.read(st_path)? } catch {
+                std.sys.IoError { .. } => return SysResult { ok: false, msg: "Failed to read existing Emocon integration.json — refusing to configure KDE shortcuts" },
+            }
+            move s
+        },
         .Unreadable => return SysResult { ok: false, msg: "Existing Emocon integration.json is unreadable — refusing to configure KDE shortcuts" },
         .Malformed => return SysResult { ok: false, msg: "Existing Emocon integration.json is malformed — refusing to configure KDE shortcuts" },
     }
-    let prev_main = read_kde_launch_binding(cfg_root, "emocon.desktop")
-    let prev_snips = read_kde_launch_binding(cfg_root, "emocon-snips.desktop")
+    let prev_main = match inspect_kde_launch_binding(cfg_root, "emocon.desktop") {
+        .Absent => "",
+        .Present(v) => v,
+        .Unreadable => return SysResult { ok: false, msg: "Existing KDE kglobalshortcutsrc is unreadable — refusing to modify shortcuts" },
+        .Malformed => return SysResult { ok: false, msg: "Existing KDE kglobalshortcutsrc is malformed — refusing to modify shortcuts" },
+    }
+    let prev_snips = if enable_snips {
+        match inspect_kde_launch_binding(cfg_root, "emocon-snips.desktop") {
+            .Absent => "",
+            .Present(v) => v,
+            .Unreadable => return SysResult { ok: false, msg: "Existing KDE kglobalshortcutsrc is unreadable — refusing to modify shortcuts" },
+            .Malformed => return SysResult { ok: false, msg: "Existing KDE kglobalshortcutsrc is malformed — refusing to modify shortcuts" },
+        }
+    } else {
+        ""
+    }
     if !is_kde_binding_empty_or_none(prev_main) && !is_kde_binding_owned(prev_main, st.kde_main_binding, KDE_STOCK_MAIN_BINDING) {
         return SysResult { ok: false, msg: "Refusing to overwrite customized KDE Plasma shortcut for emocon.desktop" }
     }
@@ -2853,7 +3120,9 @@ pub fn install_kde_shortcuts_checked(
                 return SysResult { ok: false, msg: m }
             }
             prev_snips_desk_existed = true
-            prev_snips_desk_bytes = try { std.sys.Fs.read(snips_desk)? } catch { std.sys.IoError { .. } => [] }
+            prev_snips_desk_bytes = try { std.sys.Fs.read(snips_desk)? } catch {
+                std.sys.IoError { .. } => return SysResult { ok: false, msg: "Failed to snapshot existing emocon-snips.desktop before KDE setup" },
+            }
         }
         let mk_ok = try { std.sys.Fs.make_dir_all(desk_dir)?; true } catch { std.sys.IoError { .. } => false }
         let sbytes = std.bytes.of_str(build_snips_desktop_entry(toggle_path))
@@ -2869,17 +3138,41 @@ pub fn install_kde_shortcuts_checked(
     if run_kde_tools {
         let kw = find_kwriteconfig_bin()
         if kw.is_empty() {
-            if !save_integration_state_to(st, st_path) {
-                if enable_snips {
-                    if prev_snips_desk_existed && !prev_snips_desk_bytes.is_empty() {
-                        let _ = write_file_with_mode_staged(snips_desk, prev_snips_desk_bytes, "0644")
-                    } else {
-                        let _ = remove_file_if_present(snips_desk)
+            let int_bytes_nokw = encode_integration_state_bytes(st)
+            match save_integration_state_staged(st, st_path) {
+                .Committed => return SysResult { ok: true, msg: "KDE desktop entries installed (kwriteconfig6/5 not found; bind Meta+. in System Settings → Shortcuts)" },
+                .PublishedSyncDirFailed => {
+                    if enable_snips {
+                        if prev_snips_desk_existed && !prev_snips_desk_bytes.is_empty() {
+                            let _ = write_file_with_mode_staged(snips_desk, prev_snips_desk_bytes, "0644")
+                        } else {
+                            let _ = remove_file_if_present(snips_desk)
+                        }
                     }
-                }
-                return SysResult { ok: false, msg: "kwriteconfig6/5 not found and failed to persist integration state" }
+                    let cur_int = try { std.sys.Fs.read(st_path)? } catch { std.sys.IoError { .. } => [] }
+                    if cur_int == int_bytes_nokw {
+                        if has_existing_st {
+                            let wr_rb = try { std.sys.Fs.write(st_path, prev_st_raw)?; true } catch { std.sys.IoError { .. } => false }
+                            if wr_rb && prev_st_mode != 0 && prev_st_mode != 384u16 {
+                                let _ = run_prog_checked2("chmod", octal_perm_str(prev_st_mode, "0600"), st_path)
+                            }
+                        } else {
+                            let _ = remove_file_if_present(st_path)
+                        }
+                    }
+                    return SysResult { ok: false, msg: "kwriteconfig6/5 not found and failed to durably sync integration state (rolled back)" }
+                },
+                .FailedBeforePublish => {
+                    if enable_snips {
+                        if prev_snips_desk_existed && !prev_snips_desk_bytes.is_empty() {
+                            let _ = write_file_with_mode_staged(snips_desk, prev_snips_desk_bytes, "0644")
+                        } else {
+                            let _ = remove_file_if_present(snips_desk)
+                        }
+                    }
+                    return SysResult { ok: false, msg: "kwriteconfig6/5 not found and failed to persist integration state" }
+                },
             }
-            return SysResult { ok: true, msg: "KDE desktop entries installed (kwriteconfig6/5 not found; bind Meta+. in System Settings → Shortcuts)" }
         }
         kw_used = kw.clone()
         if !run_kwriteconfig_set(kw, "emocon.desktop", KDE_STOCK_MAIN_BINDING) {
@@ -2923,27 +3216,57 @@ pub fn install_kde_shortcuts_checked(
             return SysResult { ok: false, msg: "Failed to reload KDE kglobalaccel daemon after writing shortcuts (rolled back)" }
         }
     }
-    if !save_integration_state_to(st, st_path) {
-        if !kw_used.is_empty() {
-            if wrote_snips_kb { let _ = restore_kde_launch_binding(kw_used, "emocon-snips.desktop", prev_snips) }
-            if wrote_main_kb { let _ = restore_kde_launch_binding(kw_used, "emocon.desktop", prev_main) }
-            let _ = reload_kde_kglobalaccel()
-        }
-        if enable_snips {
-            if prev_snips_desk_existed && !prev_snips_desk_bytes.is_empty() {
-                let _ = write_file_with_mode_staged(snips_desk, prev_snips_desk_bytes, "0644")
-            } else {
-                let _ = remove_file_if_present(snips_desk)
+    let int_bytes = encode_integration_state_bytes(st)
+    match save_integration_state_staged(st, st_path) {
+        .Committed => {},
+        .PublishedSyncDirFailed => {
+            if !kw_used.is_empty() {
+                if wrote_snips_kb { let _ = restore_kde_launch_binding(kw_used, "emocon-snips.desktop", prev_snips) }
+                if wrote_main_kb { let _ = restore_kde_launch_binding(kw_used, "emocon.desktop", prev_main) }
+                let _ = reload_kde_kglobalaccel()
             }
-        }
-        return SysResult { ok: false, msg: "Failed to persist Emocon integration state for KDE shortcuts (rolled back)" }
+            if enable_snips {
+                if prev_snips_desk_existed && !prev_snips_desk_bytes.is_empty() {
+                    let _ = write_file_with_mode_staged(snips_desk, prev_snips_desk_bytes, "0644")
+                } else {
+                    let _ = remove_file_if_present(snips_desk)
+                }
+            }
+            let cur_int = try { std.sys.Fs.read(st_path)? } catch { std.sys.IoError { .. } => [] }
+            if cur_int == int_bytes {
+                if has_existing_st {
+                    let wr_rb = try { std.sys.Fs.write(st_path, prev_st_raw)?; true } catch { std.sys.IoError { .. } => false }
+                    if wr_rb && prev_st_mode != 0 && prev_st_mode != 384u16 {
+                        let _ = run_prog_checked2("chmod", octal_perm_str(prev_st_mode, "0600"), st_path)
+                    }
+                } else {
+                    let _ = remove_file_if_present(st_path)
+                }
+            }
+            return SysResult { ok: false, msg: "Failed to durably sync Emocon integration state for KDE shortcuts (rolled back)" }
+        },
+        .FailedBeforePublish => {
+            if !kw_used.is_empty() {
+                if wrote_snips_kb { let _ = restore_kde_launch_binding(kw_used, "emocon-snips.desktop", prev_snips) }
+                if wrote_main_kb { let _ = restore_kde_launch_binding(kw_used, "emocon.desktop", prev_main) }
+                let _ = reload_kde_kglobalaccel()
+            }
+            if enable_snips {
+                if prev_snips_desk_existed && !prev_snips_desk_bytes.is_empty() {
+                    let _ = write_file_with_mode_staged(snips_desk, prev_snips_desk_bytes, "0644")
+                } else {
+                    let _ = remove_file_if_present(snips_desk)
+                }
+            }
+            return SysResult { ok: false, msg: "Failed to persist Emocon integration state for KDE shortcuts (rolled back)" }
+        },
     }
     let msg = if enable_snips {
         "KDE Plasma shortcuts configured (Meta+. and Meta+V) ✓"
     } else {
         "KDE Plasma shortcut configured (Meta+.) ✓"
     }
-    SysResult { ok: true, msg: msg }
+    SysResult { ok: true, msg: msg, written_integration_bytes: move int_bytes }
 }
 
 pub fn uninstall_kde_shortcuts_checked(
@@ -2963,27 +3286,39 @@ pub fn uninstall_kde_shortcuts_checked(
     let ok_all = true
     let modified = false
     if rm_main {
-        let cur_m = read_kde_launch_binding(cfg_root, "emocon.desktop")
-        if is_kde_binding_owned(cur_m, recorded_main, KDE_STOCK_MAIN_BINDING) {
-            if run_kwriteconfig_delete(kw, "emocon.desktop") {
-                modified = true
-            } else {
-                ok_all = false
-            }
+        match inspect_kde_launch_binding(cfg_root, "emocon.desktop") {
+            .Absent => {},
+            .Present(cur_m) => {
+                if is_kde_binding_owned(cur_m, recorded_main, KDE_STOCK_MAIN_BINDING) {
+                    if run_kwriteconfig_delete(kw, "emocon.desktop") {
+                        modified = true
+                    } else {
+                        ok_all = false
+                    }
+                }
+            },
+            .Unreadable => { ok_all = false },
+            .Malformed => { ok_all = false },
         }
     }
     if rm_snips {
-        let cur_s = read_kde_launch_binding(cfg_root, "emocon-snips.desktop")
-        if is_kde_binding_owned(cur_s, recorded_snips, KDE_STOCK_SNIPS_BINDING) {
-            if run_kwriteconfig_delete(kw, "emocon-snips.desktop") {
-                modified = true
-            } else {
-                ok_all = false
-            }
+        match inspect_kde_launch_binding(cfg_root, "emocon-snips.desktop") {
+            .Absent => {},
+            .Present(cur_s) => {
+                if is_kde_binding_owned(cur_s, recorded_snips, KDE_STOCK_SNIPS_BINDING) {
+                    if run_kwriteconfig_delete(kw, "emocon-snips.desktop") {
+                        modified = true
+                    } else {
+                        ok_all = false
+                    }
+                }
+            },
+            .Unreadable => { ok_all = false },
+            .Malformed => { ok_all = false },
         }
     }
     if modified && !reload_kde_kglobalaccel() {
         ok_all = false
     }
-    SysResult { ok: ok_all, msg: if ok_all { "KDE Plasma shortcuts removed ✓" } else { "Failed to remove or reload KDE Plasma shortcuts" } }
+    SysResult { ok: ok_all, msg: if ok_all { "KDE Plasma shortcuts removed ✓" } else { "Failed to verify, remove, or reload KDE Plasma shortcuts (ownership records kept)" } }
 }

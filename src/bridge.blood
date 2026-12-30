@@ -3122,13 +3122,13 @@ pub fn dispatch_host_cmd_checked(
         let on = if no_gsettings && plat_id == 1 {
             cfg.start_on_login
         } else {
-            is_autostart_enabled(plat_id)
+            is_autostart_enabled_for_exe(plat_id, exe_dir)
         }
         return reply_str("AUTOSTART_STATE", if on { "1" } else { "0" })
     }
     if raw.starts_with("SYS_SET_AUTOSTART\t") {
         let plat_id = EmoconHost.platform_id()
-        let cur_on = if no_gsettings && plat_id == 1 { cfg.start_on_login } else { is_autostart_enabled(plat_id) }
+        let cur_on = if no_gsettings && plat_id == 1 { cfg.start_on_login } else { is_autostart_enabled_for_exe(plat_id, exe_dir) }
         if undo_st.config_read_only {
             let resp = if cur_on { "1\t" } else { "0\t" }
             resp.push(if cfg.keep_in_background { "1\t" } else { "0\t" })
@@ -3148,7 +3148,7 @@ pub fn dispatch_host_cmd_checked(
             set_autostart_for_exe_checked(plat_id, exe_dir, enable)
         }
         if !os_res.ok {
-            let now_on = if no_gsettings && plat_id == 1 { prev_auto } else { is_autostart_enabled(plat_id) }
+            let now_on = if no_gsettings && plat_id == 1 { prev_auto } else { is_autostart_enabled_for_exe(plat_id, exe_dir) }
             let resp = if now_on { "1\t" } else { "0\t" }
             resp.push(if cfg.keep_in_background { "1\t" } else { "0\t" })
             resp.push(os_res.msg)
@@ -3166,7 +3166,7 @@ pub fn dispatch_host_cmd_checked(
             }
             cfg.start_on_login = prev_auto
             cfg.keep_in_background = prev_bg
-            let final_on = if no_gsettings && plat_id == 1 { cur_on } else { is_autostart_enabled(plat_id) }
+            let final_on = if no_gsettings && plat_id == 1 { cur_on } else { is_autostart_enabled_for_exe(plat_id, exe_dir) }
             let resp = if final_on { "1\t" } else { "0\t" }
             resp.push(if prev_bg { "1\t" } else { "0\t" })
             resp.push("Couldn't save login autostart setting")

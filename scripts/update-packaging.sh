@@ -16,9 +16,9 @@ if [[ ! "$VER" =~ ^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$ ]]; then
     echo "FAIL: Invalid version '$RAW_VER'." >&2
     exit 2
 fi
-# Arch PKGBUILD forbids hyphens in pkgver (e.g. 2.1.2-rc1 -> 2.1.2rc1) while tag URL keeps v2.1.2-rc1
+# Arch PKGBUILD forbids hyphens in pkgver (e.g. 2.1.2-rc1 -> 2.1.2_rc1, 2.1.2-1 -> 2.1.2_1,
+# avoiding collisions with 2.1.21) while the GitHub tag URL keeps v2.1.2-rc1.
 AUR_VER="${VER//-/_}"
-AUR_VER="$(printf '%s' "$VER" | tr -d '-')"
 [ -f "$SUMS_FILE" ] || { echo "FAIL: Checksums file not found: $SUMS_FILE" >&2; exit 2; }
 
 extract_sha() {

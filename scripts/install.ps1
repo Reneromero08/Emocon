@@ -31,8 +31,15 @@ $RunRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $RunRegName = "Emocon"
 
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
-    # Separate from %LOCALAPPDATA%\emocon user data/cache dir (case-insensitive NTFS!)
-    $InstallDir = Join-Path (Join-Path $env:LOCALAPPDATA "Programs") "Emocon"
+    # If invoked from a local installed copy inside a managed directory, default to THAT directory
+    # so running `& "<custom>\install.ps1" -Uninstall` never targets a different installation!
+    $scriptDir = if (-not [string]::IsNullOrWhiteSpace($PSCommandPath)) { Split-Path -Parent $PSCommandPath } else { "" }
+    if (-not [string]::IsNullOrWhiteSpace($scriptDir) -and (Test-Path -LiteralPath (Join-Path $scriptDir ".emocon-managed"))) {
+        $InstallDir = $scriptDir
+    } else {
+        # Separate from %LOCALAPPDATA%\emocon user data/cache dir (case-insensitive NTFS!)
+        $InstallDir = Join-Path (Join-Path $env:LOCALAPPDATA "Programs") "Emocon"
+    }
 }
 $AppDir = Join-Path $InstallDir "app"
 $MarkerPath = Join-Path $InstallDir ".emocon-managed"
@@ -60,14 +67,47 @@ function Stop-EmoconIfRunning {
     }
 }
 
+function Extract-RunEntryExePath {
+    param([string]$CommandLine)
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return "" }
+    $t = $CommandLine.Trim()
+    if ($t.StartsWith('"')) {
+        $endQ = $t.IndexOf('"', 1)
+        if ($endQ -gt 1) {
+            return $t.Substring(1, $endQ - 1).Trim()
+        }
+        return ""
+    }
+    $m = [regex]::Match($t, '^(.*?\.(?:exe|bat|cmd|com))(?:\s|$)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if ($m.Success) {
+        return $m.Groups[1].Value.Trim()
+    }
+    $sp = $t.IndexOf(' ')
+    if ($sp -gt 0) {
+        return $t.Substring(0, $sp).Trim()
+    }
+    return $t
+}
+
+function Test-RunEntryOwnedByExe {
+    param(
+        [string]$CommandLine,
+        [string]$ExpectedExe
+    )
+    $actual = Extract-RunEntryExePath -CommandLine $CommandLine
+    if ([string]::IsNullOrWhiteSpace($actual)) { return $false }
+    $normActual = Get-NormFullPath $actual
+    $normExe = Get-NormFullPath $ExpectedExe
+    return [string]::Equals($normActual, $normExe, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
 function Remove-EmoconAutostartForApp {
     param([string]$ExpectedExe)
     if (-not (Test-Path -LiteralPath $RunRegPath)) { return }
     $prop = Get-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue
     if ($null -eq $prop) { return }
     $val = [string]$prop.$RunRegName
-    $normExe = Get-NormFullPath $ExpectedExe
-    if ($val.IndexOf($normExe, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+    if (Test-RunEntryOwnedByExe -CommandLine $val -ExpectedExe $ExpectedExe) {
         Remove-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue
     }
 }
@@ -169,6 +209,16 @@ if (Test-Path -LiteralPath $InstallDir) {
         throw "Refusing to install into non-empty unmanaged directory '$InstallDir'."
     }
 }
+# Safety check: refuse before modifying files if -Autostart would overwrite another installation's Run entry
+if ($Autostart -and (Test-Path -LiteralPath $RunRegPath)) {
+    $preRun = Get-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue
+    $expectedPreExe = Join-Path $AppDir "emocon-blood.exe"
+    if ($null -ne $preRun -and -not [string]::IsNullOrWhiteSpace([string]$preRun.$RunRegName)) {
+        if (-not (Test-RunEntryOwnedByExe -CommandLine ([string]$preRun.$RunRegName) -ExpectedExe $expectedPreExe)) {
+            throw "Refusing to overwrite existing HKCU\...\Run\Emocon entry owned by another installation: $($preRun.$RunRegName)"
+        }
+    }
+}
 
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("emocon-install-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
@@ -216,16 +266,12 @@ try {
         Verify-FileSha256 -FilePath $ZipFile -SumsFile $SumsFile -AssetName $AssetName
         Write-Host "Verified release SHA-256 checksum."
 
-        # Also fetch SHA-256-verified install.ps1 so `irm ... | iex` always leaves a working local uninstaller
+        # Fetch SHA-256-verified install.ps1 so `irm ... | iex` always leaves a working local uninstaller
         if ([string]::IsNullOrWhiteSpace($PSCommandPath)) {
             $candPs = Join-Path $TmpDir "install.ps1"
-            try {
-                Invoke-WebRequest -Uri "$BaseUrl/install.ps1" -OutFile $candPs -UseBasicParsing
-                Verify-FileSha256 -FilePath $candPs -SumsFile $SumsFile -AssetName "install.ps1"
-                $DownloadedScript = $candPs
-            } catch {
-                Write-Warning "Could not save verified local uninstaller script: $_"
-            }
+            Invoke-WebRequest -Uri "$BaseUrl/install.ps1" -OutFile $candPs -UseBasicParsing
+            Verify-FileSha256 -FilePath $candPs -SumsFile $SumsFile -AssetName "install.ps1"
+            $DownloadedScript = $candPs
         }
     }
 
@@ -296,6 +342,12 @@ try {
         if (-not (Test-Path -LiteralPath $RunRegPath)) {
             New-Item -Path $RunRegPath -Force | Out-Null
         }
+        $existingRun = Get-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue
+        if ($null -ne $existingRun -and -not [string]::IsNullOrWhiteSpace([string]$existingRun.$RunRegName)) {
+            if (-not (Test-RunEntryOwnedByExe -CommandLine ([string]$existingRun.$RunRegName) -ExpectedExe $FinalExe)) {
+                throw "Refusing to overwrite existing HKCU\...\Run\Emocon entry owned by another installation: $($existingRun.$RunRegName)"
+            }
+        }
         Set-ItemProperty -LiteralPath $RunRegPath -Name $RunRegName -Value "`"$FinalExe`" --background"
         Write-Host "Enabled silent login startup (HKCU\...\Run\Emocon)."
     }
@@ -305,7 +357,7 @@ try {
     Write-Host "Launch from Start Menu or run: `"$FinalExe`""
     Write-Host "Press Win+Shift+. to toggle Emocon while running."
     if (Test-Path -LiteralPath $DestScript) {
-        Write-Host "Uninstall anytime: & `"$DestScript`" -Uninstall"
+        Write-Host "Uninstall anytime: & `"$DestScript`" -InstallDir `"$InstallDir`" -Uninstall"
     }
 } finally {
     if (Test-Path -LiteralPath $TmpDir) {

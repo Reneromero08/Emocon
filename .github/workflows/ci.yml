@@ -621,14 +621,21 @@ jobs:
             assert(g_commits == prev_commits);
             assert(g_fails == fails_before + 1 && strcmp(g_last_fail, "xwayland-retargeted") == 0);
             assert(g_vk_types == 0 && g_vk_pastes == 0);
-            /* 7b. Confirmed non-GNOME wlroots Wayland (bridge SERVICE_UNKNOWN + no IBus) uses zwp_virtual_keyboard_v1! */
+            /* 7b. Confirmed non-GNOME wlroots Wayland (bridge SERVICE_UNKNOWN + no IBus):
+             * defaults to safe manual clipboard delivery (0 VK commits) unless EMOCON_WAYLAND_VK_DIRECT=1! */
             g_bridge_mode = 3;
             g_ibus_connected = FALSE;
+            unsetenv("EMOCON_WAYLAND_VK_DIRECT");
             assert(emocon_bridge_capture_target() == 0);
+            assert(emocon_ibus_commit_for_target("wlroots-default-clipboard", 0) == 0);
+            assert(!emocon_bridge_paste_clipboard_for_target(0));
+            assert(g_vk_types == 0 && g_vk_pastes == 0);
+            setenv("EMOCON_WAYLAND_VK_DIRECT", "1", 1);
             assert(emocon_ibus_commit_for_target("wlroots-direct-🎉", 0) == 1);
             assert(g_vk_types == 1 && strcmp(g_last_vk_type, "wlroots-direct-🎉") == 0);
             assert(emocon_bridge_paste_clipboard_for_target(0));
             assert(g_vk_pastes == 1);
+            unsetenv("EMOCON_WAYLAND_VK_DIRECT");
             g_ibus_connected = TRUE;
             /* 8. Production emocon_bridge_capture_online_target() on native X11 returns EMOCON_TARGET_INVALID -> 0 IBus commits! */
             unsetenv("WAYLAND_DISPLAY");
@@ -1085,9 +1092,26 @@ jobs:
           if ($badUninstOk) { throw "FAIL: unmanaged uninstall succeeded!" }
           if (-not (Test-Path $lnk)) { throw "FAIL: rejected uninstall deleted Start Menu shortcut!" }
           if (-not ((Get-ItemProperty -LiteralPath $runKey -Name "Emocon" -ErrorAction SilentlyContinue).Emocon)) { throw "FAIL: rejected uninstall deleted Run entry!" }
+          # P1-1 regression: second custom installation B MUST NOT hijack A's Run entry AND running B's local install.ps1 -Uninstall without -InstallDir MUST remove only B (never A)!
+          $psDirB = "C:\Temp\EmoconPsInstallB"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $psDirB
+          $hijackRunOk = $false
+          try {
+            & $psInst -InstallDir $psDirB -LocalZip $zipPath -LocalSums $sumsGood -Autostart -NoShortcut
+            $hijackRunOk = $true
+          } catch {
+            Write-Host "ok: cross-install -Autostart hijack rejected cleanly: $_"
+          }
+          if ($hijackRunOk) { throw "FAIL: install B hijacked install A's Run entry!" }
+          if (Test-Path $psDirB) { throw "FAIL: rejected -Autostart install left behind $psDirB!" }
+          & $psInst -InstallDir $psDirB -LocalZip $zipPath -LocalSums $sumsGood -NoShortcut
+          & (Join-Path $psDirB "install.ps1") -Uninstall
+          if (Test-Path $psDirB) { throw "FAIL: install B local uninstaller did not remove $psDirB!" }
+          if (-not (Test-Path $psExe)) { throw "FAIL: uninstalling B deleted install A!" }
+          if (-not ((Get-ItemProperty -LiteralPath $runKey -Name "Emocon" -ErrorAction SilentlyContinue).Emocon)) { throw "FAIL: uninstalling B deleted install A's Run entry!" }
           $psDoc = & $psExe --doctor --json
           if ($LASTEXITCODE -ne 0 -or $psDoc -notmatch '"catalog_ok":true' -or $psDoc -notmatch '"autostart_enabled":true') { throw "Bad install.ps1 doctor: $psDoc" }
-          & (Join-Path $psDir "install.ps1") -InstallDir $psDir -Uninstall
+          & (Join-Path $psDir "install.ps1") -Uninstall
           if (Test-Path $psExe) { throw "FAIL: uninstall left behind $psExe" }
           if (Test-Path $lnk) { throw "FAIL: uninstall left behind Start Menu shortcut $lnk" }
           if ((Get-ItemProperty -LiteralPath $runKey -Name "Emocon" -ErrorAction SilentlyContinue)) { throw "FAIL: uninstall left behind Emocon Run entry" }

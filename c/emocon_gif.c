@@ -746,7 +746,12 @@ static void gif_deliver_now(
         if (ctx->xid) emocon_x11_set_accept_input(ctx->xid, false);
     }
 
-    bool has_saved = restore_clipboard && (ctx->saved_clip_text != NULL || ctx->saved_clip_tex != NULL);
+    /* Only auto-restore prior clipboard when a target-verified backend (target_token != 0, e.g.
+     * GNOME bridge v2 or Win32) handles paste; on unverified opt-in VK (target_token == 0), keep
+     * the GIF on clipboard so a non-editable recipient never loses the user's GIF! */
+    bool verified_target = (target_token != 0 && target_token != EMOCON_TARGET_INVALID);
+    bool has_saved = restore_clipboard && verified_target
+        && (ctx->saved_clip_text != NULL || ctx->saved_clip_tex != NULL);
     /* Defer auto-close when we plan to restore the prior clipboard so we finish restoring BEFORE quitting! */
     bool auto_pasted = emocon_finish_clipboard_paste_delivery_for_target(
         ctx, had_focus, has_saved ? false : should_close, true, target_token,

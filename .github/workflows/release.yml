@@ -286,6 +286,7 @@ jobs:
           cd ..
           bash scripts/update-packaging.sh "${GITHUB_REF_NAME}" artifacts/SHA256SUMS.txt
           tar -czf artifacts/emocon-packaging-manifests.tar.gz packaging
+          (cd artifacts && sha256sum emocon-* install.sh install.ps1 > SHA256SUMS.txt)
           ls -lh artifacts
 
       - name: Publish Release

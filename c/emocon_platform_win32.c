@@ -334,6 +334,10 @@ bool emocon_bridge_wayland_vk_ready(void) {
     return false;
 }
 
+bool emocon_bridge_wayland_vk_direct_active(void) {
+    return false;
+}
+
 int emocon_bridge_hotkey_status(void) {
     return (int)InterlockedCompareExchange(&g_hotkey_status, 0, 0);
 }

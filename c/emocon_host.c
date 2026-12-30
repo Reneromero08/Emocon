@@ -499,14 +499,16 @@ static void send_desktop_notification(const char *summary, const char *body) {
     GVariantBuilder hints;
     g_variant_builder_init(&hints, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&hints, "{sv}", "transient", g_variant_new_boolean(TRUE));
-    g_variant_builder_add(&hints, "{sv}", "desktop-entry", g_variant_new_string("emocon"));
+    const char *flatpak_id = getenv("FLATPAK_ID");
+    const char *app_id = (flatpak_id && *flatpak_id) ? flatpak_id : "emocon";
+    g_variant_builder_add(&hints, "{sv}", "desktop-entry", g_variant_new_string(app_id));
     g_dbus_connection_call(
         bus,
         "org.freedesktop.Notifications",
         "/org/freedesktop/Notifications",
         "org.freedesktop.Notifications",
         "Notify",
-        g_variant_new("(susssasa{sv}i)", "Emocon", (guint32)0, "emocon",
+        g_variant_new("(susssasa{sv}i)", "Emocon", (guint32)0, app_id,
                       summary, body ? body : "", &actions, &hints, (gint32)2500),
         NULL, G_DBUS_CALL_FLAGS_NO_AUTO_START, 200, NULL, NULL, NULL);
     g_object_unref(bus);
@@ -863,9 +865,9 @@ void emocon_deliver_text_for_target(
             schedule_deliver_job(ctx, chars, false, 75, 0, commit_after_unmap_cb);
             return;
         }
-        /* Pure Wayland wlroots multi-pick (no XID): briefly hide to return keyboard focus
-         * before typing, then remap via remap_after_search_cb. */
-        if (!ctx->xid && !ctx->restoring_focus && emocon_bridge_wayland_vk_ready()) {
+        /* Opt-in pure Wayland wlroots multi-pick (EMOCON_WAYLAND_VK_DIRECT=1, no XID): briefly
+         * hide to return keyboard focus before typing, then remap via remap_after_search_cb. */
+        if (!ctx->xid && !ctx->restoring_focus && emocon_bridge_wayland_vk_direct_active()) {
             ctx->restoring_focus = true;
             gtk_widget_set_visible(ctx->win, FALSE);
             schedule_deliver_job(ctx, chars, false, 75, 0, commit_after_unmap_cb);
@@ -874,7 +876,7 @@ void emocon_deliver_text_for_target(
     }
     uint64_t tok = has_preset_token ? preset_token : emocon_bridge_capture_target();
     /* Never dispatch synthetic virtual-keyboard text while Emocon itself is still active! */
-    if (tok == 0 && ctx->win && gtk_window_is_active(GTK_WINDOW(ctx->win)) && emocon_bridge_wayland_vk_ready()) {
+    if (tok == 0 && ctx->win && gtk_window_is_active(GTK_WINDOW(ctx->win)) && emocon_bridge_wayland_vk_direct_active()) {
         copy_text_fallback(ctx, chars);
         return;
     }
@@ -1346,10 +1348,9 @@ bool emocon_finish_clipboard_paste_delivery_for_target(
     const char *pasted_msg, const char *copied_msg)
 {
     uint64_t tok = has_preset_token ? target_token : emocon_bridge_capture_target();
-    if (tok == 0 && emocon_bridge_wayland_vk_ready()) {
-        /* Non-GNOME wlroots Wayland: drop Emocon focus first, wait briefly for compositor
-         * focus return, verify Emocon is NOT active, then dispatch Ctrl+V and return its
-         * REAL result so clipboard restoration only fires when paste genuinely succeeded! */
+    if (tok == 0 && emocon_bridge_wayland_vk_direct_active()) {
+        /* Opt-in non-GNOME wlroots Wayland (EMOCON_WAYLAND_VK_DIRECT=1): drop Emocon focus first,
+         * wait briefly for compositor focus return, verify Emocon is NOT active, then dispatch Ctrl+V. */
         uint64_t start_gen = ctx->show_generation;
         bool hid_window = false;
         ctx->search_active = false;
@@ -1387,6 +1388,11 @@ bool emocon_finish_clipboard_paste_delivery_for_target(
             if (ctx->footer_label && pasted_msg) gtk_label_set_text(GTK_LABEL(ctx->footer_label), pasted_msg);
             if (should_close) schedule_post_paste_close(ctx);
             return true;
+        }
+        /* If close-on-pick hid the pure-Wayland window with background mode disabled and paste
+         * failed, remap the window so the user sees the copied fallback (never leave stranded hidden!). */
+        if (should_close && hid_window && !ctx->keep_in_background && ctx->running && ctx->win) {
+            gtk_widget_set_visible(ctx->win, TRUE);
         }
         /* Paste failed or was superseded: fall through to manual Ctrl+V clipboard fallback! */
     } else if (tok != EMOCON_TARGET_INVALID && emocon_bridge_paste_clipboard_for_target(tok)) {

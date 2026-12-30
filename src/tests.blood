@@ -5940,14 +5940,49 @@ test "autostart_linux_lifecycle_and_safety" {
         assert u_clean.ok
         assert !(try { std.sys.Fs.exists(auto_p)? } catch { std.sys.IoError { .. } => true })
 
-        // Symbolic icon installed alongside launcher, verified against custom edit, and removed on uninstall
+        // Symbolic icon installed alongside launcher, verified against custom edit on BOTH reinstall & uninstall, and removed on uninstall
         let rl = install_launcher_and_shortcut_checked(home, data_root, cfg_dir, "/opt/emocon", "assets/emocon.svg", false, true, false)
-        assert rl.ok
+        assert rl.ok && !rl.written_icon_bytes.is_empty() && !rl.written_symbolic_icon_bytes.is_empty()
         let sym_dst = std.path.join(std.path.join(std.path.join(data_root, "icons"), "hicolor"), std.path.join("symbolic", std.path.join("apps", "emocon-symbolic.svg")))
         assert (try { std.sys.Fs.exists(sym_dst)? } catch { std.sys.IoError { .. } => false })
+        let stock_sym_bytes = try { std.sys.Fs.read(sym_dst)? } catch { std.sys.IoError { .. } => [] }
+        assert stock_sym_bytes == rl.written_symbolic_icon_bytes
+        // User customizes symbolic icon -> reinstall refuses to overwrite AND uninstall preserves it!
+        let _ = try { std.sys.write_text(sym_dst, "<svg><!-- custom user symbolic icon --></svg>\n")? } catch { std.sys.IoError { .. } => () }
+        let rl_cust_sym = install_launcher_and_shortcut_checked(home, data_root, cfg_dir, "/opt/emocon", "assets/emocon.svg", false, true, false)
+        assert !rl_cust_sym.ok
+        let u_cust_sym = uninstall_user_setup_checked(home, data_root, cfg_dir, false)
+        assert u_cust_sym.ok && u_cust_sym.msg.contains("preserved customized files")
+        assert (try { std.sys.Fs.exists(sym_dst)? } catch { std.sys.IoError { .. } => false })
+        // Restoring stock symbolic icon allows clean reinstall and clean removal on uninstall
+        let _ = try { std.sys.Fs.write(sym_dst, stock_sym_bytes)? } catch { std.sys.IoError { .. } => () }
+        let rl2 = install_launcher_and_shortcut_checked(home, data_root, cfg_dir, "/opt/emocon", "assets/emocon.svg", false, true, false)
+        assert rl2.ok
         let u_sym = uninstall_user_setup_checked(home, data_root, cfg_dir, false)
         assert u_sym.ok
         assert !(try { std.sys.Fs.exists(sym_dst)? } catch { std.sys.IoError { .. } => true })
+
+        // Unreadable sibling emocon-symbolic.svg MUST fail closed instead of silently skipping!
+        let bad_assets = std.path.join(base, "bad_assets")
+        let _ = try { std.sys.Fs.make_dir_all(bad_assets)? } catch { std.sys.IoError { .. } => () }
+        let fake_logo = std.path.join(bad_assets, "emocon.svg")
+        let bad_sym = std.path.join(bad_assets, "emocon-symbolic.svg")
+        let _ = try { std.sys.write_text(fake_logo, "<svg/>")? } catch { std.sys.IoError { .. } => () }
+        let _ = try { std.sys.write_text(bad_sym, "<svg/>")? } catch { std.sys.IoError { .. } => () }
+        let ch0 = std.sys.command("chmod"); std.sys.arg(mut ch0, "000"); std.sys.arg(mut ch0, bad_sym)
+        let _ = try { let _ = std.sys.Process.run_status(ch0)?; true } catch { std.sys.IoError { .. } => false }
+        let rl_bad_sym = install_launcher_and_shortcut_checked(home, data_root, cfg_dir, "/opt/emocon", fake_logo, false, true, false)
+        let ch6 = std.sys.command("chmod"); std.sys.arg(mut ch6, "644"); std.sys.arg(mut ch6, bad_sym)
+        let _ = try { let _ = std.sys.Process.run_status(ch6)?; true } catch { std.sys.IoError { .. } => false }
+        assert !rl_bad_sym.ok && rl_bad_sym.msg.contains("symbolic")
+
+        // Windows Run-key exact normalized executable ownership (P1-1)
+        let reg_a = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\n    Emocon    REG_SZ    \"C:\\Users\\Alice\\AppData\\Local\\Programs\\Emocon\\app\\emocon-blood.exe\" --background\n"
+        assert windows_run_entry_matches_exe(reg_a, "c:/users/alice/appdata/local/programs/emocon/app/emocon-blood.exe")
+        assert !windows_run_entry_matches_exe(reg_a, "C:\\Custom\\Emocon\\app\\emocon-blood.exe")
+        assert !windows_run_entry_matches_exe("    Emocon    REG_SZ    \"C:\\Tools\\emocon-blood.exe.bak\" --background\n", "C:\\Tools\\emocon-blood.exe")
+        assert !windows_run_entry_matches_exe("    Emocon    REG_SZ    \"C:\\Windows\\notepad.exe\"\n", "C:\\Tools\\emocon-blood.exe")
+
         let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
     }
 }
@@ -6032,6 +6067,22 @@ test "desktop_detection_kde_and_wlroots_parsers" {
         let tog = "/usr/bin/emocon-toggle"
         let rk_custom_conflict = install_kde_shortcuts_checked(cfg_root, data_root, cfg_dir, tog, true, false)
         assert !rk_custom_conflict.ok
+
+        // Tri-state KDE binding inspection: Malformed (invalid UTF-8) and Unreadable (chmod 000) MUST abort before mutation (P1-3)
+        let bad_utf8: Vec<u8> = [255u8, 254u8, 128u8]
+        let _ = try { std.sys.Fs.write(kde_rc_path, bad_utf8)? } catch { std.sys.IoError { .. } => () }
+        assert inspect_kde_launch_binding(cfg_root, "emocon.desktop") is .Malformed
+        let rk_mal = install_kde_shortcuts_checked(cfg_root, data_root, cfg_dir, tog, true, false)
+        assert !rk_mal.ok && rk_mal.msg.contains("malformed")
+
+        let _ = try { std.sys.write_text(kde_rc_path, "[services][emocon.desktop]\n_launch=Ctrl+Alt+E,none,Emocon\n")? } catch { std.sys.IoError { .. } => () }
+        let kch0 = std.sys.command("chmod"); std.sys.arg(mut kch0, "000"); std.sys.arg(mut kch0, kde_rc_path)
+        let _ = try { let _ = std.sys.Process.run_status(kch0)?; true } catch { std.sys.IoError { .. } => false }
+        assert inspect_kde_launch_binding(cfg_root, "emocon.desktop") is .Unreadable
+        let rk_unr = install_kde_shortcuts_checked(cfg_root, data_root, cfg_dir, tog, true, false)
+        let kch6 = std.sys.command("chmod"); std.sys.arg(mut kch6, "644"); std.sys.arg(mut kch6, kde_rc_path)
+        let _ = try { let _ = std.sys.Process.run_status(kch6)?; true } catch { std.sys.IoError { .. } => false }
+        assert !rk_unr.ok && rk_unr.msg.contains("unreadable")
 
         // Clear custom binding -> KDE snips desktop entry ownership, refusal on custom edit, and clean uninstall
         let _ = try { std.sys.Fs.remove(kde_rc_path)? } catch { std.sys.IoError { .. } => () }

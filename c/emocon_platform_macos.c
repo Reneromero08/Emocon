@@ -5,6 +5,7 @@
 
 #include <ApplicationServices/ApplicationServices.h>
 #include <glib.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -189,15 +190,105 @@ static uint64_t macos_frontmost_window_id_strict(bool *out_is_self) {
     return found;
 }
 
+/* Authoritatively verify via macOS Accessibility that the actual keyboard-focused application
+ * and window match target_token (and are neither Emocon nor a floating/system overlay panel). */
+static bool macos_ax_verify_focused_window(uint64_t target_token) {
+    if (!AXIsProcessTrusted() || target_token == 0 || target_token == EMOCON_TARGET_INVALID) {
+        return false;
+    }
+    CFArrayRef win_info = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionIncludingWindow, (CGWindowID)target_token);
+    if (!win_info || CFArrayGetCount(win_info) == 0) {
+        if (win_info) CFRelease(win_info);
+        return false;
+    }
+    CFDictionaryRef wd = (CFDictionaryRef)CFArrayGetValueAtIndex(win_info, 0);
+    int64_t target_pid = 0;
+    CGRect target_bounds = CGRectZero;
+    bool have_meta = false;
+    if (wd && CFGetTypeID(wd) == CFDictionaryGetTypeID()) {
+        CFNumberRef pid_ref = (CFNumberRef)CFDictionaryGetValue(wd, kCGWindowOwnerPID);
+        CFDictionaryRef b_ref = (CFDictionaryRef)CFDictionaryGetValue(wd, kCGWindowBounds);
+        if (pid_ref && CFNumberGetValue(pid_ref, kCFNumberSInt64Type, &target_pid)
+            && target_pid > 0 && (pid_t)target_pid != getpid()
+            && b_ref && CFGetTypeID(b_ref) == CFDictionaryGetTypeID()
+            && CGRectMakeWithDictionaryRepresentation(b_ref, &target_bounds)) {
+            have_meta = true;
+        }
+    }
+    CFRelease(win_info);
+    if (!have_meta) return false;
+
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    if (!sys) return false;
+    CFTypeRef app_ref = NULL;
+    AXError err = AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute, &app_ref);
+    CFRelease(sys);
+    if (err != kAXErrorSuccess || !app_ref) {
+        if (app_ref) CFRelease(app_ref);
+        return false;
+    }
+    pid_t focused_pid = 0;
+    bool ok = false;
+    if (CFGetTypeID(app_ref) == AXUIElementGetTypeID()
+        && AXUIElementGetPid((AXUIElementRef)app_ref, &focused_pid) == kAXErrorSuccess
+        && focused_pid > 0 && focused_pid != getpid() && focused_pid == (pid_t)target_pid) {
+        CFTypeRef win_ref = NULL;
+        if (AXUIElementCopyAttributeValue((AXUIElementRef)app_ref, kAXFocusedWindowAttribute, &win_ref) == kAXErrorSuccess
+            && win_ref && CFGetTypeID(win_ref) == AXUIElementGetTypeID()) {
+            bool is_floating = false;
+            CFTypeRef subrole_ref = NULL;
+            if (AXUIElementCopyAttributeValue((AXUIElementRef)win_ref, kAXSubroleAttribute, &subrole_ref) == kAXErrorSuccess
+                && subrole_ref) {
+                if (CFGetTypeID(subrole_ref) == CFStringGetTypeID()) {
+                    if (CFEqual(subrole_ref, kAXFloatingWindowSubrole)
+                        || CFEqual(subrole_ref, kAXSystemFloatingWindowSubrole)) {
+                        is_floating = true;
+                    }
+                }
+                CFRelease(subrole_ref);
+            }
+            CFTypeRef pos_ref = NULL;
+            CFTypeRef size_ref = NULL;
+            CGPoint ax_pos = CGPointZero;
+            CGSize ax_size = CGSizeZero;
+            if (!is_floating
+                && AXUIElementCopyAttributeValue((AXUIElementRef)win_ref, kAXPositionAttribute, &pos_ref) == kAXErrorSuccess
+                && AXUIElementCopyAttributeValue((AXUIElementRef)win_ref, kAXSizeAttribute, &size_ref) == kAXErrorSuccess
+                && pos_ref && size_ref
+                && CFGetTypeID(pos_ref) == AXValueGetTypeID()
+                && CFGetTypeID(size_ref) == AXValueGetTypeID()
+                && AXValueGetValue((AXValueRef)pos_ref, kAXValueTypeCGPoint, &ax_pos)
+                && AXValueGetValue((AXValueRef)size_ref, kAXValueTypeCGSize, &ax_size)) {
+                double dx = fabs(ax_pos.x - target_bounds.origin.x);
+                double dy = fabs(ax_pos.y - target_bounds.origin.y);
+                double dw = fabs(ax_size.width - target_bounds.size.width);
+                double dh = fabs(ax_size.height - target_bounds.size.height);
+                if (dx <= 2.0 && dy <= 2.0 && dw <= 2.0 && dh <= 2.0) {
+                    ok = true;
+                }
+            }
+            if (pos_ref) CFRelease(pos_ref);
+            if (size_ref) CFRelease(size_ref);
+        }
+        if (win_ref) CFRelease(win_ref);
+    }
+    CFRelease(app_ref);
+    return ok;
+}
+
 int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
     if (!utf8_text || !*utf8_text) return 0;
     if (target_token == EMOCON_TARGET_INVALID) return -1;
     /* macOS direct insertion remains opt-in behind EMOCON_MACOS_EXPERIMENTAL_DIRECT=1 until
-     * hardware-verified; when enabled, verify Emocon is NOT frontmost AND target_token is active! */
+     * hardware-verified; when enabled, verify via BOTH CGWindowList AND Accessibility focus! */
     if (!macos_experimental_direct_enabled()) return 0;
     bool self_active = false;
     uint64_t cur = macos_frontmost_window_id_strict(&self_active);
-    if (self_active || cur == 0 || (target_token != 0 && cur != target_token)) return -1;
+    if (self_active || target_token == 0 || cur == 0 || cur != target_token
+        || !macos_ax_verify_focused_window(target_token)) {
+        return -1;
+    }
     return emocon_ibus_commit(utf8_text) ? 1 : 0;
 }
 
@@ -229,7 +320,10 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
     if (!macos_experimental_direct_enabled()) return false;
     bool self_active = false;
     uint64_t cur = macos_frontmost_window_id_strict(&self_active);
-    if (self_active || cur == 0 || (target_token != 0 && cur != target_token)) return false;
+    if (self_active || target_token == 0 || cur == 0 || cur != target_token
+        || !macos_ax_verify_focused_window(target_token)) {
+        return false;
+    }
     return emocon_bridge_paste_clipboard();
 }
 
@@ -258,6 +352,10 @@ bool emocon_bridge_is_legacy(void) {
 }
 
 bool emocon_bridge_wayland_vk_ready(void) {
+    return false;
+}
+
+bool emocon_bridge_wayland_vk_direct_active(void) {
     return false;
 }
 

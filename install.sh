@@ -24,6 +24,9 @@ _EMOCON_PREV_DESKTOP_DIR=""
 _EMOCON_DESKTOP_TOGGLE=""
 _EMOCON_DESKTOP_ENTRY=""
 _EMOCON_DESKTOP_ICON=""
+_EMOCON_DESKTOP_SYM_ICON=""
+_EMOCON_GEN_ICON=""
+_EMOCON_GEN_SYM_ICON=""
 _EMOCON_ROLLBACK_NEEDED=0
 
 _emocon_snapshot_desktop_item() {
@@ -45,8 +48,19 @@ _emocon_snapshot_desktop_item() {
     fi
 }
 
+_emocon_matches_generated_artifact() {
+    local dst="$1" gen_file="${2:-}" gen_mode="${3:-}" cur_mode=""
+    [ -n "$gen_file" ] && [ -f "$gen_file" ] || return 0
+    [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "$gen_file" "$dst" || return 1
+    if [ -n "$gen_mode" ]; then
+        cur_mode="$(stat -c '%a' "$dst" 2>/dev/null || true)"
+        [ "$cur_mode" = "$gen_mode" ] || return 1
+    fi
+    return 0
+}
+
 _emocon_restore_desktop_item() {
-    local base="$1" dst="$2" default_mode="${3:-}" kind="" want_link="" cur_link="" mode="" cur_mode="" rb_ok=1
+    local base="$1" dst="$2" default_mode="${3:-}" gen_file="${4:-}" gen_mode="${5:-}" kind="" want_link="" cur_link="" mode="" cur_mode="" rb_ok=1
     [ -n "$dst" ] && [ -f "${base}.kind" ] || return 0
     IFS= read -r kind < "${base}.kind" || return 0
     case "$kind" in
@@ -56,6 +70,8 @@ _emocon_restore_desktop_item() {
                 if [ -d "$dst" ] && [ ! -L "$dst" ]; then
                     rb_ok=0
                 elif [ -L "$dst" ] && [ "$(readlink "$dst" 2>/dev/null || true)" = "$want_link" ]; then
+                    return 0
+                elif [ -n "$gen_file" ] && ! _emocon_matches_generated_artifact "$dst" "$gen_file" "$gen_mode"; then
                     return 0
                 else
                     local sdir rb_stage=""
@@ -83,6 +99,9 @@ _emocon_restore_desktop_item() {
                 if [ -d "$dst" ] && [ ! -L "$dst" ]; then
                     rb_ok=0
                 elif ! { [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "${base}.data" "$dst"; }; then
+                    if [ -n "$gen_file" ] && ! _emocon_matches_generated_artifact "$dst" "$gen_file" "$gen_mode"; then
+                        return 0
+                    fi
                     local dst_dir rb_tmp=""
                     dst_dir="$(dirname "$dst")"
                     if mkdir -p "$dst_dir" 2>/dev/null && [ -d "$dst_dir" ] && [ ! -L "$dst_dir" ]; then
@@ -105,7 +124,9 @@ _emocon_restore_desktop_item() {
                 elif [ -n "$mode" ]; then
                     cur_mode="$(stat -c '%a' "$dst" 2>/dev/null || true)"
                     if [ "$cur_mode" != "$mode" ]; then
-                        chmod "$mode" "$dst" 2>/dev/null || rb_ok=0
+                        if [ -z "$gen_file" ] || _emocon_matches_generated_artifact "$dst" "$gen_file" "$gen_mode"; then
+                            chmod "$mode" "$dst" 2>/dev/null || rb_ok=0
+                        fi
                     fi
                 fi
             fi
@@ -115,7 +136,9 @@ _emocon_restore_desktop_item() {
             ;;
         absent)
             if [ -e "$dst" ] || [ -L "$dst" ]; then
-                rm -f "$dst" 2>/dev/null || rb_ok=0
+                if [ -z "$gen_file" ] || _emocon_matches_generated_artifact "$dst" "$gen_file" "$gen_mode"; then
+                    rm -f "$dst" 2>/dev/null || rb_ok=0
+                fi
             fi
             ;;
     esac
@@ -136,8 +159,8 @@ _emocon_cleanup() {
             # our exact desktop launcher file/symlink/mode snapshots here!
             _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon-toggle" "${_EMOCON_DESKTOP_TOGGLE:-}" 0755 || rb_err=1
             _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.desktop" "${_EMOCON_DESKTOP_ENTRY:-}" || rb_err=1
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.svg" "${_EMOCON_DESKTOP_ICON:-}" || rb_err=1
-            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon-symbolic.svg" "${_EMOCON_DESKTOP_SYM_ICON:-}" || rb_err=1
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon.svg" "${_EMOCON_DESKTOP_ICON:-}" 644 "${_EMOCON_GEN_ICON:-}" 644 || rb_err=1
+            _emocon_restore_desktop_item "${_EMOCON_PREV_DESKTOP_DIR}/emocon-symbolic.svg" "${_EMOCON_DESKTOP_SYM_ICON:-}" 644 "${_EMOCON_GEN_SYM_ICON:-}" 644 || rb_err=1
         fi
         # Restore each artifact independently (so pre-versioned upgrades without `current` still restore `install.sh`!)
         if [ -n "${_EMOCON_PREV_TARGET:-}" ]; then
@@ -1948,6 +1971,8 @@ EOF
     cp "$SRC_ROOT/emocon-blood" "$CAND_DIR/emocon-blood"
     chmod 0755 "$CAND_DIR/emocon-blood"
     cp -R "$SRC_ROOT/assets" "$CAND_DIR/assets"
+    _EMOCON_GEN_ICON="$CAND_DIR/assets/emocon.svg"
+    _EMOCON_GEN_SYM_ICON="$CAND_DIR/assets/emocon-symbolic.svg"
     cp -R "$SRC_ROOT/data" "$CAND_DIR/data"
     if [ -d "$SRC_ROOT/gnome-extension" ]; then
         cp -R "$SRC_ROOT/gnome-extension" "$CAND_DIR/gnome-extension"
