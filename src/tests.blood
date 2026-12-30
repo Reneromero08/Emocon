@@ -6127,6 +6127,15 @@ test "markdown_strip_and_clean_paste_protocol" {
         assert strip_markdown_plain_text("Run `cat a | grep b | wc -l` to count") == "Run cat a | grep b | wc -l to count"
         assert strip_markdown_plain_text("| Cmd | Desc |\n|---|---|\n| `cat a | grep b` | filter |") == "Cmd\tDesc\ncat a | grep b\tfilter"
 
+        // Greptile P2 regressions:
+        // 1) Unmatched single backtick must not suppress later multi-backtick spans.
+        assert strip_markdown_plain_text("keep `unmatched and clean ``code`` here") == "keep `unmatched and clean code here"
+        // 2) Balanced nested brackets in Markdown link labels stay intact and strip the link syntax.
+        assert strip_markdown_plain_text("[see [draft] notes](https://example.com)") == "see [draft] notes (https://example.com)"
+        // 3) Escaped or unmatched literal backticks in table rows must not swallow later `|` column separators.
+        assert strip_markdown_plain_text("| Col A | Col B |\n|---|---|\n| \\`foo | bar |\n| `baz | qux |") == "Col A\tCol B\n`foo\tbar\n`baz\tqux"
+        assert strip_markdown_plain_text("| Key | Val |\n|---|---|\n| a \\| b | c |") == "Key\tVal\na | b\tc"
+
         // Issue #2 regression: 20,000 unmatched `[` / `*` / backticks stay O(n) without hanging!
         let stress_b = std.bytes.Bytes.with_capacity(42000)
         for _ in 0..10000 {

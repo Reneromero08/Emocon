@@ -91,14 +91,14 @@ fn is_table_separator_row(t: str) -> bool {
     has_dash && pipe_cnt >= 1
 }
 
-/// True when `t` contains at least one unescaped `|` outside backtick inline code spans.
+/// True when `t` contains at least one unescaped `|` outside matched backtick inline code spans.
 fn has_unquoted_table_pipe(t: str) -> bool {
     let i: u64 = 0
     let n = t.len()
-    let in_ticks: u64 = 0
+    let st = InlineScanState { budget: (n * 4) + 256 }
     while i < n {
         let c = t.byte(i)
-        if in_ticks == 0 && c == 92 && i + 1 < n {
+        if c == 92 && i + 1 < n {
             i += 2
             continue
         }
@@ -107,15 +107,14 @@ fn has_unquoted_table_pipe(t: str) -> bool {
             while i + run < n && t.byte(i + run) == 96 {
                 run += 1
             }
-            if in_ticks == 0 {
-                in_ticks = run
-            } else if in_ticks == run {
-                in_ticks = 0
+            if find_closing_ticks(t, i + run, run, mut st) is .Some(end_t) {
+                i = end_t + run
+            } else {
+                i += run
             }
-            i += run
             continue
         }
-        if in_ticks == 0 && c == 124 {
+        if c == 124 {
             return true
         }
         i += 1
@@ -173,7 +172,8 @@ struct InlineScanState {
     budget: u64 = 0
     no_close_bracket: bool = false
     no_close_paren: bool = false
-    no_tick: bool = false
+    no_tick1: bool = false
+    no_tick2: bool = false
     no_star3: bool = false
     no_star2: bool = false
     no_star1: bool = false
@@ -184,7 +184,7 @@ struct InlineScanState {
 }
 
 fn find_closing_ticks(s: str, start: u64, tick_len: u64, mut st: InlineScanState) -> Option<u64> {
-    if st.no_tick || st.budget == 0 {
+    if st.budget == 0 || (tick_len == 1 && st.no_tick1) || (tick_len == 2 && st.no_tick2) {
         return .None
     }
     let i = start
@@ -207,7 +207,9 @@ fn find_closing_ticks(s: str, start: u64, tick_len: u64, mut st: InlineScanState
         }
     }
     if tick_len == 1 {
-        st.no_tick = true
+        st.no_tick1 = true
+    } else if tick_len == 2 {
+        st.no_tick2 = true
     }
     .None
 }
@@ -338,11 +340,8 @@ fn parse_md_link_at(s: str, i: u64, mut st: InlineScanState) -> Option<(str, str
             continue
         }
         if c == 91 {
-            // Bare nested `[` inside a link label is invalid in Markdown (only `![img]` is valid);
-            // abort immediately so long runs of unmatched `[` stay O(n)!
-            if j == i + 1 || s.byte(j - 1) != 33 {
-                return .None
-            }
+            // Allow balanced nested brackets inside link labels (e.g. `[see [draft] notes](url)`);
+            // total work remains O(n) via `st.budget` and `st.no_close_bracket`.
             depth += 1
         } else if c == 93 {
             saw_any_close_br = true
@@ -549,40 +548,43 @@ fn strip_inline_markdown_depth(s: str, depth: u64) -> str {
 }
 
 /// Split a verified Markdown table row into tab-separated cleaned cells while leaving pipes
-/// inside inline code spans (e.g. `` `a | b` ``) intact!
+/// inside matched inline code spans (e.g. `` `a | b` ``) intact and keeping escaped/unmatched
+/// backticks from swallowing later column separators.
 fn clean_markdown_table_row(t: str) -> str {
     let start: u64 = 0
     let end = t.len()
     if start < end && t.byte(start) == 124 {
         start += 1
     }
-    if end > start && t.byte(end - 1) == 124 {
+    if end > start && t.byte(end - 1) == 124 && (end < start + 2 || t.byte(end - 2) != 92) {
         end -= 1
     }
     let body = str_slice_bytes(t, start, end)
     let out = std.bytes.Bytes.with_capacity(body.len())
     let cell_start: u64 = 0
     let first = true
-    let in_ticks: u64 = 0
-    let i: u64 = 0
     let n = body.len()
-    while i <= n {
-        if i < n && body.byte(i) == 96 {
+    let st = InlineScanState { budget: (n * 4) + 256 }
+    let i: u64 = 0
+    while i < n {
+        let c = body.byte(i)
+        if c == 92 && i + 1 < n {
+            i += 2
+            continue
+        }
+        if c == 96 {
             let run: u64 = 0
             while i + run < n && body.byte(i + run) == 96 {
                 run += 1
             }
-            if in_ticks == 0 {
-                in_ticks = run
-            } else if in_ticks == run {
-                in_ticks = 0
+            if find_closing_ticks(body, i + run, run, mut st) is .Some(end_t) {
+                i = end_t + run
+            } else {
+                i += run
             }
-            i += run
             continue
         }
-        let is_sep = (i == n)
-            || (in_ticks == 0 && body.byte(i) == 124 && (i == 0 || body.byte(i - 1) != 92))
-        if is_sep {
+        if c == 124 {
             let raw_cell = str_slice_bytes(body, cell_start, i).trim()
             let clean_cell = strip_inline_markdown_depth(raw_cell, 0).trim()
             if !first {
@@ -594,6 +596,12 @@ fn clean_markdown_table_row(t: str) -> str {
         }
         i += 1
     }
+    let last_raw = str_slice_bytes(body, cell_start, n).trim()
+    let last_clean = strip_inline_markdown_depth(last_raw, 0).trim()
+    if !first {
+        out.push_byte(9)
+    }
+    out.push_str(last_clean)
     try { out.to_str()? } catch { std.Malformed { .. } => t.clone() }
 }
 
