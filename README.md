@@ -129,18 +129,18 @@ Experimental builds are attached to [**GitHub Releases**](https://github.com/Ren
   - Add GIFs via **multi-file picker**, **drag-and-drop**, **direct `.gif` URL**, or browser clipboard capture.
   - **Click / `Enter`** pastes true multi-frame animated GIFs on target-verified backends (and restores your prior clipboard when enabled) or copies for `Ctrl+V`; **drag any GIF tile** directly into Discord, Slack, Chrome, or Telegram with zero clipboard use.
   - Optional per-provider **KLIPY / GIPHY** online search in Settings (keys isolated per provider; explicit **Save & enable**; Esc/Back discards unsaved drafts; stripped from backups).
-- **Snips & Clipboard** — Save text and image snips, browse local clipboard history, and press **Space** outside the search field for Quick Look. Long or multiline text uses clipboard paste, with terminal-aware `Ctrl+Shift+V` on GNOME Wayland.
+- **Snips & Clipboard** — Save text and image snips, browse local clipboard history, and press **Space** with a card selected and no text input focused for Quick Look. Long or multiline text uses clipboard paste, with terminal-aware `Ctrl+Shift+V` on GNOME Wayland.
 - **Full skin-tone support** — All **330/330** tone-capable emojis (including `FE0F` variants like ✍️, ✌️, ☝️) globally or per-emoji.
 - **Safe by default** — Corrupt `config.json` opens in read-only recovery mode preserving original bytes; damaged GIF Vault or Clipboard indexes block destructive pruning and offer one-click local rebuilds; backups strip all API keys.
 
 ### Snips & Clipboard
 
-- **Note / Snip Editor** — Write in a full-pane editor with one-click category pills, tags, a monospace toggle and live line and character counts. Right-click clipboard text and choose **Open as Note** or **Clean Note** to strip Markdown before saving. Press `Ctrl+S` to save or `Esc` to go back. Unsaved changes trigger a **Discard** or **Keep** prompt.
-- **Tabs** — Browse **All**, **Clipboard**, **Trash**, **Pinned**, **Archive**, **AI Prompts**, **Code**, **Work**, **Notes** and **General**. Use **+** to create a custom tab. Right-click it to **Rename** or **Delete tab**. Deleting a tab moves its snips to General. Emocon remembers the last Snips tab except Trash. To always open All or Clipboard, change **Settings → GIFs & Clips → Snips default tab**.
-- **Drag and drop** — Drop a snip on a category to move it, or a clipboard item to save it as a snip. Both accept **Pinned** and **Trash** as destinations. Drop a clipboard item on **Archive** to set it aside. Manual archiving removes its pin.
+- **Note / Snip Editor** — Write in a full-pane editor with one-click category pills, tags, a monospace toggle and live line and character counts. Right-click clipboard text and choose **Open as Note** or **Clean Note** to strip Markdown before saving. Press `Ctrl+S` to save or `Esc` to go back. When prompted, press `Esc` again to keep editing or choose **Discard** to leave. To create a category, select **+ New**, enter its name and press `Enter` or save the note.
+- **Tabs** — Browse **All**, **Clipboard**, **Trash**, **Pinned**, **Archive**, **AI Prompts**, **Code**, **Work**, **Notes** and **General**. Use **+** to create a custom tab. Names must be under 128 UTF-8 bytes. All, Pinned, Clipboard, Archive and Trash are reserved in every capitalization. Right-click it to **Rename** or **Delete tab**. Deleting a tab moves its snips to General. Emocon remembers the last Snips tab except Trash. To always open All or Clipboard, change **Settings → GIFs & Clips → Snips default tab**.
+- **Drag and drop** — Drop a snip on a category to move it, or a clipboard item to save it as a snip. Both accept **Pinned** and **Trash** as destinations. Drop an active clipboard item on **Archive** to set it aside. Manual archiving removes its pin.
 - **Search and badges** — Combine words with `#tag`, `is:img`, `is:pinned`, `is:archived`, `is:url` or `is:code`. Cards show details such as **URL**, **Code**, line count, image dimensions and relative age.
-- **Dynamic snippet templates** — Save `Hi {{name}}, here’s the update for {{date}} at {{time}} — {{clipboard}}`. Picking it prompts for the name, then fills in the local date, time and current clipboard text. Use any named field such as `{{var}}` for a prompt.
-- **Private Copy** — With Emocon running, use `Super+Shift+C` on GNOME or `emocon --private-copy` on Linux. Super leaves the usual Linux terminal copy shortcut `Ctrl+Shift+C` free. If Emocon says Private Copy is armed, copy manually within five seconds. For multiple copies, click **Pause** in the Snips bar once for ten minutes, again to pause indefinitely, and a third time to resume.
+- **Dynamic snippet templates** — Save `Hi {{name}}, here’s the update for {{date}} at {{time}} — {{clipboard}}`. Picking it prompts for the name, then fills in the local date, time and current clipboard text. Use up to 12 distinct field names. Names are case-insensitive and accept up to 48 ASCII letters, digits, spaces, hyphens or underscores. Inserted values stay literal. Expansion stops with an error above 1 MiB.
+- **Private Copy** — With Emocon running, use `Super+Shift+C` on GNOME or `emocon --private-copy` on Linux. The GNOME Wayland bridge uses `Ctrl+Shift+C` in recognized terminals and `Ctrl+C` elsewhere. If Emocon says Private Copy is armed, copy manually within five seconds. For multiple copies, click **Pause** in the Snips bar once for ten minutes, again to pause indefinitely, and a third time to resume.
 - **Clipboard Archive** — By default, unpinned clips move to Archive after 7 days or when the active count exceeds 50. They expire after 30 days in Archive. In **Settings → GIFs & Clips**, change either timer, choose 25, 50, 100, 250 or unlimited (∞) active items, and set a shared cache budget of 50, 100, 250 (default) or 500 MB, or 1 GB. The budget can evict clips earlier. See [clipboard retention](PRIVACY.md#clipboard-capture-and-retention).
 
 ---
@@ -154,7 +154,7 @@ Experimental builds are attached to [**GitHub Releases**](https://github.com/Ren
 | `Enter` | Insert selected item and auto-close Emocon *(default via **Close on Enter**)* |
 | `Shift+Click` / `Shift+Enter` | Invert the close behavior on the fly |
 | `Alt+Click` / `Alt+Enter` | Paste Markdown-cleaned plain text on Clipboard items & Snippets *(inverts the Settings default)* |
-| `Space` | Toggle Quick Look for a selected Snips card outside search |
+| `Space` | Toggle Quick Look for a selected Snips card when no input has focus |
 | `Ctrl+S` / `Esc` in editor | Save / go back with an unsaved-draft guard |
 | `Super+Shift+C` | Private Copy on GNOME while Emocon is running |
 | `Ctrl+Arrows` / `Up` `Down` | Move grid selection while keeping search focused |
@@ -238,7 +238,7 @@ packaging/                     AUR (emocon-bin), Winget & Flatpak + AppStream ma
 <details>
 <summary><strong>Build from Source &amp; Development</strong></summary>
 
-Requirements: **Blood `0.0.25`** (`~/.blood/bin/blood`), Clang/lld, GTK4 (`libgtk-4-dev`), libadwaita (`libadwaita-1-dev`), IBus (`libibus-1.0-dev`), libsoup-3.0 (`libsoup-3.0-dev`), libwayland (`libwayland-dev`), libX11 (`libx11-dev`), Noto Color Emoji font.
+Requirements: **Blood `0.0.25`** (`~/.blood/bin/blood`), Clang/lld, GTK4 (`libgtk-4-dev`), libadwaita (`libadwaita-1-dev`), IBus (`libibus-1.0-dev`), libsoup-3.0 (`libsoup-3.0-dev`), libwayland (`libwayland-dev`), libX11 (`libx11-dev`), Noto Color Emoji font. UI checks also need Xvfb, xdotool and ImageMagick. To keep screenshots, set `EMOCON_UI_SNAP_DIR` to an existing directory outside the test runtime.
 
 ```bash
 make build-data            # Compile ./emocon-blood (-O2) & generate data/emoji.json
@@ -246,7 +246,7 @@ make run                   # Launch Emocon (auto-builds catalog if missing)
 bash ./install.sh --local  # Install your local build to ~/.local/share/emocon-app
 make test                  # Run `blood check` and all Blood unit, protocol & 3,944-emoji 0-tofu tests
 make check-repo            # Run static C safety, hygiene & Linux/Win32/macOS C parity checks
-make test-ui               # Run the 46-check Xvfb UI & geometry governance suite
+make test-ui               # Run the isolated Xvfb UI and geometry checks
 ```
 
 </details>

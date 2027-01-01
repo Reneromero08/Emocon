@@ -13,3 +13,6 @@ tmp/
 *.log
 .blood/
 emocon-blood
+
+# FUSE holds replaced, still-open build executables under temporary names.
+/.fuse_hidden????????????????

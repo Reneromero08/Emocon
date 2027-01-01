@@ -538,7 +538,7 @@ static GdkContentProvider *make_gif_content_provider(const char *gif_path) {
 }
 
 void emocon_gif_copy_file_to_clipboard(AppCtx *ctx, const char *gif_path) {
-    if (!ctx || !gif_path || !*gif_path) return;
+    if (!ctx || !gif_path || !*gif_path || emocon_delivery_disabled_for_test()) return;
     GdkContentProvider *prov = make_gif_content_provider(gif_path);
     if (!prov) return;
     GdkDisplay *disp = gdk_display_get_default();
@@ -655,7 +655,7 @@ void emocon_gif_cancel_pending_restore(AppCtx *ctx) {
     }
 }
 
-static void invalidate_in_flight_snapshot(AppCtx *ctx) {
+void emocon_gif_invalidate_snapshot(AppCtx *ctx) {
     if (!ctx) return;
     ctx->gif_snap_seq++;
     ctx->gif_snap_in_flight = false;
@@ -665,7 +665,7 @@ static void invalidate_in_flight_snapshot(AppCtx *ctx) {
 }
 
 void emocon_gif_discard_pending_restore(AppCtx *ctx) {
-    invalidate_in_flight_snapshot(ctx);
+    emocon_gif_invalidate_snapshot(ctx);
     clear_saved_clipboard(ctx);
 }
 
@@ -734,11 +734,13 @@ typedef struct {
     uint64_t target_token;
     uint64_t show_gen;
     uint64_t snap_seq;
+    GCancellable *cancel;
 } GifDeliverReq;
 
 static void gif_deliver_req_free(GifDeliverReq *req) {
     if (!req) return;
     g_free(req->path);
+    g_clear_object(&req->cancel);
     g_free(req->pasted_msg);
     g_free(req);
 }
@@ -836,7 +838,7 @@ static void gif_deliver_now(
 static void finish_snapshot_and_deliver(GifDeliverReq *req, char *txt, GdkTexture *tex) {
     AppCtx *ctx = req->ctx;
     /* Ignore snapshots superseded by a later immediate delivery, discard, or new snapshot! */
-    if (!ctx || !ctx->running || req->snap_seq != ctx->gif_snap_seq) {
+    if (g_cancellable_is_cancelled(req->cancel) || !ctx || !ctx->running || req->snap_seq != ctx->gif_snap_seq) {
         g_free(txt);
         if (tex) g_object_unref(tex);
         gif_deliver_req_free(req);
@@ -960,7 +962,7 @@ static void on_saved_clip_tex_ready(GObject *src, GAsyncResult *res, gpointer da
 void emocon_deliver_clipboard_text(
     AppCtx *ctx, const char *text, bool should_close, bool restore_clipboard, const char *pasted_msg)
 {
-    if (!ctx || !text || !*text || getenv("EMOCON_SELFTEST")) return;
+    if (!ctx || !text || !*text || emocon_skip_delivery_for_test(ctx, should_close)) return;
     if (!ctx->win || !gtk_widget_get_visible(ctx->win)) return;
 
     uint64_t target_token = emocon_bridge_peek_target();
@@ -1014,6 +1016,7 @@ void emocon_deliver_clipboard_text(
                 ctx->gif_snap_in_flight = true;
                 uint64_t seq = ++ctx->gif_snap_seq;
                 GifDeliverReq *req = g_new0(GifDeliverReq, 1);
+                req->cancel = g_object_ref(ctx->gif_cancellable);
                 req->ctx = ctx;
                 req->path = g_strdup(text);
                 req->is_plain_text = true;
@@ -1032,6 +1035,7 @@ void emocon_deliver_clipboard_text(
                 ctx->gif_snap_in_flight = true;
                 uint64_t seq = ++ctx->gif_snap_seq;
                 GifDeliverReq *req = g_new0(GifDeliverReq, 1);
+                req->cancel = g_object_ref(ctx->gif_cancellable);
                 req->ctx = ctx;
                 req->path = g_strdup(text);
                 req->is_plain_text = true;
@@ -1046,7 +1050,7 @@ void emocon_deliver_clipboard_text(
             }
         }
     }
-    invalidate_in_flight_snapshot(ctx);
+    emocon_gif_invalidate_snapshot(ctx);
     clear_saved_clipboard(ctx);
     plain_text_deliver_now(ctx, text, should_close, false, target_token, pasted_msg);
 }
@@ -1055,7 +1059,7 @@ void emocon_deliver_gif_file_for_target(
     AppCtx *ctx, const char *path, bool should_close, bool restore_clipboard,
     bool has_preset_token, uint64_t preset_token)
 {
-    if (!ctx || !path || !*path || getenv("EMOCON_SELFTEST")) return;
+    if (!ctx || !path || !*path || emocon_skip_delivery_for_test(ctx, should_close)) return;
     if (!ctx->win || !gtk_widget_get_visible(ctx->win)) return;
 
     /* Preserve an explicitly captured pick-time token (even 0 or INVALID) without reacquiring a new target! */
@@ -1105,6 +1109,7 @@ void emocon_deliver_gif_file_for_target(
                     ctx->gif_snap_in_flight = true;
                     uint64_t seq = ++ctx->gif_snap_seq;
                     GifDeliverReq *req = g_new0(GifDeliverReq, 1);
+                    req->cancel = g_object_ref(ctx->gif_cancellable);
                     req->ctx = ctx;
                     req->path = g_strdup(path);
                     req->should_close = should_close;
@@ -1121,6 +1126,7 @@ void emocon_deliver_gif_file_for_target(
                     ctx->gif_snap_in_flight = true;
                     uint64_t seq = ++ctx->gif_snap_seq;
                     GifDeliverReq *req = g_new0(GifDeliverReq, 1);
+                    req->cancel = g_object_ref(ctx->gif_cancellable);
                     req->ctx = ctx;
                     req->path = g_strdup(path);
                     req->should_close = should_close;
@@ -1134,7 +1140,7 @@ void emocon_deliver_gif_file_for_target(
             }
         }
     }
-    invalidate_in_flight_snapshot(ctx);
+    emocon_gif_invalidate_snapshot(ctx);
     clear_saved_clipboard(ctx);
     gif_deliver_now(ctx, path, should_close, false, target_token);
 }
@@ -1146,9 +1152,10 @@ void emocon_deliver_gif_file(AppCtx *ctx, const char *path, bool should_close, b
 /* ---- Native Local GIF Multi-File Chooser ---- */
 
 static void on_gif_files_chosen(GObject *src, GAsyncResult *res, gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
+    g_autoptr(GCancellable) cancel = data;
     GError *err = NULL;
     GListModel *files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(src), res, &err);
+    AppCtx *ctx = emocon_finish_file_dialog(cancel);
     if (err) {
         g_error_free(err);
         if (files) g_object_unref(files);
@@ -1204,8 +1211,8 @@ void emocon_gif_open_file_chooser(AppCtx *ctx) {
     gtk_file_dialog_set_default_filter(dlg, flt);
     g_object_unref(flt);
     g_object_unref(filters);
-    if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
-    gtk_file_dialog_open_multiple(dlg, GTK_WINDOW(ctx->win), ctx->gif_cancellable, on_gif_files_chosen, ctx);
+    GCancellable *cancel = emocon_begin_file_dialog(ctx);
+    gtk_file_dialog_open_multiple(dlg, GTK_WINDOW(ctx->win), cancel, on_gif_files_chosen, g_object_ref(cancel));
     g_object_unref(dlg);
 }
 
@@ -2170,7 +2177,7 @@ void emocon_gif_cleanup(AppCtx *ctx) {
         g_source_remove(ctx->gif_sync_retry_id);
         ctx->gif_sync_retry_id = 0;
     }
-    invalidate_in_flight_snapshot(ctx);
+    emocon_gif_invalidate_snapshot(ctx);
     g_clear_pointer(&ctx->last_auto_gif_url, g_free);
     g_clear_pointer(&ctx->gif_online_query, g_free);
     g_clear_pointer(&ctx->gif_online_next_cursor, g_free);

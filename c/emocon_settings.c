@@ -396,6 +396,7 @@ static void on_sw_clipboard(GObject *obj, GParamSpec *pspec, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (ctx->syncing_settings || ctx->config_read_only) return;
     ctx->clipboard_enabled = gtk_switch_get_active(GTK_SWITCH(obj));
+    if (!ctx->clipboard_enabled) emocon_cancel_clip_reads(ctx);
     emocon_set_setting(ctx, "clipboard_enabled", ctx->clipboard_enabled ? "1" : "0");
     ctx->view_needs_reload = true;
 }
@@ -593,9 +594,10 @@ static void on_install_bridge(GtkButton *btn, gpointer data) {
 #endif
 
 static void on_export_saved(GObject *source, GAsyncResult *res, gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
-    GFile *f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), res, NULL);
-    if (f) {
+    g_autoptr(GCancellable) cancel = data;
+    g_autoptr(GFile) f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), res, NULL);
+    AppCtx *ctx = emocon_finish_file_dialog(cancel);
+    if (ctx && ctx->in_settings && f) {
         char *p = g_file_get_path(f);
         if (p) {
             char *ep = emocon_escape_tsv(p);
@@ -603,7 +605,6 @@ static void on_export_saved(GObject *source, GAsyncResult *res, gpointer data) {
             g_free(ep);
             g_free(p);
         }
-        g_object_unref(f);
     }
 }
 
@@ -616,14 +617,16 @@ static void on_export_clicked(GtkButton *btn, gpointer data) {
     GFile *home = g_file_new_for_path(g_get_home_dir());
     gtk_file_dialog_set_initial_folder(dlg, home);
     g_object_unref(home);
-    gtk_file_dialog_save(dlg, GTK_WINDOW(ctx->win), NULL, on_export_saved, ctx);
+    GCancellable *cancel = emocon_begin_file_dialog(ctx);
+    gtk_file_dialog_save(dlg, GTK_WINDOW(ctx->win), cancel, on_export_saved, g_object_ref(cancel));
     g_object_unref(dlg);
 }
 
 static void on_import_opened(GObject *source, GAsyncResult *res, gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
-    GFile *f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, NULL);
-    if (f) {
+    g_autoptr(GCancellable) cancel = data;
+    g_autoptr(GFile) f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), res, NULL);
+    AppCtx *ctx = emocon_finish_file_dialog(cancel);
+    if (ctx && ctx->in_settings && f) {
         char *p = g_file_get_path(f);
         if (p) {
             char *ep = emocon_escape_tsv(p);
@@ -631,7 +634,6 @@ static void on_import_opened(GObject *source, GAsyncResult *res, gpointer data) 
             g_free(ep);
             g_free(p);
         }
-        g_object_unref(f);
     }
 }
 
@@ -643,7 +645,8 @@ static void on_import_clicked(GtkButton *btn, gpointer data) {
     GFile *home = g_file_new_for_path(g_get_home_dir());
     gtk_file_dialog_set_initial_folder(dlg, home);
     g_object_unref(home);
-    gtk_file_dialog_open(dlg, GTK_WINDOW(ctx->win), NULL, on_import_opened, ctx);
+    GCancellable *cancel = emocon_begin_file_dialog(ctx);
+    gtk_file_dialog_open(dlg, GTK_WINDOW(ctx->win), cancel, on_import_opened, g_object_ref(cancel));
     g_object_unref(dlg);
 }
 
@@ -717,6 +720,8 @@ void emocon_discard_pending_gif_api_draft(AppCtx *ctx) {
 
 void emocon_show_settings_tab(AppCtx *ctx, const char *tab) {
     if (!ctx) return;
+    if (ctx->in_editor) emocon_close_snip_editor(ctx, false);
+    if (ctx->in_editor) return;
     ensure_settings_built(ctx);
     const char *target = (tab && tab[0]) ? tab : "general";
     /* Discard any unsaved GIF provider/key draft when leaving GIFs & Clips (explicit Save & enable required!) */

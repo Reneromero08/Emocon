@@ -325,7 +325,8 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "snips_default_tab") == 0) g_strlcpy(ctx->snips_default_tab, v, sizeof(ctx->snips_default_tab));
         else if (strcmp(k, "snips_last_cat") == 0) {
             char *cat = emocon_unescape_tsv(v);
-            g_strlcpy(ctx->snips_last_cat, cat, sizeof(ctx->snips_last_cat));
+            g_strlcpy(ctx->snips_last_cat, strlen(cat) < sizeof(ctx->snips_last_cat) &&
+                g_ascii_strcasecmp(cat, "Trash") ? cat : "All", sizeof(ctx->snips_last_cat));
             g_free(cat);
         }
         else if (strcmp(k, "start_page") == 0) {
@@ -522,7 +523,7 @@ static void finish_close_after_deliver(AppCtx *ctx, bool direct_ok);
 
 static void send_desktop_notification(const char *summary, const char *body) {
 #ifdef __linux__
-    if (getenv("EMOCON_SELFTEST") || !summary || !*summary) return;
+    if (getenv("EMOCON_SELFTEST") || emocon_delivery_disabled_for_test() || !summary || !*summary) return;
     GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
     if (!bus) return;
     GVariantBuilder actions;
@@ -549,7 +550,7 @@ static void send_desktop_notification(const char *summary, const char *body) {
 }
 
 static bool copy_text_fallback(AppCtx *ctx, const char *text) {
-    if (!text || !*text) return false;
+    if (!text || !*text || emocon_delivery_disabled_for_test()) return false;
     GdkDisplay *disp = gdk_display_get_default();
     GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
     bool copied = false;
@@ -606,13 +607,13 @@ static void on_ibus_commit_failed(const char *text, void *user_data) {
 
 static gboolean quit_after_ibus_cb(gpointer data) {
     QuitAfterIbus *q = (QuitAfterIbus *)data;
-    if (!q || !q->ctx || !q->ctx->running) {
-        g_free(q);
+    if (!q->ctx->running) {
+        q->ctx->quit_ibus_id = 0;
         return G_SOURCE_REMOVE;
     }
     if (q->ctx->ibus_fallback_triggered) {
         q->ctx->waiting_ibus_quit = false;
-        g_free(q);
+        q->ctx->quit_ibus_id = 0;
         return G_SOURCE_REMOVE;
     }
     q->ticks++;
@@ -621,7 +622,7 @@ static gboolean quit_after_ibus_cb(gpointer data) {
     if (!emocon_ibus_has_pending() || q->ticks >= 70) {
         AppCtx *ctx = q->ctx;
         ctx->waiting_ibus_quit = false;
-        g_free(q);
+        q->ctx->quit_ibus_id = 0;
         emocon_quit(ctx);
         return G_SOURCE_REMOVE;
     }
@@ -656,8 +657,10 @@ static gboolean clip_fallback_timeout_cb(gpointer data) {
 }
 
 static void quit_after_clipboard_store_cb(GObject *src, GAsyncResult *res, gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
+    g_autoptr(GCancellable) cancel = data;
     gboolean stored = gdk_clipboard_store_finish(GDK_CLIPBOARD(src), res, NULL);
+    if (g_cancellable_is_cancelled(cancel)) return;
+    AppCtx *ctx = g_object_get_data(G_OBJECT(cancel), "owner");
     if (!ctx || !ctx->running || ctx->keep_in_background) return;
     if (ctx->win && gtk_widget_get_visible(ctx->win)) return;
     if (stored) {
@@ -682,7 +685,12 @@ static void finish_close_after_deliver(AppCtx *ctx, bool direct_ok) {
         GdkDisplay *disp = gdk_display_get_default();
         GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
         if (cb) {
-            gdk_clipboard_store_async(cb, G_PRIORITY_DEFAULT, NULL, quit_after_clipboard_store_cb, ctx);
+            if (!ctx->store_cancel) {
+                ctx->store_cancel = g_cancellable_new();
+                g_object_set_data(G_OBJECT(ctx->store_cancel), "owner", ctx);
+            }
+            gdk_clipboard_store_async(cb, G_PRIORITY_DEFAULT, ctx->store_cancel,
+                                      quit_after_clipboard_store_cb, g_object_ref(ctx->store_cancel));
             return;
         }
     }
@@ -690,7 +698,8 @@ static void finish_close_after_deliver(AppCtx *ctx, bool direct_ok) {
         ctx->waiting_ibus_quit = true;
         QuitAfterIbus *q = g_new0(QuitAfterIbus, 1);
         q->ctx = ctx;
-        g_timeout_add(25, quit_after_ibus_cb, q);
+        g_clear_handle_id(&ctx->quit_ibus_id, g_source_remove);
+        ctx->quit_ibus_id = g_timeout_add_full(G_PRIORITY_DEFAULT, 25, quit_after_ibus_cb, q, g_free);
     } else {
         emocon_quit(ctx);
     }
@@ -758,7 +767,7 @@ static void on_shutdown_clip_store_done(GObject *src, GAsyncResult *res, gpointe
 }
 
 static void shutdown_flush_clipboard_if_escalated(AppCtx *ctx) {
-    if (!ctx || !ctx->shutdown_clip_escalated || getenv("EMOCON_SELFTEST")) return;
+    if (!ctx || !ctx->shutdown_clip_escalated || getenv("EMOCON_SELFTEST") || emocon_delivery_disabled_for_test()) return;
     GdkDisplay *disp = gdk_display_get_default();
     GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
     if (!cb) return;
@@ -845,10 +854,18 @@ static gboolean commit_after_bridge_focus_cb(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+bool emocon_skip_delivery_for_test(AppCtx *ctx, bool should_close) {
+    if (getenv("EMOCON_SELFTEST")) return true;
+    if (!emocon_delivery_disabled_for_test()) return false;
+    /* Exercise the normal hide/reset path without touching the target or clipboard. */
+    if (should_close) emocon_hide_or_quit(ctx);
+    return true;
+}
+
 void emocon_deliver_text_for_target(
     AppCtx *ctx, const char *chars, bool should_close, bool has_preset_token, uint64_t preset_token)
 {
-    if (!chars || !*chars || getenv("EMOCON_SELFTEST")) return;
+    if (!ctx || !chars || !*chars || emocon_skip_delivery_for_test(ctx, should_close)) return;
     if (should_close) {
         /* Capture the immutable target identity BEFORE hiding the picker so a disappeared
          * target or focus switch during the 45-75ms handoff delay never redirects private text. */
@@ -1019,6 +1036,7 @@ static gboolean pause_tick(gpointer data) {
 
 void emocon_toggle_clip_pause(AppCtx *ctx) {
     if (!capture_paused(ctx)) {
+        emocon_cancel_clip_reads(ctx);
         ctx->clip_paused = true;
         ctx->clip_pause_until_us = g_get_monotonic_time() + 600 * G_USEC_PER_SEC;
         ctx->clip_pause_tick_id = g_timeout_add_seconds(15, pause_tick, ctx);
@@ -1031,17 +1049,43 @@ void emocon_toggle_clip_pause(AppCtx *ctx) {
     emocon_update_pause_ui(ctx);
 }
 
-/* Only a change event consumes the one-shot. Older reads can finish while it is armed. */
-static bool skip_capture(AppCtx *ctx, bool changed) {
-    bool paused = capture_paused(ctx);
-    bool armed = ctx->skip_next_clip_until_us > 0
-        && g_get_monotonic_time() <= ctx->skip_next_clip_until_us;
-    if (changed || !armed) ctx->skip_next_clip_until_us = 0;
-    return paused || armed;
+void emocon_cancel_clip_reads(AppCtx *ctx) {
+    if (ctx->clip_read_cancel) {
+        g_cancellable_cancel(ctx->clip_read_cancel);
+        g_clear_object(&ctx->clip_read_cancel);
+    }
+}
+
+/* GTK can report empty formats followed by several offers for one selection.
+ * Local writes and delayed restores must not spend the external one-shot. */
+bool emocon_skip_clipboard_change(AppCtx *ctx, bool local, bool has_formats, gint64 now) {
+    if (local && ctx->suppress_next_clip) return true;
+    if (!has_formats) return true;
+    if (ctx->skip_next_clip_until_us > 0 && now <= ctx->skip_next_clip_until_us) {
+        ctx->skip_next_clip_until_us = 0;
+        ctx->private_burst_until_us = now + 500 * G_TIME_SPAN_MILLISECOND;
+        return true;
+    }
+    ctx->skip_next_clip_until_us = 0;
+    if (now < ctx->private_burst_until_us) return true;
+    ctx->private_burst_until_us = 0;
+    return capture_paused(ctx);
+}
+
+static bool skip_capture(AppCtx *ctx) {
+    gint64 now = g_get_monotonic_time();
+    return capture_paused(ctx) || now <= ctx->skip_next_clip_until_us || now < ctx->private_burst_until_us;
+}
+
+/* Each read holds its own cancellation token through finish(), even when GTK
+ * queued a successful result immediately before cancellation or host close. */
+static AppCtx *clip_read_owner(GCancellable *cancel) {
+    return g_cancellable_is_cancelled(cancel) ? NULL : g_object_get_data(G_OBJECT(cancel), "owner");
 }
 
 static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
+    g_autoptr(GCancellable) cancel = data;
+    AppCtx *ctx = clip_read_owner(cancel);
     GError *err = NULL;
     char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(src), res, &err);
     if (err) {
@@ -1050,7 +1094,7 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
         return;
     }
     if (!text || !*text || !ctx || !ctx->running || ctx->config_read_only || ctx->clip_index_damaged || !ctx->clipboard_enabled
-        || skip_capture(ctx, false)) {
+        || skip_capture(ctx)) {
         g_free(text);
         return;
     }
@@ -1077,7 +1121,7 @@ static void on_clipboard_text_ready(GObject *src, GAsyncResult *res, gpointer da
 
 void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex) {
     if (!tex || !ctx || !ctx->running || ctx->config_read_only || ctx->clip_index_damaged || !ctx->clipboard_enabled
-        || skip_capture(ctx, false)) return;
+        || skip_capture(ctx)) return;
     int w = gdk_texture_get_width(tex);
     int h = gdk_texture_get_height(tex);
     char *dir = (ctx->clip_dir && ctx->clip_dir[0])
@@ -1101,7 +1145,8 @@ void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex) {
 }
 
 static void on_clipboard_texture_ready(GObject *src, GAsyncResult *res, gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
+    g_autoptr(GCancellable) cancel = data;
+    AppCtx *ctx = clip_read_owner(cancel);
     GError *err = NULL;
     GdkTexture *tex = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(src), res, &err);
     if (err) {
@@ -1125,7 +1170,7 @@ static void on_clipboard_gif_copied(bool ok, bool oversize, gsize written, gpoin
     ClipGifCopyJob *job = (ClipGifCopyJob *)data;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
         && job->ctx && job->ctx->running && !job->ctx->config_read_only && !job->ctx->clip_index_damaged && !job->ctx->gif_index_damaged && job->ctx->clipboard_enabled
-        && !skip_capture(job->ctx, false);
+        && !skip_capture(job->ctx);
     if (alive && ok && written > 14) {
         char *ep = emocon_escape_tsv(job->tmp_path);
         emocon_queue_cmdf(job->ctx, "GIF_IMPORT\t%s\t\tClipboard\tclipboard\t\t1", ep);
@@ -1148,7 +1193,8 @@ static void on_clipboard_gif_copied(bool ok, bool oversize, gsize written, gpoin
 }
 
 static void on_clipboard_gif_ready(GObject *src, GAsyncResult *res, gpointer data) {
-    AppCtx *ctx = (AppCtx *)data;
+    g_autoptr(GCancellable) cancel = data;
+    AppCtx *ctx = clip_read_owner(cancel);
     GError *err = NULL;
     const char *out_mime = NULL;
     GInputStream *is = gdk_clipboard_read_finish(GDK_CLIPBOARD(src), res, &out_mime, &err);
@@ -1158,7 +1204,7 @@ static void on_clipboard_gif_ready(GObject *src, GAsyncResult *res, gpointer dat
         return;
     }
     if (!is || !ctx || !ctx->running || ctx->config_read_only || ctx->clip_index_damaged || ctx->gif_index_damaged || !ctx->clipboard_enabled
-        || skip_capture(ctx, false)) {
+        || skip_capture(ctx)) {
         if (is) g_object_unref(is);
         return;
     }
@@ -1172,10 +1218,9 @@ static void on_clipboard_gif_ready(GObject *src, GAsyncResult *res, gpointer dat
     char *tmp_path = g_build_filename(dir, fname, NULL);
     g_free(dir);
 
-    if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
     ClipGifCopyJob *job = g_new0(ClipGifCopyJob, 1);
     job->ctx = ctx;
-    job->cancel = g_object_ref(ctx->gif_cancellable);
+    job->cancel = g_object_ref(cancel);
     job->tmp_path = tmp_path;
     emocon_stream_copy_bounded_async(
         is, tmp_path, 25U * 1024U * 1024U,
@@ -1230,7 +1275,7 @@ static void clip_html_job_maybe_finish(ClipHtmlCaptureJob *job) {
     if (!job || !job->html_done || !job->tex_done) return;
     bool alive = !(job->cancel && g_cancellable_is_cancelled(job->cancel))
         && job->ctx && job->ctx->running && !job->ctx->config_read_only && !job->ctx->clip_index_damaged && job->ctx->clipboard_enabled
-        && !skip_capture(job->ctx, false);
+        && !skip_capture(job->ctx);
     if (!alive) {
         clip_html_job_free(job);
         return;
@@ -1364,17 +1409,20 @@ static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
         }
         return;
     }
-    bool skip = skip_capture(ctx, true);
-    if (ctx->suppress_next_clip) {
-        ctx->suppress_next_clip = false;
-        return;
-    }
-    /* An external copy replaced the clipboard — cancel any delayed GIF restore so we never overwrite it! */
-    emocon_gif_cancel_pending_restore(ctx);
-    if (skip) return;
-    if (ctx->config_read_only || ctx->clip_index_damaged || !ctx->clipboard_enabled) return;
-
+    bool local = gdk_clipboard_is_local(cb);
     GdkContentFormats *fmts = gdk_clipboard_get_formats(cb);
+    gsize types = 0, mimes_count = 0;
+    if (fmts) {
+        gdk_content_formats_get_gtypes(fmts, &types);
+        gdk_content_formats_get_mime_types(fmts, &mimes_count);
+    }
+    bool skip = emocon_skip_clipboard_change(ctx, local, types || mimes_count, g_get_monotonic_time());
+    if (local && ctx->suppress_next_clip) return;
+    emocon_cancel_clip_reads(ctx);
+    emocon_gif_cancel_pending_restore(ctx);
+    if (skip || !ctx->running || ctx->config_read_only || ctx->clip_index_damaged || !ctx->clipboard_enabled) return;
+    GCancellable *cancel = ctx->clip_read_cancel = g_cancellable_new();
+    g_object_set_data(G_OBJECT(cancel), "owner", ctx);
     if (fmts) {
         if (gdk_content_formats_contain_mime_type(fmts, "x-kde-passwordManagerHint")
             || gdk_content_formats_contain_mime_type(fmts, "application/x-nspasteboard-concealed")) {
@@ -1382,34 +1430,31 @@ static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
         }
         /* Capture animated GIFs natively into the Local GIF Vault without flattening to static PNG */
         if (!ctx->gif_index_damaged && gdk_content_formats_contain_mime_type(fmts, "image/gif")) {
-            if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
             const char *mimes[2] = { "image/gif", NULL };
-            gdk_clipboard_read_async(cb, mimes, G_PRIORITY_DEFAULT, ctx->gif_cancellable, on_clipboard_gif_ready, ctx);
+            gdk_clipboard_read_async(cb, mimes, G_PRIORITY_DEFAULT, cancel, on_clipboard_gif_ready, g_object_ref(cancel));
             return;
         }
         bool has_img = gdk_content_formats_contain_gtype(fmts, GDK_TYPE_TEXTURE)
             || gdk_content_formats_contain_mime_type(fmts, "image/png")
             || gdk_content_formats_contain_mime_type(fmts, "image/jpeg");
         if (has_img) {
-            if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
             /* Browsers (Chrome/Firefox) put <img src="...gif"> in text/html on "Copy Image" while
              * flattening image/png to frame 1 — inspect text/html first to grab the real animated GIF! */
             if (gdk_content_formats_contain_mime_type(fmts, "text/html")) {
                 ClipHtmlCaptureJob *job = g_new0(ClipHtmlCaptureJob, 1);
                 job->ctx = ctx;
-                job->cancel = g_object_ref(ctx->gif_cancellable);
+                job->cancel = g_object_ref(cancel);
                 job->html_buf = g_byte_array_sized_new(1024);
                 const char *hmimes[2] = { "text/html", NULL };
                 gdk_clipboard_read_async(cb, hmimes, G_PRIORITY_DEFAULT, job->cancel, on_clipboard_html_stream_ready, job);
                 gdk_clipboard_read_texture_async(cb, job->cancel, on_clipboard_html_tex_ready, job);
                 return;
             }
-            gdk_clipboard_read_texture_async(cb, ctx->gif_cancellable, on_clipboard_texture_ready, ctx);
+            gdk_clipboard_read_texture_async(cb, cancel, on_clipboard_texture_ready, g_object_ref(cancel));
             return;
         }
     }
-    if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
-    gdk_clipboard_read_text_async(cb, ctx->gif_cancellable, on_clipboard_text_ready, ctx);
+    gdk_clipboard_read_text_async(cb, cancel, on_clipboard_text_ready, g_object_ref(cancel));
 }
 
 static gboolean clear_clip_suppress_cb(gpointer data) {
@@ -1540,7 +1585,7 @@ bool emocon_finish_clipboard_paste_delivery(
 }
 
 static void deliver_clip_image(AppCtx *ctx, const char *path, bool should_close) {
-    if (!ctx || !path || !*path || getenv("EMOCON_SELFTEST")) return;
+    if (!ctx || !path || !*path || emocon_skip_delivery_for_test(ctx, should_close)) return;
     GError *err = NULL;
     GdkTexture *tex = gdk_texture_new_from_filename(path, &err);
     if (err) g_error_free(err);
@@ -1578,7 +1623,7 @@ bool emocon_text_needs_clipboard_paste(const char *text, size_t len) {
 }
 
 static void deliver_text_payload(AppCtx *ctx, const char *payload) {
-    if (!ctx || !payload || getenv("EMOCON_SELFTEST")) return;
+    if (!ctx || !payload || !*payload || emocon_skip_delivery_for_test(ctx, payload[0] == '1')) return;
     const char *t1 = strchr(payload, '\t');
     if (!t1) return;
     const char *t2 = strchr(t1 + 1, '\t');
@@ -1597,7 +1642,7 @@ static void deliver_text_payload(AppCtx *ctx, const char *payload) {
 }
 
 static void deliver_clip_file(AppCtx *ctx, const char *payload) {
-    if (!ctx || !payload || getenv("EMOCON_SELFTEST")) return;
+    if (!ctx || !payload || !*payload || emocon_skip_delivery_for_test(ctx, payload[0] == '1')) return;
     const char *tab = strchr(payload, '\t');
     if (!tab) return;
     bool should_close = (payload[0] == '1');
@@ -1776,33 +1821,50 @@ void emocon_open_in_editor(AppCtx *ctx, const char *path, bool is_clip, const ch
     }
 }
 
-/* Quick Look transfers its body to the paste handler, then dismisses the sheet
- * before calling delivery. Preserve the stored-item command across that dismissal. */
-static void on_preview_visibility(GtkRevealer *sheet, GParamSpec *spec, gpointer data) {
-    (void)spec;
-    AppCtx *ctx = data;
-    if (gtk_revealer_get_reveal_child(sheet) || !ctx->sheet_is_quicklook
-        || ctx->quicklook_body || !ctx->quicklook_val_id || !ctx->quicklook_kind) return;
-    g_autofree char *id = emocon_escape_tsv(ctx->quicklook_val_id);
-    char *cmd = NULL;
-    if (strcmp(ctx->quicklook_kind, "snippet") == 0) {
-        cmd = g_strdup_printf("SNIP_PICK_CLEAN\t%s\t%d", id, ctx->close_on_pick);
-    } else if (strcmp(ctx->quicklook_kind, "clip") == 0 || strcmp(ctx->quicklook_kind, "archive_clip") == 0) {
-        cmd = g_strdup_printf("CLIP_PICK\t%s\t%d\t1", id, ctx->close_on_pick);
-    }
-    g_object_set_data_full(G_OBJECT(sheet), "preview-clean-command", cmd, g_free);
+/* File dialogs can finish successfully after the picker has already closed.
+ * The callback holds a reference to the token and may outlive AppCtx. */
+void emocon_cancel_file_dialog(AppCtx *ctx) {
+    if (!ctx->file_dialog_cancel) return;
+    g_cancellable_cancel(ctx->file_dialog_cancel);
+    g_clear_object(&ctx->file_dialog_cancel);
 }
 
-void emocon_deliver_expanded_text(AppCtx *ctx, const char *text, bool should_close, bool strip_md) {
+GCancellable *emocon_begin_file_dialog(AppCtx *ctx) {
+    emocon_cancel_file_dialog(ctx);
+    ctx->file_dialog_cancel = g_cancellable_new();
+    g_object_set_data(G_OBJECT(ctx->file_dialog_cancel), "owner", ctx);
+    return ctx->file_dialog_cancel;
+}
+
+AppCtx *emocon_finish_file_dialog(GCancellable *cancel) {
+    if (g_cancellable_is_cancelled(cancel)) return NULL;
+    AppCtx *ctx = g_object_get_data(G_OBJECT(cancel), "owner");
+    if (!ctx || ctx->file_dialog_cancel != cancel) return NULL;
+    g_clear_object(&ctx->file_dialog_cancel);
+    return ctx->running && ctx->win && gtk_widget_get_visible(ctx->win) ? ctx : NULL;
+}
+
+/* Blood dispatches and replies synchronously after take_cmd. A queued read can
+ * still be superseded before that point (including in one GTK iteration). */
+void emocon_cancel_snip_request(AppCtx *ctx) {
     if (!ctx) return;
-    g_autofree char *clean_cmd = ctx->sheet_revealer
-        ? g_object_steal_data(G_OBJECT(ctx->sheet_revealer), "preview-clean-command") : NULL;
-    if (!text || !*text) return;
-    if (strip_md && clean_cmd) {
-        emocon_queue_cmd(ctx, clean_cmd);
-        return;
+    if (ctx->snip_read_cmd && g_queue_remove(&ctx->cmd_queue, ctx->snip_read_cmd))
+        g_free(ctx->snip_read_cmd);
+    ctx->snip_read_cmd = NULL;
+    ctx->pending_body_kind[0] = '\0';
+    ctx->pending_body_preview = false;
+    if (ctx->template_cancel) {
+        g_cancellable_cancel(ctx->template_cancel);
+        g_clear_object(&ctx->template_cancel);
     }
-    /* Blood cleans stored items only. Preserve template substitutions verbatim. */
+    g_clear_pointer(&ctx->template_pending_title, g_free);
+    ctx->template_pending_should_close = false;
+    ctx->template_pending_strip_md = false;
+    ctx->template_pending_needs_clip = false;
+}
+
+static void deliver_expanded_text(AppCtx *ctx, const char *text, bool should_close) {
+    if (!ctx || !text || !*text) return;
     if (emocon_text_needs_clipboard_paste(text, strlen(text))) {
         emocon_deliver_clipboard_text(ctx, text, should_close, ctx->gif_restore_clipboard, "Snippet pasted ✓");
     } else {
@@ -1816,13 +1878,15 @@ static void queue_snip_expand(AppCtx *ctx, const char *title, const char *clip, 
     char *time_str = g_date_time_format(now, "%H:%M");
     char *et = emocon_escape_tsv(title);
     char *ec = emocon_escape_tsv(clip);
-    char *cmd = g_strdup_printf("SNIP_EXPAND\t%s\t%s\t%s\t%s%s%s", et, ec, date, time_str,
+    char *cmd = g_strdup_printf("%s\t%s\t%s\t%s\t%s%s%s",
+        ctx->template_pending_strip_md ? "SNIP_EXPAND_CLEAN" : "SNIP_EXPAND", et, ec, date, time_str,
         vars && *vars ? "\t" : "", vars ? vars : "");
     if (strlen(cmd) <= EMOCON_MAX_CMD_BYTES) {
         emocon_queue_cmd(ctx, cmd);
-        emocon_queue_cmdf(ctx, "RECENT\tsnippet\t%s", et);
+        ctx->snip_read_cmd = g_queue_peek_tail(&ctx->cmd_queue);
     } else {
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Template input is too large");
+        emocon_cancel_snip_request(ctx);
+        if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Template input is too large");
     }
     g_free(cmd);
     g_free(et);
@@ -1838,18 +1902,21 @@ typedef struct {
     uint64_t generation;
     char *title;
     char *vars;
-    bool should_close;
-    bool strip_md;
 } TemplateRead;
 
 static void on_template_clip_ready(GObject *source, GAsyncResult *result, gpointer data) {
     TemplateRead *job = data;
     char *clip = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
     AppCtx *ctx = job->ctx;
-    if (!g_cancellable_is_cancelled(job->cancel) && ctx->running && ctx->show_generation == job->generation) {
-        ctx->template_pending_should_close = job->should_close;
-        ctx->template_pending_strip_md = job->strip_md;
-        queue_snip_expand(ctx, job->title, clip, job->vars);
+    /* Cancellation is checked before touching the potentially freed AppCtx. */
+    if (!g_cancellable_is_cancelled(job->cancel) && ctx->template_cancel == job->cancel) {
+        g_clear_object(&ctx->template_cancel);
+        if (ctx->running && ctx->show_generation == job->generation && ctx->win
+            && gtk_widget_get_visible(ctx->win) && !ctx->in_editor && !ctx->in_settings) {
+            queue_snip_expand(ctx, job->title, clip, job->vars);
+        } else {
+            emocon_cancel_snip_request(ctx);
+        }
     }
     g_free(clip);
     g_object_unref(job->cancel);
@@ -1860,22 +1927,24 @@ static void on_template_clip_ready(GObject *source, GAsyncResult *result, gpoint
 
 void emocon_request_snip_expand_and_deliver(AppCtx *ctx, const char *title, bool needs_clip,
                                            const char *vars_tsv, bool should_close, bool strip_md) {
+    if (!ctx || !ctx->running || !title || !*title) return;
+    emocon_cancel_snip_request(ctx);
+    ctx->template_pending_title = g_strdup(title);
     ctx->template_pending_should_close = should_close;
     ctx->template_pending_strip_md = strip_md;
-    GdkDisplay *display = needs_clip ? gdk_display_get_default() : NULL;
+    ctx->template_pending_needs_clip = needs_clip;
+    GdkDisplay *display = needs_clip && !emocon_delivery_disabled_for_test() ? gdk_display_get_default() : NULL;
     if (!display) {
         queue_snip_expand(ctx, title, "", vars_tsv);
         return;
     }
-    if (!ctx->gif_cancellable) ctx->gif_cancellable = g_cancellable_new();
+    ctx->template_cancel = g_cancellable_new();
     TemplateRead *job = g_new0(TemplateRead, 1);
     job->ctx = ctx;
-    job->cancel = g_object_ref(ctx->gif_cancellable);
+    job->cancel = g_object_ref(ctx->template_cancel);
     job->generation = ctx->show_generation;
     job->title = g_strdup(title);
     job->vars = g_strdup(vars_tsv);
-    job->should_close = should_close;
-    job->strip_md = strip_md;
     gdk_clipboard_read_text_async(gdk_display_get_clipboard(display), job->cancel, on_template_clip_ready, job);
 }
 
@@ -1885,9 +1954,25 @@ static void pick_plain_snip(AppCtx *ctx, const char *title, const char *body, bo
         emocon_queue_cmdf(ctx, "SNIP_PICK_CLEAN\t%s\t%d", ev, should_close ? 1 : 0);
     } else {
         emocon_queue_cmdf(ctx, "RECENT\tsnippet\t%s", ev);
-        emocon_deliver_expanded_text(ctx, body, should_close, false);
+        deliver_expanded_text(ctx, body, should_close);
     }
     g_free(ev);
+}
+
+void emocon_pick_snip(AppCtx *ctx, const char *title, const char *body, bool should_close, bool strip_md) {
+    if (!ctx || !title || !body) return;
+    emocon_gif_invalidate_snapshot(ctx);
+    emocon_cancel_snip_request(ctx);
+    if (!strstr(body, "{{")) {
+        pick_plain_snip(ctx, title, body, should_close, strip_md);
+        return;
+    }
+    ctx->template_pending_title = g_strdup(title);
+    ctx->template_pending_should_close = should_close;
+    ctx->template_pending_strip_md = strip_md;
+    g_autofree char *escaped = emocon_escape_tsv(title);
+    emocon_queue_cmdf(ctx, "SNIP_TEMPLATE_CHECK\t%s", escaped);
+    ctx->snip_read_cmd = g_queue_peek_tail(&ctx->cmd_queue);
 }
 
 static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool via_enter, bool shift_held, bool alt_held) {
@@ -1898,6 +1983,8 @@ static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool via_enter, bool 
         }
         return;
     }
+    emocon_dismiss_action_sheet(d->ctx);
+    emocon_gif_invalidate_snapshot(d->ctx);
     bool should_close = emocon_blood_should_close_pick(
         d->ctx->close_on_pick ? 1 : 0,
         d->ctx->close_on_enter ? 1 : 0,
@@ -1944,15 +2031,7 @@ static void trigger_cell_pick(GtkWidget *btn, CellData *d, bool via_enter, bool 
     }
     AppCtx *ctx = d->ctx;
     if (strcmp(d->kind, "snippet") == 0) {
-        if ((d->chars && strstr(d->chars, "{{")) || (d->hover && strstr(d->hover, "Template"))) {
-            ctx->template_pending_should_close = should_close;
-            ctx->template_pending_strip_md = want_strip_md;
-            char *ev = emocon_escape_tsv(d->val_id);
-            emocon_queue_cmdf(ctx, "SNIP_TEMPLATE_CHECK\t%s", ev);
-            g_free(ev);
-        } else {
-            pick_plain_snip(ctx, d->val_id, d->chars, should_close, want_strip_md);
-        }
+        emocon_pick_snip(ctx, d->val_id, d->chars, should_close, want_strip_md);
         return;
     }
     bool was_default_emoji = (strcmp(ctx->page, "emoji") == 0 && ctx->query[0] == '\0'
@@ -2041,20 +2120,19 @@ void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view) {
     emocon_gif_sync_playback(ctx);
 }
 
-static void request_card_body(AppCtx *ctx, const char *kind, const char *id, bool quicklook) {
+void emocon_request_card_body(AppCtx *ctx, const char *kind, const char *id, bool preview, bool clean) {
+    if (!ctx || !kind || !id || ctx->in_editor) return;
+    g_autofree char *escaped = emocon_escape_tsv(id);
+    g_autofree char *source = g_strdup(kind);
     emocon_flush_pending_edit(ctx);
-    ctx->sheet_is_quicklook = quicklook;
-    char *escaped = emocon_escape_tsv(id);
-    if (strcmp(kind, "snippet") == 0) {
+    emocon_dismiss_action_sheet(ctx);
+    ctx->pending_body_preview = preview;
+    g_strlcpy(ctx->pending_body_kind, source, sizeof(ctx->pending_body_kind));
+    if (strcmp(source, "snippet") == 0)
         emocon_queue_cmdf(ctx, "SNIP_GET_BODY\t%s", escaped);
-    } else {
-        if (quicklook) {
-            g_free(ctx->quicklook_kind);
-            ctx->quicklook_kind = g_strdup(kind);
-        }
-        emocon_queue_cmdf(ctx, "CLIP_GET_BODY\t%s\t0", escaped);
-    }
-    g_free(escaped);
+    else
+        emocon_queue_cmdf(ctx, "CLIP_GET_BODY\t%s\t%d", escaped, clean);
+    ctx->snip_read_cmd = g_queue_peek_tail(&ctx->cmd_queue);
 }
 
 static bool quicklook_cell(CellData *cd) {
@@ -2065,7 +2143,7 @@ static bool quicklook_cell(CellData *cd) {
         emocon_open_quicklook_sheet(cd->ctx, cd->kind, cd->val_id, title, cd->chars, true);
     } else if (strcmp(cd->kind, "snippet") == 0 || strcmp(cd->kind, "clip") == 0
                || strcmp(cd->kind, "archive_clip") == 0) {
-        request_card_body(cd->ctx, cd->kind, cd->val_id, true);
+        emocon_request_card_body(cd->ctx, cd->kind, cd->val_id, true, false);
     } else {
         return false;
     }
@@ -2169,6 +2247,7 @@ static void on_clip_notice_turn_off(GtkButton *btn, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
     if (!ctx || ctx->config_read_only) return;
     ctx->clipboard_enabled = false;
+    emocon_cancel_clip_reads(ctx);
     ctx->clipboard_notice_seen = true;
     emocon_set_setting(ctx, "clipboard_notice_seen", "1");
     emocon_set_setting(ctx, "clipboard_enabled", "0");
@@ -2266,14 +2345,20 @@ static void on_card_pin_clicked(GtkButton *btn, gpointer data) {
 }
 
 static void on_card_preview_clicked(GtkButton *btn, gpointer data) {
-    (void)data;
-    quicklook_cell(g_object_get_data(G_OBJECT(btn), "preview-cell"));
+    CardActionData *ad = data;
+    const char *path = g_object_get_data(G_OBJECT(btn), "preview-image");
+    if (path) {
+        const char *title = !strcmp(ad->kind, "snippet_img") ? ad->val_id : "Clipboard image";
+        emocon_open_quicklook_sheet(ad->ctx, ad->kind, ad->val_id, title, path, true);
+    } else {
+        emocon_request_card_body(ad->ctx, ad->kind, ad->val_id, true, false);
+    }
 }
 
 static void on_card_edit_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
     CardActionData *ad = data;
-    request_card_body(ad->ctx, ad->kind, ad->val_id, false);
+    emocon_request_card_body(ad->ctx, ad->kind, ad->val_id, false, false);
 }
 
 static void on_card_archive_clicked(GtkButton *btn, gpointer data) {
@@ -2417,8 +2502,8 @@ static GdkContentProvider *on_snip_drag_prepare(GtkDragSource *src, double x, do
 }
 
 static void on_snip_drag_begin(GtkDragSource *src, GdkDrag *drag, gpointer data) {
-    (void)drag; (void)data;
-    GtkWidget *card = GTK_WIDGET(g_object_get_data(G_OBJECT(src), "drag_card"));
+    (void)drag;
+    GtkWidget *card = GTK_WIDGET(data);
     if (card) {
         gtk_widget_add_css_class(card, "emocon-dragging");
         GdkPaintable *paint = gtk_widget_paintable_new(card);
@@ -2428,8 +2513,8 @@ static void on_snip_drag_begin(GtkDragSource *src, GdkDrag *drag, gpointer data)
 }
 
 static void on_snip_drag_end(GtkDragSource *src, GdkDrag *drag, gboolean delete_data, gpointer data) {
-    (void)drag; (void)delete_data; (void)data;
-    GtkWidget *card = GTK_WIDGET(g_object_get_data(G_OBJECT(src), "drag_card"));
+    (void)src; (void)drag; (void)delete_data;
+    GtkWidget *card = GTK_WIDGET(data);
     if (card) {
         gtk_widget_remove_css_class(card, "emocon-dragging");
     }
@@ -2470,7 +2555,8 @@ static gboolean on_snip_drop_accept(GtkDropTarget *dt, const GValue *value, doub
     if (!sd || !sd->ctx || !sd->dst_title || !value || !G_VALUE_HOLDS(value, emocon_snip_drag_get_type())) return FALSE;
     const EmoconSnipDrag *drag = (const EmoconSnipDrag *)g_value_get_boxed(value);
     if (!drag || drag->ctx != sd->ctx || !drag->title || !*drag->title) return FALSE;
-    if (drag->is_clip) return FALSE;
+    if (drag->is_clip || sd->ctx->in_editor || sd->ctx->in_settings || sd->ctx->in_shortcuts
+        || sd->ctx->query[0] || strcmp(sd->ctx->page, "snippets") != 0) return FALSE;
     const char *src_title = drag->title;
     if (strcmp(src_title, sd->dst_title) == 0) return FALSE;
     int h = sd->card ? gtk_widget_get_height(sd->card) : 0;
@@ -2523,7 +2609,9 @@ static gboolean on_chip_drop_accept(GtkDropTarget *dt, const GValue *value, doub
     if (!drag || drag->ctx != cd->ctx || !drag->title || !*drag->title) return FALSE;
     AppCtx *ctx = cd->ctx;
     const char *cat = cd->cat_name;
-    if (!drag->is_clip && strcmp(cat, "Archive") == 0) return FALSE;
+    if (ctx->in_editor || ctx->in_settings || ctx->in_shortcuts || strcmp(ctx->page, "snippets") != 0
+        || !strcmp(cat, "All") || !strcmp(cat, "Clipboard")
+        || (!drag->is_clip && !strcmp(cat, "Archive"))) return FALSE;
     emocon_flush_pending_edit(ctx);
     char *es = emocon_escape_tsv(drag->title);
     if (strcmp(cat, "Pinned") == 0) {
@@ -2710,7 +2798,8 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
             char *t2 = strchr(p1, '\t');
             if (!t2) continue;
             *t2 = '\0';
-            const char *title = p1;
+            g_autofree char *decoded = !strcmp(ctx->page, "snippets") ? emocon_unescape_tsv(p1) : NULL;
+            const char *title = decoded ? decoded : p1;
             char *p2 = t2 + 1;
             int total_count = 0;
             char *t3 = strchr(p2, '\t');
@@ -2793,10 +2882,10 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 gtk_widget_set_can_focus(add_pill, FALSE);
                 g_signal_connect(add_pill, "clicked", G_CALLBACK(on_add_text_snippet_pill), ctx);
                 gtk_box_append(GTK_BOX(hdr), add_pill);
-            } else if (strcmp(skind, "clip") == 0) {
+            } else if (strcmp(skind, "clip") == 0 && !ctx->query[0] && strcmp(ctx->active_cat, "Pinned")) {
                 GtkWidget *clr_pill = gtk_button_new_with_label("Clear unpinned");
                 gtk_widget_add_css_class(clr_pill, "emocon-action-pill");
-                gtk_widget_set_tooltip_text(clr_pill, "Clear unpinned clipboard history (pinned items & Trash kept)");
+                gtk_widget_set_tooltip_text(clr_pill, "Clear unpinned clipboard history (pins, Archive and Trash kept)");
                 gtk_widget_set_valign(clr_pill, GTK_ALIGN_CENTER);
                 gtk_widget_set_can_focus(clr_pill, FALSE);
                 g_signal_connect(clr_pill, "clicked", G_CALLBACK(on_clear_clip_pill), ctx);
@@ -3134,15 +3223,14 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
 
                     GtkDragSource *ds = gtk_drag_source_new();
                     gtk_drag_source_set_actions(ds, GDK_ACTION_MOVE);
-                    g_object_set_data(G_OBJECT(ds), "drag_card", card);
                     EmoconSnipDrag *dp = g_new0(EmoconSnipDrag, 1);
                     dp->ctx = ctx;
                     dp->is_clip = is_clip;
                     dp->is_image = is_img;
                     dp->title = g_strdup(val_id);
                     g_signal_connect_data(ds, "prepare", G_CALLBACK(on_snip_drag_prepare), dp, snip_drag_payload_free, 0);
-                    g_signal_connect(ds, "drag-begin", G_CALLBACK(on_snip_drag_begin), NULL);
-                    g_signal_connect(ds, "drag-end", G_CALLBACK(on_snip_drag_end), NULL);
+                    g_signal_connect_object(ds, "drag-begin", G_CALLBACK(on_snip_drag_begin), card, 0);
+                    g_signal_connect_object(ds, "drag-end", G_CALLBACK(on_snip_drag_end), card, 0);
                     gtk_widget_add_controller(grip, GTK_EVENT_CONTROLLER(ds));
                     gtk_box_append(GTK_BOX(bar), grip);
                 }
@@ -3182,7 +3270,7 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                     GtkWidget *preview_btn = make_card_action_icon(
                         ctx, kind, val_id, "Quick Look (Space)", NULL,
                         emocon_draw_card_eye, NULL, G_CALLBACK(on_card_preview_clicked));
-                    g_object_set_data(G_OBJECT(preview_btn), "preview-cell", cd);
+                    if (is_img) g_object_set_data_full(G_OBJECT(preview_btn), "preview-image", g_strdup(chars), g_free);
                     gtk_box_append(GTK_BOX(bar), preview_btn);
                     if (is_archive) {
                         gtk_box_append(GTK_BOX(bar), make_card_action_icon(
@@ -3604,9 +3692,16 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
 
 /* ---- Chip bar, tabs, categories, search ---- */
 
-static bool is_snip_category(const char *name) {
-    return strcmp(name, "All") && strcmp(name, "Pinned") && strcmp(name, "Clipboard")
-        && strcmp(name, "Archive") && strcmp(name, "Trash");
+bool emocon_is_snip_category(const char *name) {
+    return name && *name && g_ascii_strcasecmp(name, "All") && g_ascii_strcasecmp(name, "Pinned")
+        && g_ascii_strcasecmp(name, "Clipboard") && g_ascii_strcasecmp(name, "Archive")
+        && g_ascii_strcasecmp(name, "Trash");
+}
+
+static bool can_manage_snip_category(const char *name) {
+    return emocon_is_snip_category(name) && g_ascii_strcasecmp(name, "General")
+        && g_ascii_strcasecmp(name, "Work") && g_ascii_strcasecmp(name, "Code")
+        && g_ascii_strcasecmp(name, "Notes") && g_ascii_strcasecmp(name, "AI Prompts");
 }
 
 static void select_default_snips_tab(AppCtx *ctx) {
@@ -3617,8 +3712,8 @@ static void select_default_snips_tab(AppCtx *ctx) {
     emocon_utf8_truncate(ctx->active_cat, sizeof(ctx->active_cat) - 1);
 }
 
-static void remember_snips_tab(AppCtx *ctx, const char *cat) {
-    if (strcmp(cat, "Trash") == 0) return;
+void emocon_remember_snips_tab(AppCtx *ctx, const char *cat) {
+    if (!g_ascii_strcasecmp(cat, "Trash") || strlen(cat) >= sizeof(ctx->snips_last_cat)) return;
     g_strlcpy(ctx->snips_last_cat, cat, sizeof(ctx->snips_last_cat));
     char *escaped = emocon_escape_tsv(cat);
     emocon_queue_cmdf(ctx, "SNIPS_SET_LAST_CAT\t%s", escaped);
@@ -3638,6 +3733,7 @@ static void on_add_chip(GtkButton *btn, gpointer data) {
 
 static void on_chip_clicked(GtkButton *btn, gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
+    if (ctx->in_editor) return;
     ctx->pending_enter_pick = false;
     g_clear_pointer(&ctx->pending_select_val_id, g_free);
     const char *cname = (const char *)g_object_get_data(G_OBJECT(btn), "chip_name");
@@ -3647,8 +3743,10 @@ static void on_chip_clicked(GtkButton *btn, gpointer data) {
         else gtk_widget_remove_css_class(c, "active");
     }
     if (strcmp(ctx->page, "snippets") == 0 || strcmp(ctx->page, "gifs") == 0) {
+        emocon_dismiss_action_sheet(ctx);
         snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", cname);
-        if (strcmp(ctx->page, "snippets") == 0) remember_snips_tab(ctx, cname);
+        emocon_utf8_truncate(ctx->active_cat, sizeof(ctx->active_cat) - 1);
+        if (strcmp(ctx->page, "snippets") == 0) emocon_remember_snips_tab(ctx, cname);
         emocon_request_view(ctx, false);
         return;
     }
@@ -3727,21 +3825,23 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
     char *next = strtok_r(buf, "\n", &save);
     for (guint i = 0; i < fixed || next; i++) {
         const char *line;
+        g_autofree char *decoded = NULL;
         if (i < fixed) {
             line = tabs[i];
         } else {
-            line = next;
+            if (snips) decoded = emocon_unescape_tsv(next);
+            line = decoded ? decoded : next;
             next = strtok_r(NULL, "\n", &save);
-            if (snips && !is_snip_category(line)) continue;
+            if (snips && !emocon_is_snip_category(line)) continue;
         }
         GtkWidget *b = gtk_button_new_with_label(line);
         gtk_widget_add_css_class(b, "emocon-chipbtn");
         gtk_widget_set_can_focus(b, FALSE);
         g_object_set_data_full(G_OBJECT(b), "chip_name", g_strdup(line), g_free);
         g_signal_connect(b, "clicked", G_CALLBACK(on_chip_clicked), ctx);
-        if (snips && is_snip_category(line)) {
+        if (snips && emocon_is_snip_category(line)) {
             g_ptr_array_add(ctx->snips_categories, g_strdup(line));
-            if (strcmp(line, "General") != 0) {
+            if (can_manage_snip_category(line)) {
                 GtkGesture *manage = gtk_gesture_click_new();
                 gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(manage), GDK_BUTTON_SECONDARY);
                 g_signal_connect(manage, "pressed", G_CALLBACK(on_manage_chip), ctx);
@@ -3762,7 +3862,8 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
         }
         gtk_box_append(GTK_BOX(ctx->chip_box), b);
         if (!first_btn) first_btn = b;
-        if (ctx->active_cat[0] && strcmp(line, ctx->active_cat) == 0) matched_btn = b;
+        if (ctx->active_cat[0] && (snips ? !g_ascii_strcasecmp(line, ctx->active_cat) : !strcmp(line, ctx->active_cat)))
+            matched_btn = b;
     }
     if (snips) {
         GtkWidget *add = gtk_button_new_with_label("+");
@@ -3920,7 +4021,9 @@ static void on_search_icon_press(GtkEntry *entry, GtkEntryIconPosition pos, gpoi
 /* ---- Window lifecycle, keyboard shortcuts, and FFI entry points ---- */
 
 void emocon_quit(AppCtx *ctx) {
-    if (!ctx->running) return;
+    if (!ctx || !ctx->running || !can_leave_editor(ctx)) return;
+    emocon_cancel_snip_request(ctx);
+    emocon_cancel_file_dialog(ctx);
     emocon_flush_pending_edit(ctx);
     emocon_save_window_geometry(ctx);
     ctx->running = false;
@@ -3945,7 +4048,6 @@ static gboolean bg_idle_trim_cb(gpointer data) {
 
 static void reset_to_default_on_hide(AppCtx *ctx) {
     if (!ctx) return;
-    if (ctx->in_editor) emocon_close_snip_editor(ctx, true);
     g_clear_pointer(&ctx->pending_select_val_id, g_free);
     if (ctx->search_debounce_id) {
         g_source_remove(ctx->search_debounce_id);
@@ -3999,7 +4101,7 @@ static void reset_to_default_on_hide(AppCtx *ctx) {
 }
 
 static bool hide_window_to_bg_capturing_target(AppCtx *ctx, bool has_preset_token, uint64_t *io_token) {
-    if (!ctx || !ctx->running) return false;
+    if (!ctx || !ctx->running || !can_leave_editor(ctx)) return false;
     ctx->pending_enter_pick = false;
     ctx->show_generation++;
     if (ctx->remap_focus_id) {
@@ -4040,7 +4142,6 @@ static bool hide_window_to_bg_capturing_target(AppCtx *ctx, bool has_preset_toke
     if (ctx->bg_trim_id) g_source_remove(ctx->bg_trim_id);
     ctx->bg_trim_id = g_timeout_add_seconds(2, bg_idle_trim_cb, ctx);
     emocon_save_window_geometry(ctx);
-    if (ctx->in_editor) emocon_close_snip_editor(ctx, true);
     emocon_dismiss_action_sheet(ctx);
     /* Capture the immutable target token BEFORE hiding Emocon so Mutter cannot auto-focus
      * an unrelated background window when Emocon unmaps. When caller already captured a
@@ -4076,8 +4177,7 @@ static bool hide_window_to_bg(AppCtx *ctx) {
 }
 
 void emocon_hide_or_quit(AppCtx *ctx) {
-    if (!ctx->running) return;
-    if (ctx->in_editor) emocon_close_snip_editor(ctx, true);
+    if (!ctx || !ctx->running || !can_leave_editor(ctx)) return;
 #ifndef __APPLE__
     if (ctx->keep_in_background && !getenv("EMOCON_SELFTEST")) {
         hide_window_to_bg(ctx);
@@ -4267,12 +4367,26 @@ static void step_submenu(AppCtx *ctx, int dir) {
 static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
     (void)ctrl; (void)keycode;
     AppCtx *ctx = (AppCtx *)data;
-    if (ctx->in_editor) return emocon_editor_handle_key(ctx, keyval, state) ? TRUE : FALSE;
     bool ctrl_held = (state & GDK_CONTROL_MASK) != 0;
+    if (ctx->in_editor) {
+        if (emocon_editor_handle_key(ctx, keyval, state)) return TRUE;
+        bool leaving = ctrl_held && ((keyval >= GDK_KEY_1 && keyval <= GDK_KEY_5)
+            || keyval == GDK_KEY_Tab || keyval == GDK_KEY_ISO_Left_Tab
+            || keyval == GDK_KEY_slash || keyval == GDK_KEY_question
+            || keyval == GDK_KEY_q || keyval == GDK_KEY_Q);
+        if (!leaving) return FALSE;
+        if (!can_leave_editor(ctx)) return TRUE;
+    }
     bool shift_held = (state & GDK_SHIFT_MASK) != 0;
     bool alt_held = (state & GDK_ALT_MASK) != 0;
     bool sheet_open = (ctx->sheet_revealer && gtk_revealer_get_reveal_child(GTK_REVEALER(ctx->sheet_revealer)));
-    if (sheet_open && ctx->sheet_is_quicklook && (keyval == GDK_KEY_space || keyval == GDK_KEY_Escape)) {
+    GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(ctx->win));
+    bool typing = focus && (GTK_IS_EDITABLE(focus)
+        || (GTK_IS_TEXT_VIEW(focus) && gtk_text_view_get_editable(GTK_TEXT_VIEW(focus)))
+        || (ctx->search_entry && (focus == ctx->search_entry || gtk_widget_is_ancestor(focus, ctx->search_entry))));
+    bool preview_key = keyval == GDK_KEY_space && !typing && !ctrl_held && !alt_held && !shift_held
+        && !(state & (GDK_SUPER_MASK | GDK_META_MASK));
+    if (sheet_open && ctx->sheet_is_quicklook && (preview_key || keyval == GDK_KEY_Escape)) {
         emocon_dismiss_action_sheet(ctx);
         return TRUE;
     }
@@ -4290,6 +4404,10 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
         ctx->pending_enter_pick = false;
         if (sheet_open) {
             emocon_dismiss_action_sheet(ctx);
+            return TRUE;
+        }
+        if (ctx->template_cancel || ctx->snip_read_cmd) {
+            emocon_cancel_snip_request(ctx);
             return TRUE;
         }
         if (ctx->in_settings || ctx->in_shortcuts) {
@@ -4320,13 +4438,10 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval, guint 
 
     if (sheet_open || ctx->in_settings || ctx->in_shortcuts) return FALSE;
 
-    if (keyval == GDK_KEY_space && !ctrl_held && !alt_held && strcmp(ctx->page, "snippets") == 0
+    if (preview_key && strcmp(ctx->page, "snippets") == 0
         && ctx->nav_cells && ctx->sel_idx >= 0 && ctx->sel_idx < (int)ctx->nav_cells->len) {
-        GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(ctx->win));
-        if (!focus || (focus != ctx->search_entry && !gtk_widget_is_ancestor(focus, ctx->search_entry))) {
-            GtkWidget *cell = g_ptr_array_index(ctx->nav_cells, ctx->sel_idx);
-            if (quicklook_cell(g_object_get_data(G_OBJECT(cell), "cell_data"))) return TRUE;
-        }
+        GtkWidget *cell = g_ptr_array_index(ctx->nav_cells, ctx->sel_idx);
+        if (quicklook_cell(g_object_get_data(G_OBJECT(cell), "cell_data"))) return TRUE;
     }
 
     /* Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo & redo deletions on Snippets & GIFs tabs when search is empty */
@@ -4562,7 +4677,7 @@ static void win32_take_wake_payload(char *out, size_t out_cap) {
 
 static gboolean win32_ipc_wake_idle(gpointer data) {
     AppCtx *ctx = (AppCtx *)data;
-    if (!ctx || !ctx->running || !ctx->win) return G_SOURCE_REMOVE;
+    if (!ctx || !ctx->running || !ctx->win || !can_leave_editor(ctx)) return G_SOURCE_REMOVE;
     char arg[512];
     win32_take_wake_payload(arg, sizeof(arg));
 
@@ -4669,8 +4784,8 @@ static DWORD WINAPI win32_ipc_thread_proc(LPVOID param) {
         if (r == WAIT_OBJECT_0) {
             break;
         } else if (r == WAIT_OBJECT_0 + 1) {
+            /* An unsaved editor can veto quit. Keep listening until stop. */
             g_idle_add(win32_ipc_quit_idle, ctx);
-            break;
         } else if (r == WAIT_OBJECT_0 + 2) {
             g_idle_add(win32_ipc_wake_idle, ctx);
         } else {
@@ -4694,7 +4809,7 @@ static void start_win32_ipc_listener(AppCtx *ctx) {
 static void stop_win32_ipc_listener(void) {
     if (g_win32_stop_ev) SetEvent(g_win32_stop_ev);
     if (g_win32_ipc_thread) {
-        WaitForSingleObject(g_win32_ipc_thread, 500);
+        WaitForSingleObject(g_win32_ipc_thread, INFINITE);
         CloseHandle(g_win32_ipc_thread);
         g_win32_ipc_thread = NULL;
     }
@@ -5081,7 +5196,7 @@ static const char EMOCON_INST_XML[] =
     "</node>";
 
 static void show_and_focus_page(AppCtx *ctx, const char *page, const char *query_opt) {
-    if (!ctx || !ctx->running || !ctx->win) return;
+    if (!ctx || !ctx->running || !ctx->win || !can_leave_editor(ctx)) return;
     const char *tgt = (page && page[0]) ? page : NULL;
     if (gtk_widget_get_visible(ctx->win)) {
         if (tgt) switch_to_page(ctx, tgt);
@@ -5136,26 +5251,29 @@ static void on_instance_dbus_call(
             if (strcmp(arg, "__quit__") == 0) {
                 emocon_flush_pending_edit(ctx);
                 emocon_quit(ctx);
-                g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", TRUE));
+                g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", !ctx->running));
                 return;
             }
             if (strncmp(arg, "quit_dir:", 9) == 0) {
                 if (self_matches_install_dir(arg + 9)) {
                     emocon_flush_pending_edit(ctx);
                     emocon_quit(ctx);
-                    g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", TRUE));
+                    g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", !ctx->running));
                 } else {
                     g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", FALSE));
                 }
                 return;
             }
             if (arg && strcmp(arg, "private_copy") == 0) {
+                emocon_cancel_clip_reads(ctx);
+                emocon_gif_discard_pending_restore(ctx);
+                ctx->private_burst_until_us = 0;
                 ctx->skip_next_clip_until_us = g_get_monotonic_time() + (5 * G_USEC_PER_SEC);
                 bool copied = emocon_bridge_copy_selection();
                 if (copied) {
-                    send_desktop_notification("Emocon — Private copy", "Copied without saving to Snips.");
+                    send_desktop_notification("Emocon — Private copy", "Copy requested. The next copy will skip history.");
                 } else {
-                    send_desktop_notification("Emocon — Private copy armed", "Press Ctrl+C within 5s — next copy won't be saved.");
+                    send_desktop_notification("Emocon — Private copy armed", "Use the focused app’s Copy command within 5 seconds.");
                 }
                 g_dbus_method_invocation_return_value(inv, g_variant_new("(b)", TRUE));
                 return;
@@ -5293,7 +5411,7 @@ uint64_t emocon_host_try_activate_existing(const uint8_t *arg, size_t arg_len) {
         GVariant *res = g_dbus_connection_call_sync(
             bus, EMOCON_INST_BUS, EMOCON_INST_PATH, EMOCON_INST_IFACE, "Activate",
             g_variant_new("(s)", send_s), G_VARIANT_TYPE("(b)"),
-            G_DBUS_CALL_FLAGS_NO_AUTO_START, 350, NULL, &err);
+            G_DBUS_CALL_FLAGS_NO_AUTO_START, !strcmp(send_s, "private_copy") ? 1200 : 350, NULL, &err);
         if (!err && res) {
             g_variant_get(res, "(b)", &ok);
             g_variant_unref(res);
@@ -5820,7 +5938,6 @@ uint64_t emocon_host_open(
 
     /* Docked Action Sheet */
     ctx->sheet_revealer = gtk_revealer_new();
-    g_signal_connect(ctx->sheet_revealer, "notify::reveal-child", G_CALLBACK(on_preview_visibility), ctx);
     gtk_revealer_set_transition_type(GTK_REVEALER(ctx->sheet_revealer), GTK_REVEALER_TRANSITION_TYPE_SLIDE_UP);
     gtk_revealer_set_transition_duration(GTK_REVEALER(ctx->sheet_revealer), 120);
     ctx->sheet_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
@@ -5894,7 +6011,7 @@ uint64_t emocon_host_open(
     {
         GdkDisplay *disp = gdk_display_get_default();
         GdkClipboard *cb = disp ? gdk_display_get_clipboard(disp) : NULL;
-        if (cb) {
+        if (cb && !emocon_delivery_disabled_for_test()) {
             g_signal_connect(cb, "changed", G_CALLBACK(on_clipboard_changed), ctx);
         }
     }
@@ -5957,8 +6074,11 @@ uint64_t emocon_host_take_cmd(uint64_t handle, uint8_t *out, size_t cap) {
     if (!ctx || g_queue_is_empty(&ctx->cmd_queue)) return 0;
     char *s = (char *)g_queue_pop_head(&ctx->cmd_queue);
     if (!s) return 0;
+    bool snip_read = ctx->snip_read_cmd == s;
+    if (snip_read) ctx->snip_read_cmd = NULL;
     size_t len = strlen(s);
     if (len > cap || len > EMOCON_MAX_CMD_BYTES) {
+        if (snip_read) emocon_cancel_snip_request(ctx);
         /* NEVER silently truncate any command (especially persistence or tracked GIF commands)! */
         if (g_str_has_prefix(s, "GIF_IMPORT_AND_PICK\t")) {
             const char *p = s + strlen("GIF_IMPORT_AND_PICK\t");
@@ -6023,6 +6143,7 @@ static char **split_snips_fields(const char *payload) {
 
 static void apply_template_info(AppCtx *ctx, char **fields, int count) {
     const char *title = fields[0];
+    if (g_strcmp0(ctx->template_pending_title, title) != 0 || ctx->sheet_is_template) return;
     bool builtins = strcmp(fields[1], "1") == 0;
     bool needs_clip = strcmp(fields[2], "1") == 0;
     bool close = ctx->template_pending_should_close;
@@ -6036,6 +6157,7 @@ static void apply_template_info(AppCtx *ctx, char **fields, int count) {
             GtkWidget *cell = g_ptr_array_index(ctx->nav_cells, i);
             CellData *cd = g_object_get_data(G_OBJECT(cell), "cell_data");
             if (cd && strcmp(cd->kind, "snippet") == 0 && strcmp(cd->val_id, title) == 0) {
+                emocon_cancel_snip_request(ctx);
                 pick_plain_snip(ctx, title, cd->chars, close, strip);
                 return;
             }
@@ -6051,12 +6173,12 @@ void emocon_host_apply_response(
     const uint8_t *payload_b, size_t payload_len)
 {
     AppCtx *ctx = (AppCtx *)(uintptr_t)handle;
-    if (!ctx || !ctx->running) return;
+    if (!ctx || !ctx->running || !kind_b || !kind_len || (!payload_b && payload_len)) return;
     char kind[32];
     size_t kl = kind_len < sizeof(kind) - 1 ? kind_len : sizeof(kind) - 1;
     memcpy(kind, kind_b, kl);
     kind[kl] = '\0';
-    char *buf = g_strndup((const char *)payload_b, payload_len);
+    char *buf = payload_len ? g_strndup((const char *)payload_b, payload_len) : g_strdup("");
 
     if (strcmp(kind, "VIEW") == 0) apply_view_buf(ctx, buf, false);
     else if (strcmp(kind, "VIEW_KEEP") == 0) apply_view_buf(ctx, buf, true);
@@ -6073,7 +6195,7 @@ void emocon_host_apply_response(
         if (*cat) {
             g_strlcpy(ctx->active_cat, cat, sizeof(ctx->active_cat));
             emocon_utf8_truncate(ctx->active_cat, sizeof(ctx->active_cat) - 1);
-            remember_snips_tab(ctx, cat);
+            emocon_remember_snips_tab(ctx, cat);
         }
         g_free(cat);
         emocon_request_chips(ctx, ctx->page);
@@ -6084,24 +6206,31 @@ void emocon_host_apply_response(
              || strcmp(kind, "EDITOR_SAVED") == 0 || strcmp(kind, "TEMPLATE_INFO") == 0) {
         char **f = split_snips_fields(buf);
         int n = (int)g_strv_length(f);
-        if (strcmp(kind, "SNIP_BODY") == 0 && n == 4) {
-            if (ctx->sheet_is_quicklook) emocon_open_quicklook_sheet(ctx, "snippet", f[0], f[0], f[3], false);
-            else emocon_open_snip_editor(ctx, f[0], f[0], f[1], f[2], f[3]);
-        } else if (strcmp(kind, "CLIP_BODY") == 0 && n == 3) {
-            if (ctx->sheet_is_quicklook) {
-                emocon_open_quicklook_sheet(ctx, ctx->quicklook_kind ? ctx->quicklook_kind : "clip",
-                                            f[0], f[1], f[2], false);
-            } else {
-                const char *cat = strcmp(ctx->page, "snippets") == 0 && is_snip_category(ctx->active_cat)
-                    ? ctx->active_cat : "Notes";
-                emocon_open_snip_editor(ctx, NULL, f[1], cat, "", f[2]);
+        if (strcmp(kind, "SNIP_BODY") == 0 || strcmp(kind, "CLIP_BODY") == 0) {
+            bool snippet = strcmp(kind, "SNIP_BODY") == 0;
+            bool preview = ctx->pending_body_preview;
+            g_autofree char *source = g_strdup(ctx->pending_body_kind);
+            if (*source && snippet == (strcmp(source, "snippet") == 0) && !ctx->in_editor && !ctx->in_settings) {
+                emocon_cancel_snip_request(ctx);
+                if (n != (snippet ? 4 : 3)) {
+                    if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Incomplete Snips response");
+                } else if (preview) {
+                    emocon_open_quicklook_sheet(ctx, source, f[0], snippet ? f[0] : f[1], f[n-1], false);
+                } else if (snippet) {
+                    emocon_open_snip_editor(ctx, f[0], f[0], f[1], f[2], f[3]);
+                } else {
+                    const char *cat = strcmp(ctx->page, "snippets") == 0 && emocon_is_snip_category(ctx->active_cat)
+                        ? ctx->active_cat : "Notes";
+                    emocon_open_snip_editor(ctx, NULL, f[1], cat, "", f[2]);
+                }
             }
         } else if (strcmp(kind, "EDITOR_SAVED") == 0 && n == 2) {
             emocon_on_editor_saved(ctx, f[0], f[1]);
         } else if (strcmp(kind, "TEMPLATE_INFO") == 0 && n >= 3) {
             apply_template_info(ctx, f, n);
         } else {
-            gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Incomplete Snips response");
+            emocon_cancel_snip_request(ctx);
+            if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), "Incomplete Snips response");
         }
         g_strfreev(f);
     }
@@ -6109,9 +6238,16 @@ void emocon_host_apply_response(
         emocon_on_editor_error(ctx, buf);
     }
     else if (strcmp(kind, "SNIP_EXPANDED") == 0) {
-        char *expanded = emocon_unescape_tsv(buf);
-        emocon_deliver_expanded_text(ctx, expanded, ctx->template_pending_should_close, ctx->template_pending_strip_md);
-        g_free(expanded);
+        if (ctx->template_pending_title && !ctx->sheet_is_template && !ctx->template_cancel) {
+            g_autofree char *expanded = emocon_unescape_tsv(buf);
+            g_autofree char *title = emocon_escape_tsv(ctx->template_pending_title);
+            bool close = ctx->template_pending_should_close;
+            emocon_cancel_snip_request(ctx);
+            if (*expanded && ctx->win && gtk_widget_get_visible(ctx->win)) {
+                emocon_queue_cmdf(ctx, "RECENT\tsnippet\t%s", title);
+                deliver_expanded_text(ctx, expanded, close);
+            }
+        }
     }
     else if (strcmp(kind, "ARCHIVE_OK") == 0) {
         emocon_request_chips(ctx, ctx->page);
@@ -6121,10 +6257,8 @@ void emocon_host_apply_response(
     else if (strcmp(kind, "SNIP_CAT_ERR") == 0 || strcmp(kind, "ARCHIVE_ERR") == 0
              || strcmp(kind, "TEMPLATE_ERR") == 0 || strcmp(kind, "SNIP_EXPAND_ERR") == 0
              || strcmp(kind, "SNIP_BODY_ERR") == 0 || strcmp(kind, "CLIP_BODY_ERR") == 0) {
-        if (strcmp(kind, "SNIP_BODY_ERR") == 0 || strcmp(kind, "CLIP_BODY_ERR") == 0) {
-            ctx->sheet_is_quicklook = false;
-        }
-        gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
+        if (strcmp(kind, "SNIP_CAT_ERR") && strcmp(kind, "ARCHIVE_ERR")) emocon_cancel_snip_request(ctx);
+        if (ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
     }
     else if (strcmp(kind, "SNIP_UPDATED") == 0) {
         if (ctx->footer_label && buf[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
@@ -6352,7 +6486,8 @@ void emocon_host_apply_response(
     else if (strcmp(kind, "PRIVATE_COPY_HOTKEY_STATUS") == 0) {
         char *tab = strchr(buf, '\t');
         emocon_settings_sync_private_copy_hotkey(ctx, buf[0] == '1');
-        if (tab && ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), tab + 1);
+        g_autofree char *msg = tab ? emocon_unescape_tsv(tab + 1) : NULL;
+        if (msg && ctx->footer_label) gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
     }
     else if (strcmp(kind, "HOTKEY_STATUS") == 0) {
         char *t1 = strchr(buf, '\t');
@@ -6446,6 +6581,14 @@ void emocon_host_close(uint64_t handle) {
     if (!ctx) return;
     if (ctx->clip_pause_tick_id) g_source_remove(ctx->clip_pause_tick_id);
     ctx->clip_pause_tick_id = 0;
+    g_clear_handle_id(&ctx->quit_ibus_id, g_source_remove);
+    if (ctx->store_cancel) {
+        g_cancellable_cancel(ctx->store_cancel);
+        g_clear_object(&ctx->store_cancel);
+    }
+    emocon_cancel_clip_reads(ctx);
+    emocon_cancel_file_dialog(ctx);
+    emocon_cancel_snip_request(ctx);
     /* Cancel and collect any delayed DeliverJob timers BEFORE stopping, then combine with any
      * earlier queued IBus text so neither overwrites the other on clipboard escalation! */
     GString *delayed_text = take_pending_deliver_jobs_text(ctx);
@@ -6523,6 +6666,7 @@ void emocon_host_close(uint64_t handle) {
     g_free(ctx->sheet_val_id);
     g_free(ctx->sheet_chars);
     g_free(ctx->sheet_hover);
+    g_free(ctx->sheet_gif_url);
     cancel_view_pump(ctx);
     if (ctx->clip_html_fallbacks) g_hash_table_destroy(ctx->clip_html_fallbacks);
     if (ctx->thumb_tex_cache) g_hash_table_destroy(ctx->thumb_tex_cache);
@@ -6530,10 +6674,20 @@ void emocon_host_close(uint64_t handle) {
     if (ctx->nav_cells) g_ptr_array_free(ctx->nav_cells, TRUE);
     g_queue_clear_full(&ctx->cmd_queue, g_free);
     if (ctx->win) gtk_window_destroy(GTK_WINDOW(ctx->win));
+#ifdef _WIN32
+    /* The IPC listener is joined and tracked timers are gone. Discard any
+     * queued wake/quit idles that could otherwise run with a stale AppCtx. */
+    GSource *ipc_idle;
+    while ((ipc_idle = g_main_context_find_source_by_user_data(NULL, ctx)) != NULL)
+        g_source_destroy(ipc_idle);
+#endif
     g_clear_pointer(&ctx->snips_categories, g_ptr_array_unref);
+    g_free(ctx->editor_initial_title);
+    g_free(ctx->editor_initial_tags);
+    g_free(ctx->editor_initial_cat);
+    g_free(ctx->editor_initial_body);
     g_free(ctx->editor_orig_title);
     g_free(ctx->editor_cat);
-    g_free(ctx->template_pending_title);
     g_clear_pointer(&ctx->template_var_names, g_ptr_array_unref);
     g_clear_pointer(&ctx->template_var_entries, g_ptr_array_unref);
     g_free(ctx->quicklook_kind);

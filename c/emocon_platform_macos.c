@@ -72,6 +72,7 @@ void emocon_ibus_set_fail_cb(EmoconIbusFailFn cb, void *user_data) {
 
 bool emocon_ibus_commit(const char *utf8_text) {
     if (!utf8_text || !*utf8_text) return false;
+    if (emocon_delivery_disabled_for_test()) return true;
     if (!AXIsProcessTrusted()) return false;
     glong u16_len = 0;
     gunichar2 *u16 = g_utf8_to_utf16(utf8_text, -1, NULL, &u16_len, NULL);
@@ -280,6 +281,7 @@ static bool macos_ax_verify_focused_window(uint64_t target_token) {
 int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
     if (!utf8_text || !*utf8_text) return 0;
     if (target_token == EMOCON_TARGET_INVALID) return -1;
+    if (emocon_delivery_disabled_for_test()) return 1;
     /* macOS direct insertion remains opt-in behind EMOCON_MACOS_EXPERIMENTAL_DIRECT=1 until
      * hardware-verified; when enabled, verify via BOTH CGWindowList AND Accessibility focus! */
     if (!macos_experimental_direct_enabled()) return 0;
@@ -297,11 +299,13 @@ bool emocon_ibus_has_pending(void) { return false; }
 void emocon_ibus_restore_sync(void) {}
 
 uint64_t emocon_bridge_capture_target(void) {
+    if (emocon_delivery_disabled_for_test()) return 0;
     uint64_t wid = macos_frontmost_other_window_id();
     return (wid != 0) ? wid : EMOCON_TARGET_INVALID;
 }
 
 uint64_t emocon_bridge_peek_target(void) {
+    if (emocon_delivery_disabled_for_test()) return 0;
     uint64_t wid = macos_frontmost_other_window_id();
     return (wid != 0) ? wid : EMOCON_TARGET_INVALID;
 }
@@ -316,7 +320,7 @@ bool emocon_bridge_focus_last(void) {
 }
 
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
-    if (target_token == EMOCON_TARGET_INVALID) return false;
+    if (emocon_delivery_disabled_for_test() || target_token == EMOCON_TARGET_INVALID) return false;
     if (!macos_experimental_direct_enabled()) return false;
     bool self_active = false;
     uint64_t cur = macos_frontmost_window_id_strict(&self_active);
@@ -330,6 +334,7 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
 bool emocon_bridge_copy_selection(void) { return false; }
 
 bool emocon_bridge_paste_clipboard(void) {
+    if (emocon_delivery_disabled_for_test()) return false;
     if (!AXIsProcessTrusted()) return false;
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
     /* kVK_ANSI_V = 9 */

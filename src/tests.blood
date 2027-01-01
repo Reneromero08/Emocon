@@ -239,7 +239,7 @@ test "fuzzy_frecency_custom_tags_and_snippet_search" {
 test "config_sanitization_corruption_recovery_and_snippets_lifecycle" {
     provide { std.sys.Host, EmoconHost } {
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-cfg-test-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-cfg-test-")
         tmp.push(pid)
         let cfg_file = std.path.join(tmp, "config.json")
         let bak_file = std.path.join(tmp, "backup.json")
@@ -263,7 +263,7 @@ test "config_sanitization_corruption_recovery_and_snippets_lifecycle" {
         let clean = sanitize_config(move bad)
         assert clean.tone_index == 0
         assert clean.recent_limit == 24
-        assert clean.clipboard_limit == 25
+        assert clean.clipboard_limit == 50
         assert clean.theme == "dark"
         assert clean.density == "normal"
         assert clean.accent == "crimson"
@@ -357,7 +357,7 @@ test "config_sanitization_corruption_recovery_and_snippets_lifecycle" {
 test "clipboard_disk_backed_budget_unpin_trash_and_orphan_recovery" {
     provide { std.sys.Host, EmoconHost } {
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let dir = "/tmp/emocon-clip-test-"
+        let dir = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-clip-test-")
         dir.push(pid)
         let idx = ClipIndex {}
 
@@ -541,7 +541,7 @@ test "host_protocol_end_to_end_edge_cases" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-proto-test-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-proto-test-")
         tmp.push(pid)
         let cfg_path = std.path.join(tmp, "config.json")
         let clip_dir = std.path.join(tmp, "clip")
@@ -683,12 +683,14 @@ test "host_protocol_end_to_end_edge_cases" {
         }
         assert saved_cat_cnt == 2
 
-        // Explicitly categorized "Clipboard" snippet stays visible on the Clipboard chip even after CLIP_CLEAR!
-        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "ADDSNIP\tClipKeep\tClipboard\tsaved\tPersist me")
+        // The virtual Clipboard tab rejects writes. Saved notes survive CLIP_CLEAR in General.
+        let (rejected, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "ADDSNIP\tClipKeep\tClipboard\tsaved\tPersist me"))
+        assert rejected == "SHEET_SAVE_ERR" && !has_snippet_title(cfg, "ClipKeep")
+        let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "ADDSNIP\tClipKeep\tGeneral\tsaved\tPersist me")
         let _ = handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "CLIP_CLEAR")
-        let (vk, vp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "VIEW\tsnippets\tClipboard\t\t0"))
+        let (vk, vp) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "VIEW\tsnippets\tGeneral\t\t0"))
         assert vk == "VIEW"
-        assert vp.contains("Saved from Clipboard")
+        assert vp.contains("General")
         assert vp.contains("ClipKeep")
 
         // 4. Image clips: quick-save two images -> distinct titles, pin normalizes, INFO returns tags,
@@ -845,7 +847,7 @@ test "host_protocol_undo_rename_tones_and_backup" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-proto-undo-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-proto-undo-")
         tmp.push(pid)
         let cfg_path = std.path.join(tmp, "config.json")
         let clip_dir = std.path.join(tmp, "clip")
@@ -1230,7 +1232,7 @@ test "gif_vault_parser_protocol_and_online_parsers" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-gif-test-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-gif-test-")
         tmp.push(pid)
         let cfg_path = std.path.join(tmp, "config.json")
         let clip_dir = std.path.join(tmp, "clip")
@@ -1421,7 +1423,7 @@ test "gif_recovery_duplicate_undo_and_browser_capture" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-gif-edge-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-gif-edge-")
         tmp.push(pid)
         let cfg_path = std.path.join(tmp, "config.json")
         let clip_dir = std.path.join(tmp, "clip")
@@ -1555,7 +1557,7 @@ test "backup_secret_stripping_and_category_guards" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-sec-test-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-sec-test-")
         tmp.push(pid)
         let cfg_path = std.path.join(tmp, "config.json")
         let exp_path = std.path.join(tmp, "backup.json")
@@ -1607,7 +1609,7 @@ test "backup_secret_stripping_and_category_guards" {
         // 2. Reserved category names can never trap Snips or GIFs
         assert sanitize_snippet_category("All", "AI Prompts") == "AI Prompts"
         assert sanitize_snippet_category("TRASH", "Images") == "Images"
-        assert sanitize_snippet_category("  clipboard ", "AI Prompts") == "Clipboard"
+        assert sanitize_snippet_category("  clipboard ", "AI Prompts") == "AI Prompts"
         assert sanitize_snippet_category("Custom", "AI Prompts") == "Custom"
         add_text_snippet(mut cfg, "NoTrap", "Body", "all", [])
         let found_notrap = false
@@ -1659,7 +1661,7 @@ test "gif_cache_pruning_trash_ghosts_and_html_edge_cases" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-cache-test-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-cache-test-")
         tmp.push(pid)
         let cfg_path = std.path.join(tmp, "config.json")
         let clip_dir = std.path.join(tmp, "clip")
@@ -1813,7 +1815,7 @@ test "online_gif_pagination_and_protocol" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-page-test-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-page-test-")
         tmp.push(pid)
         let cfg_path = std.path.join(tmp, "config.json")
         let clip_dir = std.path.join(tmp, "clip")
@@ -2014,7 +2016,7 @@ test "binary_catalog_cache_and_bitmask_search_parity" {
 
         // 3. load_catalog_fast read-only (--selftest) vs write + corrupt self-healing
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-catcache-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-catcache-")
         tmp.push(pid)
         let cp = std.path.join(tmp, "catalog-v1.bin")
         let _ = try { load_catalog_fast("data", cp, false)? } catch {
@@ -2131,7 +2133,7 @@ test "blood_online_gif_cache_and_header_words" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-gifcache-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-gifcache-")
         tmp.push(pid)
         let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
         let cfg_path = std.path.join(tmp, "config.json")
@@ -2225,7 +2227,7 @@ test "blood_placement_formatting_system_and_repo_checks" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-sys-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-sys-")
         tmp.push(pid)
         let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
         let cfg_path = std.path.join(tmp, "config.json")
@@ -2368,7 +2370,7 @@ test "close_on_enter_default_policy_and_persistence" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-close-enter-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-close-enter-")
         tmp.push(pid)
         let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
         let cfg_path = std.path.join(tmp, "config.json")
@@ -2457,7 +2459,7 @@ test "snips_super_v_shortcut_default_and_gsettings_merge" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-snips-kb-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-snips-kb-")
         tmp.push(pid)
         let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
         let fake_home = std.path.join(tmp, "home")
@@ -2497,7 +2499,7 @@ test "snips_organization_pinned_first_reorder_recat_and_undo" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-snip-org-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-snip-org-")
         tmp.push(pid)
         let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
         let cfg_path = std.path.join(tmp, "config.json")
@@ -2621,7 +2623,7 @@ test "snips_organization_pinned_first_reorder_recat_and_undo" {
         } else { "" }
         assert d2_cat2 == "Code"
 
-        // 6. Regression: moving a snip originally in "Clipboard" category to "Work" MUST undo cleanly back to "Clipboard"
+        // 6. Undo returns to the sanitized category without recreating a virtual tab.
         add_text_snippet(mut cfg, "ClipSaved", "saved from clip", "Clipboard", ["clip"])
         let (cck, _) = reply_to_str(handle_host_cmd(cat, mut cfg, mut clip_idx, mut gif_idx, mut undo_st, cfg_path, clip_dir, gif_dir, "RECAT_SNIP\tClipSaved\tWork"))
         assert cck == "STATUS"
@@ -2630,7 +2632,7 @@ test "snips_organization_pinned_first_reorder_recat_and_undo" {
         let cs_cat = for sn in load_config_from(cfg_path).text_snippets {
             if sn.title == "ClipSaved" { break sn.category.clone() }
         } else { "" }
-        assert cs_cat == "Clipboard"
+        assert cs_cat == "AI Prompts"
 
         // 7. Regression: no-op drop across a pinned item MUST NOT silently mutate underlying cfg.text_snippets
         let cfg_noop = sanitize_config(Config { seeded_default_snippets: true })
@@ -2769,7 +2771,7 @@ test "onboarding_path_resolution_and_setup_guards" {
 
         let pid_s = std.json.encode(std.sys.Process.pid().to_u64())
         let ts_s = std.json.encode(std.sys.Clock.now())
-        let tmp = "/tmp/emocon-test-onboard-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-test-onboard-")
         tmp.push(pid_s)
         tmp.push("-")
         tmp.push(ts_s)
@@ -3082,7 +3084,7 @@ test "corrupt_config_read_only_recovery_mode" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-cfg-recov-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-cfg-recov-")
         tmp.push(pid)
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
@@ -3168,7 +3170,7 @@ test "corrupt_config_read_only_recovery_mode" {
 test "corrupt_and_missing_storage_index_survival_and_recovery" {
     provide { std.sys.Host, EmoconHost } {
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-idx-recov-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-idx-recov-")
         tmp.push(pid)
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
         let gif_dir = std.path.join(tmp, "gifs")
@@ -3403,7 +3405,7 @@ test "transactional_snippet_persistence_and_tab_backup_paths" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-snip-tx-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-snip-tx-")
         tmp.push(pid)
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
@@ -3514,7 +3516,7 @@ test "gif_provider_credential_isolation_and_backup_stripping" {
             std.json.Bad { .. } => { assert false; return },
         }
         let pid = std.json.encode(std.sys.Process.pid().to_u64())
-        let tmp = "/tmp/emocon-gif-prov-"
+        let tmp = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-gif-prov-")
         tmp.push(pid)
         let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { std.sys.IoError { .. } => () }
         let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
@@ -3655,7 +3657,7 @@ test "seeded_snippet_copy_and_doctor_index_status_helpers" {
 test "historical_launcher_ownership_and_manifest_validation" {
     provide { std.sys.Host, EmoconHost } {
         let (tp, ts) = std.sys.Fs.temp_seed("hist-launch")
-        let base = "/tmp/emocon-test-hist-launch-"
+        let base = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-test-hist-launch-")
         base.push(std.json.encode(tp))
         base.push("-")
         base.push(std.json.encode(ts))
@@ -3769,7 +3771,7 @@ test "astra_p1_p2_hardening_invariants" {
             std.json.Bad { .. } => { assert false; return },
         }
         let (tp, ts) = std.sys.Fs.temp_seed("p1p2")
-        let base = "/tmp/emocon-test-p1p2-"
+        let base = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-test-p1p2-")
         base.push(std.json.encode(tp)); base.push("-"); base.push(std.json.encode(ts))
         let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
         let cfg_dir = std.path.join(base, "cfg")
@@ -4217,6 +4219,7 @@ test "astra_final_five_gates_and_fault_injection" {
 
     // P1-3(B): Deleted clipboard previews MUST NEVER reappear after a failed clear index-save!
     let saw_clear_save_fail: u64 = 0
+    let saw_clear_pre_publish = false
     for cf_op in 1..30 {
         provide { std.sim.SimDisk(), std.sys.SimFs } {
             let cdir = "/sim/clr_priv"
@@ -4226,6 +4229,10 @@ test "astra_final_five_gates_and_fault_injection" {
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: cf_op, space: 0 })
             let clr = clear_clip_history_checked(cdir, mut cidx)
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            if !clr.ok && clr.msg.contains("Could not save clipboard clear request") {
+                assert cidx.items.len() == 1 && load_clip_text(cdir, cidx.items[0].id) == "TOP_SECRET_CLIP_A"
+                saw_clear_pre_publish = true
+            }
             if !clr.ok && clr.cleared_count == 1 {
                 saw_clear_save_fail += 1
                 // Next capture B + TWO restarts MUST NEVER resurrect TOP_SECRET_CLIP_A!
@@ -4239,7 +4246,7 @@ test "astra_final_five_gates_and_fault_injection" {
             }
         }
     }
-    assert saw_clear_save_fail > 0
+    assert saw_clear_save_fail > 0 && saw_clear_pre_publish
 
     // Gate 1 (P1-A): Transient read_eio_at failure NEVER promotes trust or overwrites A/B!
     let saw_read_fault_reject: u64 = 0
@@ -4277,7 +4284,7 @@ test "astra_final_five_gates_and_fault_injection" {
             std.json.Bad { .. } => { assert false; return },
         }
         let (tp, ts) = std.sys.Fs.temp_seed("gates5")
-        let base = "/tmp/emocon-test-gates5-"
+        let base = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-test-gates5-")
         base.push(std.json.encode(tp)); base.push("-"); base.push(std.json.encode(ts))
         let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
         let cfg_dir = std.path.join(base, "cfg")
@@ -5125,7 +5132,8 @@ test "final_delta_p1_p2_regressions" {
     // P1-A: Deterministic SimFs `meta_eio_at` sweep on `clear_clip_history_checked` with
     // unpinned B + orphan A proves final `Fs.list(dir)` IoError NEVER returns `ok: true`!
     let saw_unverified_list_err = false
-    for k in 1..25 {
+    // Include the metadata operations of both the intent and reconciliation commits.
+    for k in 1..65 {
         provide { std.sim.SimDisk(), std.sys.SimFs } {
             let _ = try { std.sys.Fs.make_dir_all("/sim_p1a")? } catch { std.sys.IoError { .. } => () }
             let cl_idx = ClipIndex {}
@@ -5886,7 +5894,7 @@ test "final_p1_deferred_clear_and_p2_polish_regressions" {
 test "autostart_linux_lifecycle_and_safety" {
     provide { std.sys.Host } {
         let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-auto-life")
-        let base = "/tmp/emocon-auto-life-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
+        let base = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-auto-life-"); base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
         let home = std.path.join(base, "home")
         let cfg_root = std.path.join(home, ".config")
         let cfg_dir = std.path.join(cfg_root, "emocon")
@@ -5985,7 +5993,7 @@ test "autostart_linux_lifecycle_and_safety" {
 test "autostart_backup_strip_and_kv" {
     provide { std.sys.Host } {
         let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-auto-bak")
-        let base = "/tmp/emocon-auto-bak-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
+        let base = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-auto-bak-"); base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
         let _ = try { std.sys.Fs.make_dir_all(base)? } catch { std.sys.IoError { .. } => () }
         let cfg_p = std.path.join(base, "config.json")
         let bak_p = std.path.join(base, "backup.json")
@@ -6031,7 +6039,7 @@ test "desktop_detection_kde_and_wlroots_parsers" {
         assert detect_linux_desktop_env("COSMIC", "cosmic", false, false) == "other"
 
         let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-desk-parse")
-        let base = "/tmp/emocon-desk-parse-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
+        let base = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-desk-parse-"); base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
         let home = std.path.join(base, "home")
         let cfg_root = std.path.join(home, ".config")
         let data_root = std.path.join(std.path.join(home, ".local"), "share")
@@ -6143,7 +6151,7 @@ test "markdown_strip_and_clean_paste_protocol" {
 
         // 2. Protocol: SET strip_markdown_paste, CLIP_PICK (raw vs clean), and SNIP_PICK_CLEAN
         let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-md-clean")
-        let base = "/tmp/emocon-md-clean-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
+        let base = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-md-clean-"); base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
         let cfg_p = std.path.join(base, "config.json")
         let clip_d = std.path.join(base, "clip")
         let gif_d = std.path.join(base, "gifs")
@@ -6205,7 +6213,7 @@ test "markdown_strip_and_clean_paste_protocol" {
 test "gif_reconcile_unlisted_payloads_preserves_metadata" {
     provide { std.sys.Host, EmoconHost } {
         let (tpid, tseq) = std.sys.Fs.temp_seed("emocon-gif-rec")
-        let base = "/tmp/emocon-gif-rec-"; base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
+        let base = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-gif-rec-"); base.push(std.json.encode(tpid)); base.push("-"); base.push(std.json.encode(tseq))
         let gdir = std.path.join(base, "gifs")
         let cdir = std.path.join(base, "clip")
         let cfg_p = std.path.join(base, "config.json")
@@ -6363,6 +6371,8 @@ fn check_snips_setting(mut f: SnipsFixture, key: str, values: Vec<str>) needs { 
 
 fn check_snips_editor(mut f: SnipsFixture) needs { std.sys.Fs, std.sys.Clock, EmoconHost } {
     assert snips_request(mut f, "VIEW\tsnippets\tPinned\t\t0", "VIEW").contains("S\tPinned\tpinned_snips\n")
+    let _ = snips_request(mut f, "CLIP_PICK\tmissing\t0", "STATUS")
+    let _ = snips_request(mut f, "CLIP_PICK_IMG\tmissing\t0", "STATUS")
     assert snips_request(mut f, "SNIP_CAT_ADD\tProjects", "SNIP_CAT_OK") == "Projects"
     let reserved: Vec<str> = ["All", "Pinned", "Clipboard", "Archive", "Trash"]
     for name in reserved {
@@ -6385,6 +6395,11 @@ fn check_snips_editor(mut f: SnipsFixture) needs { std.sys.Fs, std.sys.Clock, Em
         assert snips_request(mut f, "SNIP_TEMPLATE_CHECK\tNeighbor", "TEMPLATE_INFO") == expected
     }
     let _ = snips_request(mut f, "SNIP_SAVE_INLINE\tNeighbor\tNeighbor\tNotes\tother\tplain", "EDITOR_SAVED")
+    let _ = snips_request(mut f, "SNIP_SAVE_INLINE\tDraft\\\\A\t Neighbor \tNotes\t\tlost", "EDITOR_ERR")
+    assert snips_request(mut f, "SNIP_GET_BODY\tDraft\\\\A", "SNIP_BODY") == fields
+    for name in ["aLl", "pinNed", "ClipBoard", "ARCHIVE", "tRaSh"] {
+        let _ = snips_request(mut f, std.text.join(["SNIP_SAVE_INLINE", "Neighbor", "Neighbor", name.clone(), "", "lost"], "\t"), "EDITOR_ERR")
+    }
     let edit = "SNIP_SAVE_INLINE\tDraft\\\\A\tBrief\tProjects\twork,team\t{{clipboard}} {{date}} {{time}}\\n{{who}} {{link}} {{who}}"
     assert snips_request(mut f, edit, "EDITOR_SAVED") == "Brief\tProjects"
     assert f.cfg.text_snippets.len() == 2 && f.cfg.text_snippets[0].title == "Neighbor" && f.cfg.text_snippets[1].title == "Brief"
@@ -6436,7 +6451,7 @@ test "snips_host_settings_editor_search_and_archive_round_trip" {
             std.Malformed { .. } => { assert false; return },
             std.json.Bad { .. } => { assert false; return },
         }
-        let root = "/tmp/emocon-snips-"; root.push(std.json.encode(std.sys.Process.pid().to_u64()))
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-snips-"); root.push(std.json.encode(std.sys.Process.pid().to_u64()))
         let f = SnipsFixture { cat: move cat, cfg: sanitize_config(Config { seeded_default_snippets: true }),
             path: std.path.join(root, "config.json"), dir: std.path.join(root, "clip"), gif_dir: std.path.join(root, "gifs") }
         let _ = try { std.sys.Fs.make_dir_all(f.dir)?; std.sys.Fs.make_dir_all(f.gif_dir)? } catch { std.sys.IoError { .. } => { assert false; return } }
@@ -6491,5 +6506,12 @@ test "snips_host_settings_editor_search_and_archive_round_trip" {
         let saved = load_config_from(f.path)
         assert saved.text_snippets[1].category == "General" && saved.custom_snip_categories.is_empty()
         assert !snips_request(mut f, "CHIPS\tsnippets", "CHIPS").contains("Clients")
+        let complex = "A=B\\tQ\\nZ\\\\T\tC=1\\nD\\tX\\\\Y\t#foo\t**{{name}}**\\n{{clipboard}}"
+        let _ = snips_request(mut f, std.text.join(["SNIP_SAVE_INLINE", "", complex.clone()], "\t"), "EDITOR_SAVED")
+        assert snips_request(mut f, "SNIP_GET_BODY\tA=B\\tQ\\nZ\\\\T", "SNIP_BODY") == complex
+        assert snips_request(mut f, "CHIPS\tsnippets", "CHIPS").contains("C=1\\nD\\tX\\\\Y")
+        let clean_cmd = "SNIP_EXPAND_CLEAN\tA=B\\tQ\\nZ\\\\T\t{{date}}\tdate\ttime\tname=a=b\\n**x**\\t\\\\"
+        assert snips_request(mut f, clean_cmd, "SNIP_EXPANDED") == "a=b\\n**x**\\t\\\\\\n{{date}}"
+        assert snips_request(mut f, "VIEW\tsnippets\tAll\t#FOO\t0", "VIEW").contains("A=B\\tQ\\nZ\\\\T")
     }
 }

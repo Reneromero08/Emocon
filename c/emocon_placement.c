@@ -220,7 +220,8 @@ gboolean emocon_on_window_close_request(GtkWindow *w, gpointer data) {
     (void)w;
     AppCtx *ctx = (AppCtx *)data;
     emocon_hide_or_quit(ctx);
-    return ctx->running ? TRUE : FALSE;
+    /* The host owns destruction after draining the command queue and callbacks. */
+    return TRUE;
 }
 
 void emocon_on_window_map(GtkWidget *w, gpointer data) {

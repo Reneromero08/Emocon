@@ -364,6 +364,10 @@ pub fn main() -> u8 {
         }
 
         if private_copy {
+            if (provide { EmoconHost } { EmoconHost.platform_id() }) != 0 {
+                write_stderr_line("--private-copy requires the Linux daemon")
+                return 1
+            }
             let handled = provide { EmoconHost } {
                 EmoconHost.try_activate_existing(std.bytes.of_str("private_copy")) != 0
             }
@@ -1133,7 +1137,7 @@ pub fn main() -> u8 {
                     write_stdout_line(private.msg)
                     // Retain the preference for a subsequent --install-shortcuts.
                     let saved = true
-                    if private.ok && r1.ok && !is_path_symlink(config_path()) {
+                    if private.ok && !is_path_symlink(config_path()) {
                         if inspect_config_from(config_path()) is .Valid(existing) {
                             if existing.private_copy_hotkey_synced {
                                 existing.private_copy_hotkey_synced = false
@@ -1325,17 +1329,12 @@ pub fn main() -> u8 {
                     // Capture Super+V / tray snapshot whenever enabling OR disabling Snips shortcut!
                     let sc_snap = snapshot_gnome_shortcuts(run_gs_setup, want_snips_kb || no_snips_shortcut)
                     let want_private = cfg_sc.private_copy_hotkey_enabled && !no_private_copy_shortcut
-                    if run_gs_setup {
-                        let slot = capture_gnome_slot(GNOME_KB_PRIVATE_COPY)
-                        if !slot.valid { sc_snap.complete = false }
-                        sc_snap.slots.push(move slot)
-                    }
                     if !sc_snap.complete {
                         write_stderr_line("emocon: failed to capture complete GNOME shortcut snapshot; refusing to modify shortcuts")
                         provide { EmoconHost } { EmoconHost.release_instance_lock() }
                         return 75
                     }
-                    let pre_sc = preflight_gnome_shortcuts_checked(cfg_d_lock, want_snips_kb, run_gs_setup)
+                    let pre_sc = preflight_gnome_shortcuts_checked(cfg_d_lock, want_snips_kb, run_gs_setup, want_private, resolve_home_dir())
                     if !pre_sc.ok {
                         write_stderr_line(pre_sc.msg)
                         provide { EmoconHost } { EmoconHost.release_instance_lock() }
@@ -1434,7 +1433,7 @@ pub fn main() -> u8 {
                         ok_all = private.ok
                         if ok_all {
                             cfg_sc.private_copy_hotkey_enabled = want_private
-                            cfg_sc.private_copy_hotkey_synced = true
+                            cfg_sc.private_copy_hotkey_synced = run_gs_setup
                             attempted_cfg_save = true
                             ok_all = try { save_config(cfg_sc)?; true } catch { std.sys.IoError { .. } => false }
                             if !ok_all { write_stderr_line("Could not save Private Copy preference") }

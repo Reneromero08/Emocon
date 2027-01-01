@@ -198,7 +198,7 @@ export class EmoconBridgeImpl {
     _onFocusWindowChanged() {
         try {
             const win = global.display.get_focus_window();
-            if (this._pendingPasteTarget && win && win !== this._pendingPasteTarget)
+            if (this._pendingPasteTarget && win !== this._pendingPasteTarget)
                 this._cancelPendingPaste();
             if (win && !this._isEmoconWindow(win)) {
                 this._lastTargetWindow = win;
@@ -433,43 +433,82 @@ export class EmoconBridgeImpl {
         return this._vkb;
     }
 
-    CopySelection() {
+    _copyModifiersHeld() {
+        const [, , mods] = global.get_pointer();
+        const mask = Clutter.ModifierType;
+        return mods & (mask.SUPER_MASK | mask.MOD4_MASK | mask.SHIFT_MASK
+            | mask.CONTROL_MASK | mask.MOD1_MASK | mask.ALT_MASK | mask.MOD5_MASK);
+    }
+
+    // Share the pending delivery slot so a focus change, reload, new delivery
+    // or disable cancels the wait and completes the original D-Bus call once.
+    CopySelectionAsync(done) {
+        this._cancelPendingPaste();
         try {
             const target = global.display.get_focus_window();
-            if (!this._isWindowAlive(target))
+            if (!this._isWindowAlive(target)) {
+                done(false);
+                return;
+            }
+            const deadline = GLib.get_monotonic_time() + 350000;
+            const gen = this._deliveryGen;
+            this._pendingPasteTarget = target;
+            this._pendingPasteDone = done;
+            this._pendingPasteTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 20, () => {
+                if (gen !== this._deliveryGen)
+                    return GLib.SOURCE_REMOVE;
+                let ready = false;
+                try {
+                    if (GLib.get_monotonic_time() < deadline &&
+                        global.display.get_focus_window() === target && this._isWindowAlive(target)) {
+                        if (this._copyModifiersHeld())
+                            return GLib.SOURCE_CONTINUE;
+                        ready = true;
+                    }
+                } catch (_e) {
+                    // Leave the manual one-shot armed.
+                }
+                this._pendingPasteTimerId = 0;
+                this._pendingPasteTarget = null;
+                this._pendingPasteDone = null;
+                done(ready && this.CopySelection(target));
+                return GLib.SOURCE_REMOVE;
+            });
+        } catch (_e) {
+            this._pendingPasteDone = done;
+            this._cancelPendingPaste();
+        }
+    }
+
+    CopySelection(target = global.display.get_focus_window()) {
+        const pressed = [];
+        let keyboard;
+        let ok = false;
+        try {
+            if (!this._isWindowAlive(target) || this._copyModifiersHeld())
                 return false;
-            const keyboard = this._ensureVirtualKeyboard();
+            keyboard = this._ensureVirtualKeyboard();
             if (!keyboard || global.display.get_focus_window() !== target)
                 return false;
-
-            // Never activate a remembered window. Clear shortcut modifiers before
-            // sending the copy chord to the current selection.
-            const send = (key, state) =>
-                keyboard.notify_keyval(GLib.get_monotonic_time(), key, state);
-            const {PRESSED, RELEASED} = Clutter.KeyState;
-            const [, , mods] = global.get_pointer();
-            const mask = Clutter.ModifierType;
-            if (mods & (mask.SUPER_MASK | mask.MOD4_MASK)) {
-                send(Clutter.KEY_Super_L, RELEASED);
-                send(Clutter.KEY_Super_R, RELEASED);
+            // Linux evdev Ctrl, optional Shift, C. Ctrl+C interrupts a terminal.
+            const chord = this._isTerminalWindow(target) ? [29, 42, 46] : [29, 46];
+            for (const key of chord) {
+                keyboard.notify_key(GLib.get_monotonic_time(), key, Clutter.KeyState.PRESSED);
+                pressed.push(key);
             }
-            if (mods & mask.SHIFT_MASK) {
-                send(Clutter.KEY_Shift_L, RELEASED);
-                send(Clutter.KEY_Shift_R, RELEASED);
-            }
-            if (global.display.get_focus_window() !== target)
-                return false;
-            send(Clutter.KEY_Control_L, PRESSED);
-            try {
-                send(Clutter.KEY_c, PRESSED);
-                send(Clutter.KEY_c, RELEASED);
-            } finally {
-                send(Clutter.KEY_Control_L, RELEASED);
-            }
-            return true;
+            ok = true;
         } catch (_e) {
-            return false;
+            ok = false;
+        } finally {
+            for (const key of pressed.reverse()) {
+                try {
+                    keyboard.notify_key(GLib.get_monotonic_time(), key, Clutter.KeyState.RELEASED);
+                } catch (_e) {
+                    ok = false;
+                }
+            }
         }
+        return ok;
     }
 
     _scheduleVerifiedPaste(targetToken, onDone) {

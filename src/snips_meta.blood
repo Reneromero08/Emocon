@@ -63,7 +63,7 @@ pub fn count_text_lines(text: str) -> u64 {
     if text.is_empty() { return 0 }
     let lines: u64 = 1
     for i in 0..text.len() {
-        if text.byte(i) == 10 { lines += 1 }
+        if text.byte(i) == 10 || (text.byte(i) == 13 && (i + 1 == text.len() || text.byte(i + 1) != 10)) { lines += 1 }
     }
     lines
 }
@@ -107,13 +107,20 @@ fn snips_dimensions(width: u64, height: u64) -> str {
     dims
 }
 
-pub fn format_clip_smart_meta(preview_or_text: str, bytes: u64, is_image: bool, width: u64, height: u64, now_secs: u64, created_at: u64, archived_at: u64) -> str {
+// Classify before the clipboard preview flattens newlines and truncates text.
+pub fn clip_text_kind(text: str) -> str {
+    if is_probably_url(text) { return "url" }
+    if is_probably_code(text) { return "code" }
+    "text"
+}
+
+pub fn format_clip_smart_meta(preview_or_text: str, bytes: u64, is_image: bool, width: u64, height: u64, now_secs: u64, created_at: u64, archived_at: u64, kind: str = "") -> str {
     let parts: Vec<str> = []
     if is_image {
         parts.push("PNG")
-    } else if is_probably_url(preview_or_text) {
+    } else if kind == "url" || (kind.is_empty() && is_probably_url(preview_or_text)) {
         parts.push("URL")
-    } else if is_probably_code(preview_or_text) {
+    } else if kind == "code" || (kind.is_empty() && is_probably_code(preview_or_text)) {
         parts.push("Code")
     }
     if archived_at > 0 {
@@ -213,6 +220,7 @@ test "snips_smart_cards_and_filters" {
 }
 
 test "snips_smart_code_bounds_and_age_thresholds" {
+    assert count_text_lines("a\rb\r\nc\nd") == 4
     let sample = std.text.repeat("x", 2046)
     sample.push("```")
     assert !is_probably_code(sample)

@@ -186,8 +186,13 @@ export default class EmoconBridgeExtension extends Extension {
         this._impl.PasteClipboardForTargetAsync(0, invocation);
     }
 
-    CopySelection() {
-        return this._impl ? this._impl.CopySelection() : false;
+    CopySelectionAsync(_params, invocation) {
+        const done = ok => invocation.return_value(new GLib.Variant('(b)', [ok]));
+        if (typeof this._impl?.CopySelectionAsync !== 'function') {
+            done(false);
+            return;
+        }
+        this._impl.CopySelectionAsync(done);
     }
 
     PasteClipboardForTargetAsync(params, invocation) {

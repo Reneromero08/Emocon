@@ -414,7 +414,7 @@ pub fn build_chips_payload(cat: Catalog, cfg: Config, clip_idx: ClipIndex, gif_i
         for sn in cfg.text_snippets { defaults.push(sn.category.clone()) }
         for name in defaults {
             if !name.trim().is_empty() && seen.insert(ascii_lower(name)) {
-                b.push_str(name)
+                b.push_str(escape_tsv(name))
                 b.push_str("\n")
             }
         }
@@ -588,7 +588,7 @@ pub fn build_recents_payload(cat: Catalog, cfg: Config) -> std.bytes.Bytes {
 fn push_clip_item_line(mut b: std.bytes.Bytes, clip_dir: str, it: ClipItem, kind: str, now_secs: u64) {
     let k = kind.clone()
     if it.is_image { k.push("_img") }
-    let meta = format_clip_smart_meta(it.preview, it.bytes, it.is_image, it.width, it.height, now_secs, it.created_at, it.archived_at)
+    let meta = format_clip_smart_meta(it.preview, it.bytes, it.is_image, it.width, it.height, now_secs, it.created_at, it.archived_at, it.text_kind)
     let display = if it.is_image { clip_media_path(clip_dir, it.id, true) } else { it.preview }
     push_item_line(mut b, k, it.id, display, meta, 6, it.pinned)
 }
@@ -625,10 +625,10 @@ fn push_snippet_item_line(mut b: std.bytes.Bytes, cfg: Config, sn: TextSnippet, 
     push_item_line(mut b, k, sn.title, sn.text, meta, 6, is_pinned(cfg, "snippet", sn.title))
 }
 
-fn matches_card_filters(f: SnipsQueryFilter, image: bool, pinned: bool, text: str) -> bool {
+fn matches_card_filters(f: SnipsQueryFilter, image: bool, pinned: bool, text: str, kind: str = "") -> bool {
     (!f.only_img || image) && (!f.only_pinned || pinned)
-        && (!f.only_url || (!image && is_probably_url(text)))
-        && (!f.only_code || (!image && is_probably_code(text)))
+        && (!f.only_url || (!image && (kind == "url" || (kind.is_empty() && is_probably_url(text)))))
+        && (!f.only_code || (!image && (kind == "code" || (kind.is_empty() && is_probably_code(text)))))
 }
 
 fn matches_snip_tags(sn: TextSnippet, tags: Vec<str>) -> bool {
@@ -636,7 +636,7 @@ fn matches_snip_tags(sn: TextSnippet, tags: Vec<str>) -> bool {
         if ascii_lower(sn.category) == tag { continue }
         let found = false
         for t in sn.tags {
-            if ascii_lower(t) == tag { found = true; break }
+            if ascii_lower(t) == tag || (t.starts_with("#") && ascii_lower(t[1..t.len()].clone()) == tag) { found = true; break }
         }
         if !found { return false }
     }
@@ -667,7 +667,7 @@ fn push_filtered_clips(mut b: std.bytes.Bytes, idx: ClipIndex, dir: str, f: Snip
     for i in 0..rows.len() {
         if !f.free_text.is_empty() && !hits.contains(i) { continue }
         let it = rows[i]
-        if !matches_card_filters(f, it.is_image, it.pinned, it.preview) { continue }
+        if !matches_card_filters(f, it.is_image, it.pinned, it.preview, it.text_kind) { continue }
         if !shown { b.push_str(header); shown = true }
         push_clip_item_line(mut b, dir, it, if archived { "archive_clip" } else { "clip" }, now_secs)
     }
@@ -921,13 +921,6 @@ pub fn build_view_payload_at(cat: Catalog, cfg: Config, clip_idx: ClipIndex, cli
             for it in clip_idx.items {
                 push_clip_item_line(mut b, clip_dir, it, "clip", now_secs)
             }
-            let saved_in_clip = ordered_snippet_indices(cfg, "Clipboard")
-            if !saved_in_clip.is_empty() {
-                b.push_str("S\tSaved from Clipboard\tsnippet\n")
-                for si in saved_in_clip {
-                    push_snippet_item_line(mut b, cfg, cfg.text_snippets[si], false)
-                }
-            }
         } else if cat_name == "Trash" {
             b.push_str("S\tTrash\ttrash\n")
             for sn in cfg.snippet_trash {
@@ -939,11 +932,8 @@ pub fn build_view_payload_at(cat: Catalog, cfg: Config, clip_idx: ClipIndex, cli
         } else {
             let filter_cat = if cat_name.is_empty() || cat_name == "All" { "" } else { cat_name }
             let hdr = if filter_cat.is_empty() { "All Snips" } else { filter_cat }
-            b.push_str("S\t"); b.push_str(hdr); b.push_str("\tsnippet\n")
-            // Match the case-insensitive deduplication used for chip labels.
-            let key = ascii_lower(filter_cat)
-            for si in ordered_snippet_indices(cfg, "") {
-                if !key.is_empty() && ascii_lower(cfg.text_snippets[si].category) != key { continue }
+            b.push_str("S\t"); b.push_str(escape_tsv(hdr)); b.push_str("\tsnippet\n")
+            for si in ordered_snippet_indices(cfg, filter_cat) {
                 push_snippet_item_line(mut b, cfg, cfg.text_snippets[si], false)
             }
             if filter_cat.is_empty() && !clip_idx.items.is_empty() {
@@ -996,7 +986,8 @@ pub fn apply_setting(mut cfg: Config, key: str, val: str) {
         if key == "snips_default_tab" {
             cfg.snips_default_tab = val.clone()
         } else if key == "snips_last_cat" {
-            cfg.snips_last_cat = unescape_tsv(val)
+            let tab = unescape_tsv(val)
+            if ascii_lower(tab.trim()) != "trash" { cfg.snips_last_cat = remembered_snips_tab(tab) }
         } else {
             let value = try { std.num.parse_u64(val)? } catch {
                 std.Malformed { .. } => return,
@@ -1379,12 +1370,17 @@ fn snip_read_reply(cfg: Config, parts: Vec<str>) -> Option<HostReply> {
     let title = unescape_tsv(parts[1])
     for sn in cfg.text_snippets {
         if sn.title != title { continue }
+        if sn.is_image {
+            if op == "SNIP_GET_BODY" { return reply_str("SNIP_BODY_ERR", "Image has no text") }
+            if op == "SNIP_TEMPLATE_CHECK" { return reply_str("TEMPLATE_ERR", "Image has no template") }
+        }
         if op == "SNIP_GET_BODY" {
             let fields: Vec<str> = [escape_tsv(title), escape_tsv(sn.category), escape_tsv(std.text.join(sn.tags, ",")), escape_tsv(sn.text)]
             return reply_str("SNIP_BODY", std.text.join(fields, "\t"))
         }
         if op == "SNIP_TEMPLATE_CHECK" {
             let info = inspect_snippet_template(sn.text)
+            if info.too_many { return reply_str("TEMPLATE_ERR", "Templates support at most 12 distinct fields") }
             let fields: Vec<str> = [escape_tsv(title), if info.has_builtins { "1" } else { "0" }, if info.needs_clipboard { "1" } else { "0" }]
             for name in info.custom_vars { fields.push(escape_tsv(name)) }
             return reply_str("TEMPLATE_INFO", std.text.join(fields, "\t"))
@@ -1403,8 +1399,11 @@ fn snip_read_reply(cfg: Config, parts: Vec<str>) -> Option<HostReply> {
                 }
             }
         }
-        let text = expand_snippet_template(sn.text, unescape_tsv(parts[2]), unescape_tsv(parts[3]), unescape_tsv(parts[4]), vars)
-        return reply_str("SNIP_EXPANDED", escape_tsv(text))
+        let body = if op == "SNIP_EXPAND_CLEAN" { strip_markdown_plain_text(sn.text) } else { sn.text }
+        if expand_snippet_template(body, unescape_tsv(parts[2]), unescape_tsv(parts[3]), unescape_tsv(parts[4]), vars) is .Some(text) {
+            return reply_str("SNIP_EXPANDED", escape_tsv(text))
+        }
+        return reply_str("SNIP_EXPAND_ERR", "Expanded template exceeds 1 MiB")
     }
     if op == "SNIP_GET_BODY" { return reply_str("SNIP_BODY_ERR", "Not found") }
     if op == "SNIP_TEMPLATE_CHECK" { return reply_str("TEMPLATE_ERR", "Not found") }
@@ -1425,7 +1424,7 @@ fn archive_command(op: str, id: str, cfg: Config, dir: str, mut idx: ClipIndex, 
     let message = ""
     let ok = if op == "CLIP_ARCHIVE" {
         message = "Moved to Archive"
-        archive_clip_item(dir, mut idx, id, clip_now_unix())
+        archive_clip_item(dir, mut idx, id, clip_now_unix(), cfg.clipboard_max_bytes)
     } else if op == "ARCHIVE_RESTORE" {
         message = "Restored to Clipboard ✓"
         restore_archived_clip_item(dir, mut idx, id, clip_now_unix(), cfg.clipboard_limit,
@@ -1440,6 +1439,9 @@ fn archive_command(op: str, id: str, cfg: Config, dir: str, mut idx: ClipIndex, 
         maintain_configured_archive(dir, mut idx, cfg)
     }
     if ok { prune_stale_clip_edits(dir, idx, mut undo_st) }
+    if op == "ARCHIVE_EMPTY" && ok && !idx.pending_evictions.is_empty() {
+        message = "Archive cleared. Some files still await deletion."
+    }
     if op == "CLIP_MAINTAIN" { return reply_str("OK", if ok { "1" } else { "0" }) }
     if !ok { return reply_str("ARCHIVE_ERR", "Could not update clipboard archive") }
     reply_str("ARCHIVE_OK", message)
@@ -1494,6 +1496,15 @@ pub fn handle_host_cmd(
             undo_st.clip_index_trusted = true
         }
     }
+    // Validate before any side effect, including copying an image into durable storage.
+    let cat_field: u64 = if op == "SNIP_SAVE_INLINE" || op == "CLIP_SAVE_SNIP" || op == "RENAMESNIP" { 3 }
+        else if op == "ADDSNIP" { 2 } else { 0 }
+    if cat_field > 0 && parts.len() > cat_field {
+        let name = unescape_tsv(parts[cat_field]).trim()
+        if virtual_snip_tab(name) || name.len() >= 128 {
+            return reply_str(if op == "SNIP_SAVE_INLINE" { "EDITOR_ERR" } else { "SHEET_SAVE_ERR" }, "Choose a non-reserved category under 128 bytes")
+        }
+    }
     if op == "SETTINGS" {
         let kv = encode_config_kv(cfg)
         if undo_st.config_read_only {
@@ -1504,7 +1515,8 @@ pub fn handle_host_cmd(
         return reply_bytes("CONFIG", move kv)
     } else if op == "SNIPS_SET_LAST_CAT" && parts.len() >= 2 {
         let name = unescape_tsv(parts[1]).trim()
-        let next = if name.is_empty() { "All" } else { name }
+        if ascii_lower(name) == "trash" { return reply_str("OK", "0") }
+        let next = remembered_snips_tab(name)
         if next != cfg.snips_last_cat {
             let prev = cfg.snips_last_cat.clone()
             cfg.snips_last_cat = next.clone()
@@ -1531,7 +1543,7 @@ pub fn handle_host_cmd(
         if !persist_config_ok(next, cfg_path, undo_st) { return reply_str("SNIP_CAT_ERR", "Could not save categories") }
         cfg = move next
         return reply_str("SNIP_CAT_OK", escape_tsv(dest))
-    } else if (op == "SNIP_GET_BODY" || op == "SNIP_TEMPLATE_CHECK" || op == "SNIP_EXPAND") && parts.len() >= 2 {
+    } else if (op == "SNIP_GET_BODY" || op == "SNIP_TEMPLATE_CHECK" || op == "SNIP_EXPAND" || op == "SNIP_EXPAND_CLEAN") && parts.len() >= 2 {
         return snip_read_reply(cfg, parts)
     } else if op == "SNIP_SAVE_INLINE" {
         if parts.len() < 6 { return reply_str("EDITOR_ERR", "Missing snippet fields") }
@@ -1544,6 +1556,9 @@ pub fn handle_host_cmd(
             if !tag.is_empty() { tags.push(move tag) }
         }
         let body = unescape_tsv(parts[5])
+        if !old.is_empty() && title.trim() != old && has_snippet_title(cfg, title.trim()) {
+            return reply_str("EDITOR_ERR", "That title is already in use. Choose another title.")
+        }
         let next = cfg.clone()
         let saved = if old.is_empty() {
             add_text_snippet(mut next, title, body, category, tags)
@@ -1553,7 +1568,12 @@ pub fn handle_host_cmd(
         if saved.is_empty() { return reply_str("EDITOR_ERR", "Check the snippet title and text") }
         if !persist_config_ok(next, cfg_path, undo_st) { return reply_str("EDITOR_ERR", "Could not save snippet") }
         cfg = move next
-        if !old.is_empty() && old != saved { rename_undo_ops(mut undo_st, "snippet", old, saved) }
+        if old.is_empty() {
+            undo_st.undo.push(UndoOp { action: "add", kind: "snippet", id: saved.clone() })
+        } else if old != saved {
+            rename_undo_ops(mut undo_st, "snippet", old, saved)
+        }
+        undo_st.redo = []
         return reply_str("EDITOR_SAVED", std.text.join([escape_tsv(saved), escape_tsv(category)], "\t"))
     } else if op == "CLIP_GET_BODY" && parts.len() >= 2 {
         let id = resolve_clip_id(clip_idx, undo_st, parts[1])
@@ -1603,7 +1623,8 @@ pub fn handle_host_cmd(
         }
         let pinned = if parts[1] == "clip" || parts[1] == "clip_img" {
             let cid = if parts[1] == "clip" { resolve_clip_id(clip_idx, undo_st, raw_val) } else { raw_val }
-            let p = set_clip_pin_state(clip_dir, mut clip_idx, cid, want_pinned, cfg.clipboard_limit, cfg.clipboard_max_bytes)
+            let p = set_clip_pin_state(clip_dir, mut clip_idx, cid, want_pinned, cfg.clipboard_limit, cfg.clipboard_max_bytes,
+                clip_now_unix(), cfg.clipboard_archive_days, cfg.clipboard_archive_delete_days)
             let cs_pin = inspect_clip_index(clip_dir)
             if !(cs_pin is .Valid || cs_pin is .EmptyNew) {
                 undo_st.clip_index_trusted = false
@@ -1625,8 +1646,10 @@ pub fn handle_host_cmd(
                 .None => true,
             }
             if need_toggle {
-                let p = toggle_pin(mut cfg, pk, raw_val)
-                let _ = persist_config_ok(cfg, cfg_path, undo_st)
+                let next = cfg.clone()
+                let p = toggle_pin(mut next, pk, raw_val)
+                if !persist_config_ok(next, cfg_path, undo_st) { return reply_str("STATUS", "Could not save pin") }
+                cfg = move next
                 p
             } else {
                 cur_p
@@ -1868,7 +1891,8 @@ pub fn handle_host_cmd(
             }
             if !persist_config_ok(cfg, cfg_path, undo_st) {
                 cfg = move prev_cfg
-                if key_s == "clipboard_enabled" || key_s == "clipboard_clear_on_startup" || key_s == "clipboard_auto_gif_url" {
+                if key_s == "clipboard_enabled" || key_s == "clipboard_clear_on_startup" || key_s == "clipboard_auto_gif_url"
+                    || is_clip_policy_setting(key_s) || key_s == "snips_default_tab" {
                     let kv = encode_config_kv(cfg)
                     sync_index_damage_kv(mut kv, gif_dir, clip_dir, mut undo_st)
                     kv.push_str("config_status_msg=Couldn't save clipboard setting — previous setting kept\n")
@@ -1959,6 +1983,8 @@ pub fn handle_host_cmd(
         }
     } else if op == "CLIP_PICK" && parts.len() >= 3 {
         let cid = resolve_clip_id(clip_idx, undo_st, parts[1])
+        let clip = find_saved_clip(clip_idx, cid) ?? return reply_str("STATUS", "Clipboard item unavailable")
+        if clip.is_image { return reply_str("STATUS", "Expected clipboard text") }
         let path = clip_file_path(clip_dir, cid)
         let want_clean = (parts.len() >= 4 && parts[3] == "1")
         if want_clean {
@@ -1996,6 +2022,8 @@ pub fn handle_host_cmd(
         }
         return .None
     } else if op == "CLIP_PICK_IMG" && parts.len() >= 2 {
+        let clip = find_saved_clip(clip_idx, parts[1]) ?? return reply_str("STATUS", "Clipboard item unavailable")
+        if !clip.is_image { return reply_str("STATUS", "Expected a clipboard image") }
         let path = clip_media_path(clip_dir, parts[1], true)
         let inv = if parts.len() >= 3 { parts[2] } else { "0" }
         let resp = inv.clone()
@@ -2335,7 +2363,8 @@ pub fn handle_host_cmd(
     } else if op == "UPDATECLIP_FILE" && parts.len() >= 3 {
         let old_id = resolve_clip_id(clip_idx, undo_st, parts[1])
         let edit_p = unescape_tsv(parts[2])
-        if refresh_clip_from_edit_file(clip_dir, mut clip_idx, old_id, edit_p, cfg.clipboard_limit, cfg.clipboard_max_bytes) is .Some(new_id) {
+        if refresh_clip_from_edit_file(clip_dir, mut clip_idx, old_id, edit_p, cfg.clipboard_limit, cfg.clipboard_max_bytes,
+                clip_now_unix(), cfg.clipboard_archive_days, cfg.clipboard_archive_delete_days) is .Some(new_id) {
             rename_undo_ops(mut undo_st, "clip", old_id, new_id)
             if old_id != new_id {
                 undo_st.last_rehashed_from = old_id.clone()
@@ -2410,7 +2439,8 @@ pub fn handle_host_cmd(
                 }
             }
         } else if op_it.kind == "clip" {
-            let rok = restore_clip_item(clip_dir, mut clip_idx, op_it.id, cfg.clipboard_limit, cfg.clipboard_max_bytes)
+            let rok = restore_clip_item(clip_dir, mut clip_idx, op_it.id, cfg.clipboard_limit, cfg.clipboard_max_bytes,
+                clip_now_unix(), cfg.clipboard_archive_days, cfg.clipboard_archive_delete_days)
             if rok && undo_st.pending_startup_clear {
                 let _ = undo_st.startup_protected_ids.insert(op_it.id.clone())
                 filter_in_memory_startup_clip_items(mut clip_idx, undo_st.startup_protected_ids)
@@ -2526,7 +2556,8 @@ pub fn handle_host_cmd(
         return reply_str("STATUS", "Nothing to redo")
     } else if op == "TRASH_RESTORE" && parts.len() >= 3 {
         if parts[1] == "trash_clip" || parts[1] == "trash_clip_img" {
-            let rok = restore_clip_item(clip_dir, mut clip_idx, parts[2], cfg.clipboard_limit, cfg.clipboard_max_bytes)
+            let rok = restore_clip_item(clip_dir, mut clip_idx, parts[2], cfg.clipboard_limit, cfg.clipboard_max_bytes,
+                clip_now_unix(), cfg.clipboard_archive_days, cfg.clipboard_archive_delete_days)
             if rok && undo_st.pending_startup_clear {
                 let _ = undo_st.startup_protected_ids.insert(parts[2].clone())
                 filter_in_memory_startup_clip_items(mut clip_idx, undo_st.startup_protected_ids)
@@ -2693,8 +2724,8 @@ pub fn handle_host_cmd(
             }
         }
         let title = unescape_tsv(parts[1]).trim()
-        let body = unescape_tsv(parts[4]).trim()
-        if title.is_empty() || body.is_empty() {
+        let body = unescape_tsv(parts[4])
+        if title.is_empty() || body.trim().is_empty() {
             return reply_str("SHEET_SAVE_ERR", "Title and body are required to save a snippet.")
         }
         let prev_snips = cfg.text_snippets.clone()
@@ -3240,13 +3271,13 @@ pub fn dispatch_host_cmd_checked(
                 msg = "Could not save Private Copy preference"
             } else {
                 let result = if no_gsettings {
-                    SysResult { ok: true, msg: if enable { "Private Copy shortcut enabled" } else { "Private Copy shortcut disabled" } }
+                    SysResult { ok: true, msg: "Preference saved with GNOME shortcut changes disabled" }
                 } else {
                     set_gnome_private_copy_hotkey_enabled(enable)
                 }
                 msg = result.msg.clone()
                 if result.ok {
-                    cfg.private_copy_hotkey_synced = true
+                    cfg.private_copy_hotkey_synced = !no_gsettings
                 } else {
                     cfg.private_copy_hotkey_enabled = previous
                     cfg.private_copy_hotkey_synced = synced

@@ -450,22 +450,26 @@ fn check_geom_ok(name: str, g: WinGeom) -> bool needs { std.sys.Stdio } {
     true
 }
 
+fn capture_window(wid: str, path: str, ppm: bool) needs { std.sys.Process } {
+    let cmd = std.sys.command("import")
+    std.sys.arg(mut cmd, "-window")
+    std.sys.arg(mut cmd, wid)
+    if ppm {
+        std.sys.arg(mut cmd, "-depth")
+        std.sys.arg(mut cmd, "8")
+    }
+    let target = if ppm { "ppm:" } else { "png:" }
+    target.push(path)
+    std.sys.arg(mut cmd, target)
+    let _ = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return }
+}
+
 fn capture_png(wid: str, path: str) needs { std.sys.Process } {
-    let cmd = "import -window "
-    cmd.push(wid)
-    cmd.push(" \"")
-    cmd.push(path)
-    cmd.push("\"")
-    let _ = run_sh(cmd)
+    capture_window(wid, path, false)
 }
 
 fn capture_ppm(wid: str, path: str) needs { std.sys.Process } {
-    let cmd = "import -window "
-    cmd.push(wid)
-    cmd.push(" -depth 8 ppm:\"")
-    cmd.push(path)
-    cmd.push("\"")
-    let _ = run_sh(cmd)
+    capture_window(wid, path, true)
 }
 
 fn click_at(x: i64, y: i64, button: str) needs { std.sys.Process } {
@@ -486,13 +490,13 @@ fn verify_snips_editor_ppm(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio 
     if w != 360 || h != 400 || raw.len() < pos + 360 * 400 * 3 { return false }
     let category: u64 = 0
     let stats: u64 = 0
-    for y in 205..355 {
+    for y in 166..355 {
         for x in 15..255 {
             let off = pos + (y * 360 + x) * 3
             let r = raw[off].to_u64()
             let g = raw[off + 1].to_u64()
             let b = raw[off + 2].to_u64()
-            if y < 234 && x >= 180 && r > 130 && r > g + 45 && r > b + 35 { category += 1 }
+            if y < 207 && x >= 180 && r > 130 && r > g + 45 && r > b + 35 { category += 1 }
             if y >= 336 && x < 110 && r > 100 && g > 100 && b > 100 { stats += 1 }
         }
     }
@@ -546,7 +550,7 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Clock, std.sys.Fs, s
     add_text_snippet(
         mut cfg,
         "Diff Review",
-        "Check every edge case: UTF-8 boundaries, memory safety, and C\\Windows paths 😀🔥🎉",
+        "{{Reviewer}} {{Project}} {{Status}} {{Branch}} {{Notes}} Check every edge case: UTF-8 boundaries, memory safety, and C\\Windows paths 😀🔥🎉",
         "AI Prompts",
         ["review", "audit"],
     )
@@ -749,6 +753,28 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         capture_ppm(wid, editor_ppm)
         if !verify_snips_editor_ppm(editor_ppm) { ok = false }
         if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snips_editor.png")) }
+        // Esc asks, Esc keeps the draft. Reverting the edit permits a clean exit.
+        let _ = run_sh("xdotool type --delay 30 'Draft name' && xdotool key Escape")
+        sleep_ms(220)
+        if !check_snips_geometry("SnipsDiscard", get_win_geom(wid)) { ok = false }
+        if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snips_discard.png")) }
+        // A second leave attempt must not silently discard the draft.
+        let _ = run_sh("xdotool key ctrl+1 Escape")
+        sleep_ms(220)
+        capture_ppm(wid, editor_ppm)
+        if !verify_snips_editor_ppm(editor_ppm) { ok = false }
+        let _ = run_sh("xdotool key ctrl+a BackSpace")
+        sleep_ms(120)
+        // Invalid + New input keeps focus. Re-selecting Notes (case-insensitive)
+        // restores the initial value, so Escape should leave without confirmation.
+        click_at(picker.x + 320, picker.y + 184, "1")
+        sleep_ms(160)
+        let _ = run_sh("xdotool type --delay 25 pINned && xdotool key Return")
+        sleep_ms(180)
+        if !check_snips_geometry("SnipsNewCategory", get_win_geom(wid)) { ok = false }
+        if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snips_category.png")) }
+        let _ = run_sh("xdotool key ctrl+a && xdotool type --delay 25 notes && xdotool key Return")
+        sleep_ms(180)
         let _ = run_sh("xdotool key Escape")
         sleep_ms(300)
         if find_wid_for_pid(child_pid, 5) != wid || !check_snips_geometry("SnipsAfterEditor", get_win_geom(wid)) {
@@ -762,6 +788,19 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
     }
 
     // 2. Snippets sub-menus via Ctrl+Shift+Right: Clipboard (text + image cards) & Trash
+    if ok {
+        // Space previews a selected card. Esc must dismiss only the preview.
+        let _ = run_sh("xdotool key space")
+        sleep_ms(300)
+        if !check_snips_geometry("SnipsQuickLook", get_win_geom(wid)) { ok = false }
+        if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snips_quicklook.png")) }
+        let _ = run_sh("xdotool key Escape")
+        sleep_ms(250)
+        if find_wid_for_pid(child_pid, 5) != wid {
+            print_err("FAIL: Quick Look did not open")
+            ok = false
+        }
+    }
     if ok {
         let g = get_win_geom(wid)
         // Right-click top Snippet card (center of Brand Card at y ~235) -> verify Edit Snippet Details sheet fits <= 360x400
@@ -831,6 +870,27 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         }
     }
 
+    if ok {
+        // Spaces in search and in prompt entries must stay in the input.
+        let picker = get_win_geom(wid)
+        click_at(picker.x + 120, picker.y + 122, "1")
+        sleep_ms(120)
+        let _ = run_sh("xdotool type --delay 35 'Diff Review'")
+        sleep_ms(280)
+        if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snips_search.png")) }
+        let _ = run_sh("xdotool key Return")
+        sleep_ms(320)
+        let _ = run_sh("xdotool type --delay 20 'First Last' && xdotool key Return")
+        sleep_ms(240)
+        if !check_snips_geometry("SnipsTemplate", get_win_geom(wid)) { ok = false }
+        if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snips_template.png")) }
+        let _ = run_sh("xdotool key --delay 160 Escape Escape Escape")
+        sleep_ms(250)
+        if find_wid_for_pid(child_pid, 5) != wid {
+            print_err("FAIL: Enter did not open or advance the template form")
+            ok = false
+        }
+    }
     if ok {
         // Switch Snippets chip: All -> Clipboard
         let _ = run_sh("xdotool key ctrl+shift+Right")
@@ -981,6 +1041,11 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
             for sname in stabs {
                 let _ = run_sh("xdotool key ctrl+shift+Right")
                 sleep_ms(250)
+                if !snap_dir.is_empty() {
+                    let file = sname.clone()
+                    file.push(".png")
+                    capture_png(wid, std.path.join(snap_dir, file))
+                }
                 if !check_geom_ok(sname, get_win_geom(wid)) {
                     ok = false
                     break

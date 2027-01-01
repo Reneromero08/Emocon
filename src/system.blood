@@ -1335,6 +1335,9 @@ pub fn snapshot_gnome_shortcuts(run_gs: bool, include_snips: bool) -> GnomeShort
         }
         slots.push(move s2)
     }
+    let private_slot = capture_gnome_slot(GNOME_KB_PRIVATE_COPY)
+    if !private_slot.valid { all_slots_ok = false }
+    slots.push(move private_slot)
     let kb_ok = kb_r.ok && !kb_r.out.is_empty()
     let tr_ok = !include_snips || (tr_r.ok && !tr_r.out.is_empty())
     GnomeShortcutSnapshot {
@@ -1371,11 +1374,17 @@ pub fn restore_gnome_shortcuts(snap: GnomeShortcutSnapshot) -> bool needs { std.
     ok_all
 }
 
-pub fn preflight_gnome_shortcuts_checked(cfg_dir: str, include_snips: bool, run_gs: bool) -> SysResult needs { std.sys.Fs, std.sys.Process } {
+pub fn preflight_gnome_shortcuts_checked(cfg_dir: str, include_snips: bool, run_gs: bool, enable_private: bool, home: str) -> SysResult needs { std.sys.Fs, std.sys.Process } {
     if !run_gs {
         return SysResult { ok: true, msg: "ok" }
     }
     let st = load_integration_state_from(integration_state_path(cfg_dir)) ?? IntegrationState {}
+    if enable_private {
+        let private_slot = capture_gnome_slot(GNOME_KB_PRIVATE_COPY)
+        if !private_slot_empty(private_slot) && !private_slot_owned(private_slot, st.installed_private_copy_cmd, home) {
+            return SysResult { ok: false, msg: "Refusing to overwrite a customized GNOME Private Copy slot" }
+        }
+    }
     if !slot_safe_to_write(GNOME_KB_PERIOD, st.installed_main_cmd, false)
         || !slot_safe_to_write(GNOME_KB_SEMICOLON, st.installed_main_cmd, false) {
         return SysResult { ok: false, msg: "Refusing to overwrite non-Emocon GNOME custom keybinding slot" }
@@ -1397,9 +1406,7 @@ fn matches_toggle_command(cmd_unquoted: str, recorded_cmd: str, suffix: str) -> 
     if c.is_empty() {
         return false
     }
-    if !recorded_cmd.is_empty() {
-        return c == recorded_cmd
-    }
+    if !recorded_cmd.is_empty() && c != recorded_cmd { return false }
     let body = if !suffix.is_empty() {
         if !c.ends_with(suffix) {
             return false
@@ -1477,11 +1484,7 @@ fn reset_gnome_custom_kb_if_owned(kb_path: str, recorded_cmd: str, is_snips: boo
         return false
     }
     let cur_cmd = gsettings_unquote_str(cmd_res.out)
-    let owned = if kb_path == GNOME_KB_PRIVATE_COPY {
-        matches_toggle_command(cur_cmd, recorded_cmd, " --private-copy")
-    } else {
-        is_emocon_slot_command(cur_cmd, recorded_cmd, is_snips)
-    }
+    let owned = is_emocon_slot_command(cur_cmd, recorded_cmd, is_snips)
     if !owned {
         // Empty or reassigned to another command — never clobber a non-Emocon slot!
         return true
@@ -1724,13 +1727,58 @@ fn ensure_user_toggle(mut st: IntegrationState, bin_dir: str, user_toggle: str, 
     .None
 }
 
-pub fn check_gnome_private_copy_hotkey_bound() -> bool needs { std.sys.Process } {
-    let list = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
-    if !list.ok || !gsettings_list_contains(list.out, GNOME_KB_PRIVATE_COPY, false) { return false }
-    let slot = capture_gnome_slot(GNOME_KB_PRIVATE_COPY)
+fn private_slot_empty(slot: GnomeSlotSnapshot) -> bool {
+    slot.valid && gsettings_unquote_str(slot.name).is_empty()
+        && gsettings_unquote_str(slot.command).is_empty() && gsettings_unquote_str(slot.binding).is_empty()
+}
+
+fn private_slot_owned(slot: GnomeSlotSnapshot, recorded: str, home: str) -> bool {
+    if !slot.valid || slot.path != GNOME_KB_PRIVATE_COPY || gsettings_unquote_str(slot.name) != "Emocon Private Copy" { return false }
     let binding = ascii_lower(gsettings_unquote_str(slot.binding))
-    slot.valid && matches_toggle_command(gsettings_unquote_str(slot.command), "", " --private-copy")
-        && (binding == "<super><shift>c" || binding == "<shift><super>c")
+    if binding != "<super><shift>c" && binding != "<shift><super>c" { return false }
+    let cmd = gsettings_unquote_str(slot.command)
+    let suffix = " --private-copy"
+    if !matches_toggle_command(cmd, recorded, suffix) { return false }
+    if !recorded.is_empty() { return true }
+    let system = format_desktop_exec(SYSTEM_TOGGLE_BIN)
+    system.push(suffix)
+    let local = format_desktop_exec(std.path.join(std.path.join(std.path.join(home, ".local"), "bin"), "emocon-toggle"))
+    local.push(suffix)
+    cmd == system || (!home.is_empty() && cmd == local)
+}
+
+fn remove_private_slot(slot: GnomeSlotSnapshot, list: str, recorded: str, home: str) -> bool needs { std.sys.Process } {
+    if !slot.valid || list.is_empty() { return false }
+    if !private_slot_owned(slot, recorded, home) {
+        // Leave customized shortcuts intact. A recorded but fully reset slot
+        // may still have a dangling entry in the media-keys list.
+        if !private_slot_empty(slot) || recorded.is_empty() || !gsettings_list_contains(list, GNOME_KB_PRIVATE_COPY, false) { return true }
+    }
+    let updated = gsettings_list_remove(list, GNOME_KB_PRIVATE_COPY, false)
+    if !run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", updated).ok { return false }
+    if restore_gnome_slot(GnomeSlotSnapshot { path: GNOME_KB_PRIVATE_COPY, valid: true }) {
+        let after = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+        if after.ok && !after.out.is_empty() && !gsettings_list_contains(after.out, GNOME_KB_PRIVATE_COPY, false)
+            && private_slot_empty(capture_gnome_slot(GNOME_KB_PRIVATE_COPY)) { return true }
+    }
+    let _ = restore_gnome_slot(slot)
+    let _ = run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list)
+    false
+}
+
+fn private_binding_matches(recorded: str, home: str) -> bool needs { std.sys.Process } {
+    let list = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+    list.ok && gsettings_list_contains(list.out, GNOME_KB_PRIVATE_COPY, false)
+        && private_slot_owned(capture_gnome_slot(GNOME_KB_PRIVATE_COPY), recorded, home)
+}
+
+pub fn check_gnome_private_copy_hotkey_bound() -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let recorded = match inspect_integration_state_from(integration_state_path(config_dir())) {
+        .Absent => "",
+        .Valid(st) => st.installed_private_copy_cmd.clone(),
+        _ => return false,
+    }
+    private_binding_matches(recorded, resolve_home_dir())
 }
 
 pub fn set_gnome_private_copy_hotkey_enabled(enable: bool) -> SysResult needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
@@ -1749,11 +1797,10 @@ pub fn set_gnome_private_copy_hotkey_enabled(enable: bool) -> SysResult needs { 
     if !slot.valid || !list.ok || list.out.is_empty() {
         return SysResult { ok: false, msg: "Failed to inspect GNOME Private Copy shortcut" }
     }
-    let current = gsettings_unquote_str(slot.command)
-    let owned = matches_toggle_command(current, st.installed_private_copy_cmd, " --private-copy")
+    let home = resolve_home_dir()
     let ok = false
     if enable {
-        if !owned && (!current.is_empty() || !gsettings_unquote_str(slot.binding).is_empty() || !gsettings_unquote_str(slot.name).is_empty()) {
+        if !private_slot_empty(slot) && !private_slot_owned(slot, st.installed_private_copy_cmd, home) {
             return SysResult { ok: false, msg: "Refusing to overwrite a customized GNOME Private Copy slot" }
         }
         let exe = try { std.sys.Fs.read_link("/proc/self/exe")? } catch { std.sys.IoError { .. } => "" }
@@ -1781,9 +1828,10 @@ pub fn set_gnome_private_copy_hotkey_enabled(enable: bool) -> SysResult needs { 
         }
         let updated = gsettings_list_add(list.out, GNOME_KB_PRIVATE_COPY, false)
         ok = restore_gnome_slot(desired) && run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", updated).ok
+        ok = ok && private_binding_matches(cmd, home)
         st.installed_private_copy_cmd = cmd
     } else {
-        ok = reset_gnome_custom_kb_if_owned(GNOME_KB_PRIVATE_COPY, st.installed_private_copy_cmd, false)
+        ok = remove_private_slot(slot, list.out, st.installed_private_copy_cmd, home)
         st.installed_private_copy_cmd = ""
     }
     st.bound_private_copy_shortcut = enable
@@ -2326,7 +2374,9 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
             if !r2.ok { ok_all = false }
         }
         if st.bound_private_copy_shortcut || !has_state {
-            if !reset_gnome_custom_kb_if_owned(GNOME_KB_PRIVATE_COPY, st.installed_private_copy_cmd, false) {
+            let private_slot = capture_gnome_slot(GNOME_KB_PRIVATE_COPY)
+            let list = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+            if !list.ok || !remove_private_slot(private_slot, list.out, st.installed_private_copy_cmd, home) {
                 ok_all = false
             }
         }
@@ -3426,6 +3476,18 @@ test "private_copy_slot_ownership" {
     let suffix = " --private-copy"
     let cmd = format_desktop_exec("/home/my user/bin/emocon-toggle")
     cmd.push(suffix)
+    let slot = GnomeSlotSnapshot { path: GNOME_KB_PRIVATE_COPY, valid: true,
+        command: gsettings_quote_str(cmd), binding: "'<Shift><Super>c'", name: "'Emocon Private Copy'" }
+    assert private_slot_owned(slot, cmd, "/home/my user")
+    assert !private_slot_owned(slot, "", "/home/my user")
+    slot.binding = "'<Super>q'"
+    assert !private_slot_owned(slot, cmd, "/home/my user")
+    slot.binding = "'<Super><Shift>c'"
+    slot.command = gsettings_quote_str("/usr/bin/emocon-toggle --private-copy")
+    assert private_slot_owned(slot, "", "/home/my user")
+    slot.name = "'Custom copy'"
+    assert !private_slot_owned(slot, "", "/home/my user")
+    assert !matches_toggle_command("/bin/emocon-toggle --snips", "/bin/emocon-toggle --snips", suffix)
     assert matches_toggle_command(cmd, "", suffix)
     assert !matches_toggle_command("echo /bin/emocon-toggle --private-copy", "", suffix)
     assert !matches_toggle_command("/bin/emocon-toggle --snips", "", suffix)

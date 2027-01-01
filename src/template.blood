@@ -3,6 +3,7 @@ namespace emocon
 pub struct TemplateInfo {
     pub has_builtins: bool = false
     pub needs_clipboard: bool = false
+    pub too_many: bool = false
     pub custom_vars: Vec<str> = []
 }
 
@@ -29,24 +30,30 @@ fn next_template_name(text: str, mut cur: TemplateCursor) -> str {
         cur.start = cur.pos
         cur.pos += 2
         let first = cur.pos
-        let end = first
-        let valid = true
+        let depth: u64 = 1
+        let nested = false
         while cur.pos + 1 < n {
             let c = text.byte(cur.pos)
-            if c == 125 && text.byte(cur.pos + 1) == 125 {
+            if c == 123 && text.byte(cur.pos + 1) == 123 {
+                depth += 1
+                nested = true
                 cur.pos += 2
-                if valid && end > first && end - first <= 48 {
-                    return text[first..end].clone()
-                }
+            } else if c == 125 && text.byte(cur.pos + 1) == 125 {
+                depth -= 1
+                let end = cur.pos
+                cur.pos += 2
+                if depth != 0 { continue }
+                if nested || (cur.pos < n && text.byte(cur.pos) == 125) { break }
+                let name = text[first..end].trim()
+                if name.is_empty() || name.len() > 48 { break }
+                let valid = for i in 0..name.len() {
+                    if !template_name_byte(name.byte(i)) { break false }
+                } else { true }
+                if valid { return name.clone() }
                 break
+            } else {
+                cur.pos += 1
             }
-            if !template_name_byte(c) { valid = false }
-            if c != 32 {
-                end = cur.pos + 1
-            } else if cur.pos == first {
-                first += 1
-            }
-            cur.pos += 1
         }
     }
     ""
@@ -63,14 +70,16 @@ pub fn inspect_snippet_template(text: str) -> TemplateInfo {
         if key == "clipboard" || key == "date" || key == "time" {
             info.has_builtins = true
             if key == "clipboard" { info.needs_clipboard = true }
-        } else if info.custom_vars.len() < 12 && seen.insert(move key) {
-            info.custom_vars.push(move name)
+        } else if !info.too_many && seen.insert(move key) {
+            if info.custom_vars.len() == 12 { info.too_many = true }
+            else { info.custom_vars.push(move name) }
         }
     }
     info
 }
 
-pub fn expand_snippet_template(text: str, clip_text: str, date_str: str, time_str: str, vars: Map<str, str>) -> str {
+pub fn expand_snippet_template(text: str, clip_text: str, date_str: str, time_str: str, vars: Map<str, str>, limit: u64 = 1048576) -> Option<str> {
+    if text.len() > limit { return .None }
     let out = std.text.with_capacity(text.len())
     let cur = TemplateCursor {}
     let literal: u64 = 0
@@ -81,20 +90,28 @@ pub fn expand_snippet_template(text: str, clip_text: str, date_str: str, time_st
         out.push(text[literal..cur.start])
         let key = ascii_lower(name)
         if key == "clipboard" {
+            if out.len() + clip_text.len() > limit { return .None }
             out.push(clip_text)
         } else if key == "date" {
+            if out.len() + date_str.len() > limit { return .None }
             out.push(date_str)
         } else if key == "time" {
+            if out.len() + time_str.len() > limit { return .None }
             out.push(time_str)
         } else if vars.lookup(name) is .Some(value) {
+            if out.len() + value.len() > limit { return .None }
             out.push(value)
         } else if key != name {
-            out.push(vars.lookup(key) ?? "")
+            if vars.lookup(key) is .Some(lower_value) {
+                if out.len() + lower_value.len() > limit { return .None }
+                out.push(lower_value)
+            }
         }
         literal = cur.pos
     }
     out.push(text[literal..text.len()])
-    out
+    if out.len() > limit { return .None }
+    .Some(move out)
 }
 
 test "snips_template_literal_and_verbatim_values" {
@@ -105,25 +122,31 @@ test "snips_template_literal_and_verbatim_values" {
     let vars: Map<str, str> = Map.new()
     vars.insert("Name", "{{date}}")
     vars.insert("name", "x")
-    assert expand_snippet_template(body, "{{clipboard}}", "D", "T", vars) == "🙂{{date}}xD T {{clipboard}} "
+    assert expand_snippet_template(body, "{{clipboard}}", "D", "T", vars) == .Some("🙂{{date}}xD T {{clipboard}} ")
+    assert expand_snippet_template("{{\tdate \n}}", "", "D", "", vars) == .Some("D")
+    assert expand_snippet_template("{{x}}{{x}}", "", "", "", vars, 10) == .Some("")
+    assert expand_snippet_template("{{name}}{{name}}", "", "", "", vars, 1) is .None
+    assert expand_snippet_template("{{clipboard}}{{clipboard}}", "123456789012345", "", "", vars, 28) is .None
+    let nested = "{{bad {{x}} {{clipboard}} }} {{clipboard}}}"
+    assert expand_snippet_template(nested, "secret", "", "", vars) == .Some(nested)
     let bad = "{{}} {{   }} {{x\ny}} {{x{{clipboard}}}} {{!}} {{open"
-    assert expand_snippet_template(bad, "secret", "", "", vars) == bad
+    assert expand_snippet_template(bad, "secret", "", "", vars) == .Some(bad)
 }
 
 test "snips_template_limits_and_lowercase_lookup" {
     let info = inspect_snippet_template("{{a}}{{b}}{{c}}{{d}}{{e}}{{f}}{{g}}{{h}}{{i}}{{j}}{{k}}{{l}}{{m}}{{clipboard}}")
     assert info.custom_vars.len() == 12 && info.custom_vars[11] == "l"
-    assert info.needs_clipboard
+    assert info.needs_clipboard && info.too_many
     let vars: Map<str, str> = Map.new()
     vars.insert("full name", "{{time}}")
-    assert expand_snippet_template("{{ Full Name }}", "", "", "T", vars) == "{{time}}"
+    assert expand_snippet_template("{{ Full Name }}", "", "", "T", vars) == .Some("{{time}}")
     let name = std.text.repeat("a", 48)
     let body = "{{  "
     body.push(name)
     body.push("  }}")
-    assert expand_snippet_template(body, "", "", "", vars) == ""
+    assert expand_snippet_template(body, "", "", "", vars) == .Some("")
     let long_name = "{{"
     long_name.push(name)
     long_name.push("b}}")
-    assert expand_snippet_template(long_name, "", "", "", vars) == long_name
+    assert expand_snippet_template(long_name, "", "", "", vars) == .Some(long_name)
 }

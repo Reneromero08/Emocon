@@ -10,7 +10,7 @@ clang -fsyntax-only -Wall -Wextra -Wshadow -Wformat=2 -Werror=unused-function \
 echo "[pre-commit] 2/5 Running pure-Blood repo governance checks (C safety, hygiene, cross-OS parity)..."
 make check-repo
 
-echo "[pre-commit] 3/5 Running Blood unit, protocol, and 3,943-emoji font tests (make test)..."
+echo "[pre-commit] 3/5 Running Blood unit, protocol, and full-catalog emoji font tests (make test)..."
 make test
 
 echo "[pre-commit] 4/5 Checking Blood lint for unwired exports / shadowed params / loop clones..."
