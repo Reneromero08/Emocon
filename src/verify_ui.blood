@@ -306,27 +306,27 @@ fn scroll_snips_chips(wid: str, x: i64, clicks: i64) needs { std.sys.Process, st
     sleep_ms(200)
 }
 
-// Return the label strip's red channel for scroll comparisons, or an empty
-// vector on failure. Exclude the page tabs, search caret and fixed controls.
-fn checked_snips_strip_pixels(path: str, chip: str, width: i64) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } {
+// Compare the whole row for scrolling and the accent pixels relative to the
+// first ink column for clipping. Moving a label must preserve every glyph.
+fn checked_snips_strip_pixels(path: str, chip: str, width: i64) -> (Vec<u8>, Vec<i64>) needs { std.sys.Fs, std.sys.Stdio } {
     let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
         print_err("FAIL: could not read Snips chip screenshot")
-        return []
+        return ([], [])
     } }
     let (w, h, pos) = parse_ppm_header(raw)
     if w != width || h != 400 || raw.len() < pos + (w * h * 3).to_u64() {
         print_err(std.text.join(["FAIL: wrong chip screenshot size for", chip.clone(), i64_str(w), "x", i64_str(h)], " "))
-        return []
+        return ([], [])
     }
-    if !verify_snips_plus(raw, w, pos) { return [] }
+    if !verify_snips_plus(raw, w, pos) { return ([], []) }
     // Border + margin + 28px chevron on each side, plus a fixed 28px
     // button slot on the right. Allow 2px for font bearings in the padding.
     let edge: i64 = 39
     let right_edge = w - edge - 28
     let pixels: Vec<u8> = []
+    let accent: Vec<i64> = []
     let first = w
     let last: i64 = -1
-    let ink: i64 = 0
     let split = false
     let x = edge
     while x < right_edge {
@@ -339,26 +339,28 @@ fn checked_snips_strip_pixels(path: str, chip: str, width: i64) -> Vec<u8> needs
                 if last >= 0 && x - last > 10 { split = true }
                 if x < first { first = x }
                 last = x
-                ink += 1
+                accent.push((x - first) * h + y)
             }
             y += 1
         }
         x += 1
     }
     let min_span: i64 = if chip == "AI Prompts" { 48 } else if chip == "Clipboard" { 42 }
-        else if chip == "Images" { 31 } else { 22 }
+        else if chip == "Images" { 31 } else if chip == "All" { 12 } else { 22 }
+    let ink = accent.len().to_i64()
     let details = std.text.join([chip.clone(), i64_str(w), "px, accent bounds", i64_str(first), "..", i64_str(last), "pixels", i64_str(ink)], " ")
     if split || ink < 40 || last - first + 1 < min_span || first < edge + 5 || last >= right_edge - 5
-        || (chip == "Inbox" && first > edge + 12) || (chip == "Trash" && first < w / 2) {
+        || (chip == "Inbox" && first > edge + 12)
+        || (chip == "Trash" && (first < w / 2 || last < right_edge - 12)) {
         print_err(std.text.join(["FAIL: expected one fully visible active chip", details], " "))
-        return []
+        return ([], [])
     }
     print_out(std.text.join(["ok: active chip", details, "fixed 22x22 + at x", i64_str(w - 36)], " "))
-    pixels
+    (pixels, accent)
 }
 
 fn verify_snips_chip_ppm(path: str, chip: str, width: i64) -> bool needs { std.sys.Fs, std.sys.Stdio } {
-    !checked_snips_strip_pixels(path, chip, width).is_empty()
+    !checked_snips_strip_pixels(path, chip, width).0.is_empty()
 }
 
 // Scan the entire dark category row, including both ends. Measure filled
@@ -611,17 +613,22 @@ fn capture_ppm(wid: str, path: str) needs { std.sys.Process } {
     capture_window(wid, path, true)
 }
 
-fn verify_snips_arrows(wid: str, base: str, chip: str, width: i64, start: Vec<u8>) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    // Trash starts at the far end. Move away from the initial layout first.
+fn verify_snips_arrows(wid: str, base: str, chip: str, width: i64, start: Vec<u8>, accent: Vec<i64>) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    // Late selections can already be on the last page. Move left first there.
     let right = width - 53
-    let arrows: Vec<i64> = if chip == "Trash" { [25, right] } else { [right, 25] }
+    let late = chip == "All" || chip == "Archive" || chip == "Trash"
+    let arrows: Vec<i64> = if late { [25, right] } else { [right, 25] }
     for x in arrows {
         scroll_snips_chips(wid, x, if chip == "Inbox" { 12 } else { 1 })
         let path = base.clone()
         path.push(if x == right { "_right.ppm" } else { "_left.ppm" })
         capture_ppm(wid, path)
-        let frame = checked_snips_strip_pixels(path, chip, width)
+        let (frame, moved) = checked_snips_strip_pixels(path, chip, width)
         if frame.is_empty() { return false }
+        if moved != accent {
+            print_err(std.text.join(["FAIL: scrolling changed the selected label", chip.clone()], " "))
+            return false
+        }
         let returned = frame == start
         if returned != (x == arrows[1]) {
             print_err("FAIL: Snips chevrons must move the labels and then restore them")
@@ -660,7 +667,7 @@ fn verify_plus_hidden(wid: str, tmp: str, width: i64) -> bool needs { std.sys.Pr
     true
 }
 
-// Exercise the same live strip at both widths. Shrinking after selecting a
+// Exercise the same live strip at all widths. Shrinking after selecting a
 // late tab at 630 catches the old one-shot reveal even if cold start works.
 fn verify_snips_strip(wid: str, tmp: str, snap_dir: str) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let cfg_path = std.path.join(tmp, ".config/emocon/config.json")
@@ -669,9 +676,15 @@ fn verify_snips_strip(wid: str, tmp: str, snap_dir: str) -> bool needs { std.sys
     let cases: Vec<(str, str)> = [
         ("AI Prompts", ""),
         ("Inbox", "key --repeat 3 --delay 80 ctrl+shift+Left"),
+        ("Pinned", "key ctrl+shift+Right"),
         ("Clipboard", clipboard),
-        ("Images", "key --repeat 5 --delay 80 ctrl+shift+Right"),
-        ("Trash", "key --repeat 6 --delay 80 ctrl+shift+Right"),
+        ("Code", "key --repeat 2 --delay 80 ctrl+shift+Right"),
+        ("Work", "key ctrl+shift+Right"),
+        ("Notes", "key ctrl+shift+Right"),
+        ("Images", "key ctrl+shift+Right"),
+        ("All", "key --repeat 4 --delay 80 ctrl+shift+Right"),
+        ("Archive", "key ctrl+shift+Right"),
+        ("Trash", "key ctrl+shift+Right"),
     ]
     for pair in cases {
         let chip = pair.0
@@ -688,7 +701,8 @@ fn verify_snips_strip(wid: str, tmp: str, snap_dir: str) -> bool needs { std.sys
             print_err(msg)
             return false
         }
-        let widths: Vec<i64> = [630, 360]
+        let widths: Vec<i64> = [630, 320, 360]
+        let reference: Vec<i64> = []
         for width in widths {
             let resize = "xdotool windowsize --sync "
             resize.push(wid); resize.push(" "); resize.push(i64_str(width)); resize.push(" 400")
@@ -698,14 +712,21 @@ fn verify_snips_strip(wid: str, tmp: str, snap_dir: str) -> bool needs { std.sys
             let ppm = std.path.join(tmp, stem)
             ppm.push(".ppm")
             capture_ppm(wid, ppm)
-            let start = checked_snips_strip_pixels(ppm, chip, width)
+            let (start, accent) = checked_snips_strip_pixels(ppm, chip, width)
             if start.is_empty() { return false }
+            if reference.is_empty() { reference = accent }
+            else if accent != reference {
+                let msg = "FAIL: resizing changed the selected label "
+                msg.push(chip)
+                print_err(msg)
+                return false
+            }
             if !snap_dir.is_empty() {
                 let png = std.path.join(snap_dir, stem)
                 png.push(".png")
                 capture_png(wid, png)
             }
-            if !verify_snips_arrows(wid, std.path.join(tmp, stem), chip, width, start) { return false }
+            if !verify_snips_arrows(wid, std.path.join(tmp, stem), chip, width, start, reference) { return false }
             if chip == "Inbox" {
                 // Browse to the far end with the wheel, then rebuild the row.
                 let _ = run_sh(wheel)
@@ -713,8 +734,8 @@ fn verify_snips_strip(wid: str, tmp: str, snap_dir: str) -> bool needs { std.sys
                 let end = std.path.join(tmp, stem)
                 end.push("_wheel.ppm")
                 capture_ppm(wid, end)
-                let scrolled = checked_snips_strip_pixels(end, chip, width)
-                if scrolled.is_empty() || scrolled == start {
+                let (scrolled, moved) = checked_snips_strip_pixels(end, chip, width)
+                if scrolled.is_empty() || scrolled == start || moved != reference {
                     print_err("FAIL: wheel did not move the Snips strip with Inbox visible")
                     return false
                 }
@@ -722,7 +743,7 @@ fn verify_snips_strip(wid: str, tmp: str, snap_dir: str) -> bool needs { std.sys
                 let rebuilt = std.path.join(tmp, stem)
                 rebuilt.push("_rebuilt.ppm")
                 capture_ppm(wid, rebuilt)
-                if checked_snips_strip_pixels(rebuilt, chip, width) != start {
+                if checked_snips_strip_pixels(rebuilt, chip, width).0 != start {
                     print_err("FAIL: returning to Inbox did not restore the start of the strip")
                     return false
                 }
@@ -1322,7 +1343,10 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 print_err("FAIL: dropping a clip on Inbox changed storage")
                 ok = false
             }
-            drag_clip_to_chip(wid, 238)
+            // The fixed + leaves too little room for a fourth button with
+            // some fonts. Page past Inbox to expose AI Prompts for the drop.
+            scroll_snips_chips(wid, 307, 1)
+            drag_clip_to_chip(wid, 206)
             let filed_ppm = std.path.join(tmp, "snips_filed.ppm")
             capture_ppm(wid, filed_ppm)
             if !verify_snips_chip_ppm(filed_ppm, "Clipboard", 360) { ok = false }

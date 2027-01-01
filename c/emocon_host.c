@@ -3796,7 +3796,11 @@ static void snips_strip_allocate(GtkWidget *widget, int width, int height, int b
     bool reveal = strip->skip < 0 || width != strip->page_width;
     if (reveal) strip->wheel = 0;
     strip->page_width = width;
-    int skipped = 0, x = 0;
+    /* Dropping a wide leading button can leave almost half a page unused.
+     * Keep that slack on the leading side when the last tab is selected,
+     * even when browsing back to earlier drop targets. */
+    bool align_end = total > width && active && active == gtk_widget_get_last_child(widget);
+    int skipped = 0, used = -gap;
     for (GtkWidget *c = first; c; c = gtk_widget_get_next_sibling(c)) {
         int size = snips_chip_width(c, width) + gap;
         if (c != active && total > width && (reveal ? active_end > width : skipped < strip->skip)) {
@@ -3809,13 +3813,17 @@ static void snips_strip_allocate(GtkWidget *widget, int width, int height, int b
         if (c != active) space -= size;
         gboolean show = (c == active || space >= 0);
         gtk_widget_set_child_visible(c, show);
-        if (show) {
-            GtkAllocation rect = {x, 0, size - gap, height};
-            gtk_widget_size_allocate(c, &rect, -1);
-            x += size;
-        }
+        if (show) used += size;
     }
     strip->skip = skipped;
+
+    int x = align_end ? width - used : 0;
+    for (GtkWidget *c = first; c; c = gtk_widget_get_next_sibling(c)) {
+        if (!gtk_widget_get_child_visible(c)) continue;
+        GtkAllocation rect = {x, 0, snips_chip_width(c, width), height};
+        gtk_widget_size_allocate(c, &rect, -1);
+        x += rect.width + gap;
+    }
 }
 
 static void snips_strip_class_init(SnipsStripClass *klass) {

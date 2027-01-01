@@ -256,7 +256,7 @@ make test-ui               # Run isolated Xvfb geometry, animation and interacti
 PATH="$HOME/.blood/bin:$PATH" bash .githooks/pre-commit  # Run all five local gates
 ```
 
-`make test-ui` starts its own Xvfb display with a private `XDG_RUNTIME_DIR`, a temporary user profile and `EMOCON_NO_DELIVER=1`. It checks the Snips editor and Quick Look at exactly `360×400` with a 400-character unbroken line. It also checks the selected category in an overflowing Snips row at `360×400` and `630×400`. Set `EMOCON_UI_SNAP_DIR` to an existing directory outside the temporary runtime to retain screenshots. The exit trap stops Xvfb and removes the runtime.
+`make test-ui` starts its own Xvfb display with a private `XDG_RUNTIME_DIR`, a temporary user profile and `EMOCON_NO_DELIVER=1`. It checks the Snips editor and Quick Look at exactly `360×400` with a 400-character unbroken line. It also checks 11 selections in an overflowing Snips row at `320×400`, `360×400` and `630×400`. Set `EMOCON_UI_SNAP_DIR` to an existing directory outside the temporary runtime to retain screenshots. The exit trap stops Xvfb and removes the runtime.
 
 For `v2.2.0` the release workflow expects `./emocon-blood --version` to print `Emocon 2.2.0-blood`. After building the archives, it runs `scripts/update-packaging.sh` with the tag and `SHA256SUMS.txt` to stamp the AUR, Winget and Flatpak manifests. Download the stamped manifests from `emocon-packaging-manifests.tar.gz` on the release page.
 
