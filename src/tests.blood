@@ -6329,11 +6329,18 @@ test "snips_archive_age_overflow_retention_and_budget" {
 }
 
 test "snips_migration_preserves_later_user_categories" {
+    let legacy = try { std.json.decode<Config>("{\"seeded_default_snippets\":true}")? } catch { std.json.Bad { .. } => { assert false; return } }
+    assert sanitize_config(legacy).snips_last_cat == "Inbox"
+    let prior = sanitize_config(Config { snips_last_cat: "All" })
+    assert prior.snips_last_cat == "Inbox"
+    prior.snips_last_cat = "All"
+    assert sanitize_config(prior).snips_last_cat == "All"
+    assert sanitize_config(Config { snips_last_cat: "All", snips_default_tab: "all" }).snips_last_cat == "All"
     let cfg = sanitize_config(Config { snips_last_cat: "Saved", text_snippets: [
         TextSnippet { title: "A", text: "a", category: "Prompts" },
         TextSnippet { title: "B", text: "b", category: "Saved" },
     ] })
-    assert cfg.snips_tabs_migrated && cfg.snips_last_cat == "General"
+    assert cfg.snips_tabs_migrated && cfg.snips_last_cat == "Inbox"
     assert cfg.text_snippets[0].category == "AI Prompts" && cfg.text_snippets[1].category == "General"
     cfg.text_snippets[0].category = "Prompts"
     cfg.text_snippets[1].category = "Saved"
@@ -6393,7 +6400,7 @@ fn check_snips_editor(mut f: SnipsFixture) needs { std.sys.Fs, std.sys.Clock, Em
     let _ = snips_request(mut f, "CLIP_PICK\tmissing\t0", "STATUS")
     let _ = snips_request(mut f, "CLIP_PICK_IMG\tmissing\t0", "STATUS")
     assert snips_request(mut f, "SNIP_CAT_ADD\tProjects", "SNIP_CAT_OK") == "Projects"
-    let reserved: Vec<str> = ["All", "Pinned", "Clipboard", "Archive", "Trash"]
+    let reserved: Vec<str> = ["Inbox", "iNbOx", "All", "Pinned", "Clipboard", "Archive", "Trash"]
     for name in reserved {
         let _ = snips_request(mut f, std.text.join(["SNIP_CAT_ADD", name.clone()], "\t"), "SNIP_CAT_ERR")
         let _ = snips_request(mut f, std.text.join(["SNIP_CAT_RENAME", "Projects", name.clone()], "\t"), "SNIP_CAT_ERR")
@@ -6416,8 +6423,11 @@ fn check_snips_editor(mut f: SnipsFixture) needs { std.sys.Fs, std.sys.Clock, Em
     let _ = snips_request(mut f, "SNIP_SAVE_INLINE\tNeighbor\tNeighbor\tNotes\tother\tplain", "EDITOR_SAVED")
     let _ = snips_request(mut f, "SNIP_SAVE_INLINE\tDraft\\\\A\t Neighbor \tNotes\t\tlost", "EDITOR_ERR")
     assert snips_request(mut f, "SNIP_GET_BODY\tDraft\\\\A", "SNIP_BODY") == fields
-    for name in ["aLl", "pinNed", "ClipBoard", "ARCHIVE", "tRaSh"] {
+    for name in [" iNbOx ", "aLl", "pinNed", "ClipBoard", "ARCHIVE", "tRaSh"] {
         let _ = snips_request(mut f, std.text.join(["SNIP_SAVE_INLINE", "Neighbor", "Neighbor", name.clone(), "", "lost"], "\t"), "EDITOR_ERR")
+        let _ = snips_request(mut f, std.text.join(["RENAMESNIP", "Neighbor", "Lost", name.clone(), ""], "\t"), "SHEET_SAVE_ERR")
+        let _ = snips_request(mut f, std.text.join(["RECAT_SNIP", "Neighbor", name.clone()], "\t"), "")
+        assert f.cfg.text_snippets[0].category == "Notes"
     }
     let edit = "SNIP_SAVE_INLINE\tDraft\\\\A\tBrief\tProjects\twork,team\t{{clipboard}} {{date}} {{time}}\\n{{who}} {{link}} {{who}}"
     assert snips_request(mut f, edit, "EDITOR_SAVED") == "Brief\tProjects"
@@ -6463,6 +6473,335 @@ fn check_snips_search(mut f: SnipsFixture) needs { std.sys.Fs, std.sys.Clock, Em
     assert snips_request(mut f, "VIEW\tsnippets\tAll\tZebra\t0", "VIEW").contains("S\tArchive\tarchive_clip\n")
 }
 
+test "inbox_normalizes_legacy_categories_and_deduplicates_chips" {
+    let cfg = sanitize_config(Config { snips_last_cat: "General", snips_default_tab: "inbox",
+        custom_snip_categories: ["Inbox", "general", "Clients", "clients", "Trash"],
+        text_snippets: [TextSnippet { title: "Blank", category: "", text: "A" },
+            TextSnippet { title: "Old inbox", category: "INBOX", text: "B" },
+            TextSnippet { title: "Other", category: "Research", text: "C" }] })
+    assert cfg.snips_default_tab == "inbox" && cfg.snips_last_cat == "Inbox"
+    assert ordered_snippet_indices(cfg, "General").len() == 2
+    assert search_text_snippets(cfg.text_snippets, "inbox").len() == 2
+    let chips = build_chips_payload(build_catalog([], PanelsData {}), cfg, ClipIndex {}, GifIndex {}, "snippets")
+    assert (try { chips.to_str()? } catch { std.Malformed { .. } => "" }) == "Inbox\nPinned\nClipboard\nAI Prompts\nCode\nWork\nNotes\nClients\nResearch\nAll\n"
+}
+
+test "inbox_keyboard_steps_preserve_hidden_slots_and_category_history" {
+    provide { std.sys.Host, EmoconHost } {
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            let f = SnipsFixture { cat: build_catalog([], PanelsData {}), cfg: sanitize_config(Config {
+                text_snippets: [TextSnippet { title: "A", category: "gEnErAl", text: "A" },
+                    TextSnippet { title: "B", category: "Work", text: "B" },
+                    TextSnippet { title: "C", category: "", text: "C" },
+                    TextSnippet { title: "D", category: "General", text: "D" }] }),
+                path: "/config.json", dir: "/clip", gif_dir: "/gifs" }
+            let _ = snips_request(mut f, "PIN\tsnippet\tD\t1", "PIN")
+            assert !step_text_snippet(mut f.cfg, "A", "Inbox", -1)
+            assert !step_text_snippet(mut f.cfg, "B", "Inbox", 1)
+            let _ = snips_request(mut f, "STEP_SNIP\tA\tInbox\t1", "STATUS")
+            assert snippet_title_order(load_config_from(f.path)) == ["C", "B", "A", "D"]
+            let _ = snips_request(mut f, "STEP_SNIP\tA\tInbox\t-1", "STATUS")
+            assert snippet_title_order(f.cfg) == ["A", "B", "C", "D"]
+            let _ = snips_request(mut f, "REORDER_SNIP\tC\tA\t0\tInbox", "STATUS")
+            assert snippet_title_order(f.cfg) == ["C", "B", "A", "D"]
+            let _ = snips_request(mut f, "UNDO", "STATUS")
+            assert snippet_title_order(f.cfg) == ["A", "B", "C", "D"]
+            let _ = snips_request(mut f, "REORDER_SNIP\tB\tA\t0\tInbox", "")
+            assert snippet_title_order(f.cfg) == ["A", "B", "C", "D"]
+            let _ = snips_request(mut f, "SNIP_CAT_ADD\tProjects", "SNIP_CAT_OK")
+            let _ = snips_request(mut f, "RECAT_SNIP\tA\tProjects", "STATUS")
+            let _ = snips_request(mut f, "SNIP_CAT_RENAME\tProjects\tClients", "SNIP_CAT_OK")
+            let _ = snips_request(mut f, "UNDO", "STATUS")
+            assert f.cfg.text_snippets[0].category == "General"
+            let _ = snips_request(mut f, "REDO", "STATUS")
+            assert f.cfg.text_snippets[0].category == "Clients"
+            let _ = snips_request(mut f, "RECAT_SNIP\tA\tNotes", "STATUS")
+            let _ = snips_request(mut f, "SNIP_CAT_DELETE\tClients", "SNIP_CAT_OK")
+            let _ = snips_request(mut f, "UNDO", "STATUS")
+            assert f.cfg.text_snippets[0].category == "General"
+            assert !snips_request(mut f, "CHIPS\tsnippets", "CHIPS").contains("Clients")
+        }
+    }
+}
+
+test "inbox_move_undo_redo_pins_order_and_stale_sources" {
+    provide { std.sys.Host, EmoconHost } {
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            let f = SnipsFixture { cat: build_catalog([], PanelsData {}), cfg: sanitize_config(Config { seeded_default_snippets: true }),
+                path: "/settings/config.json", dir: "/cache/clip", gif_dir: "/data/gifs" }
+            assert ingest_clip_text(f.dir, mut f.clips, "original", 25)
+            let id = f.clips.items[0].id.clone()
+            let _ = snips_request(mut f, std.text.join(["PIN", "clip", id.clone(), "1"], "\t"), "PIN")
+            assert ingest_clip_text(f.dir, mut f.clips, "later", 25)
+            let before = f.clips.items.clone()
+            let cmd = std.text.join(["CLIP_SAVE_SNIP", id.clone(), "File", "Work", "x", "1"], "\t")
+            let reserved = std.text.join(["CLIP_SAVE_SNIP", id.clone(), "File", " iNbOx ", "", "1"], "\t")
+            let _ = snips_request(mut f, reserved, "SHEET_SAVE_ERR")
+            assert f.clips.items == before && f.cfg.text_snippets.is_empty()
+            let _ = snips_request(mut f, cmd, "SHEET_SAVED")
+            assert f.clips.items.len() == 1 && is_pinned(load_config_from(f.path), "snippet", "File")
+            let _ = snips_request(mut f, "RENAMESNIP\tFile\tNew\tWork\tx", "SHEET_SAVED")
+            assert snips_request(mut f, "UNDO", "STATUS").contains("Undid move")
+            assert f.clips.items == before && read_clip_index_checked(f.dir).index.items == before
+            assert load_clip_text(f.dir, id) == "original" && f.cfg.text_snippets.is_empty()
+            assert !is_pinned(f.cfg, "snippet", "New") && f.cfg.snippet_trash.is_empty()
+            assert snips_request(mut f, "REDO", "STATUS").contains("Redid move")
+            assert load_clip_text(f.dir, id).is_empty() && is_pinned(f.cfg, "snippet", "New")
+            assert f.cfg.text_snippets[0].tags == ["x"]
+            let _ = snips_request(mut f, "UNDO", "STATUS")
+            let stale = f.clips.clone()
+            assert archive_clip_item(f.dir, mut f.clips, id, 55)
+            let _ = snips_request(mut f, cmd, "SHEET_SAVE_ERR")
+            f.clips = move stale
+            let _ = snips_request(mut f, cmd, "SHEET_SAVE_ERR")
+            f.clips = read_clip_index_checked(f.dir).index
+            assert snips_request(mut f, "REDO", "STATUS").contains("skipped")
+            assert f.cfg.text_snippets.is_empty() && f.clips.archive[0].id == id
+            assert delete_archived_clip_item(f.dir, mut f.clips, id)
+            let _ = snips_request(mut f, cmd, "SHEET_SAVE_ERR")
+            assert f.clips.trash[0].id == id && load_clip_text(f.dir, id) == "original"
+        }
+    }
+}
+
+test "inbox_filing_history_protects_recaptures_edits_and_shared_images" {
+    provide { std.sys.Host, EmoconHost } {
+        provide { std.sim.SimDisk(), std.sys.SimFs } {
+            let f = SnipsFixture { cat: build_catalog([], PanelsData {}), cfg: sanitize_config(Config { seeded_default_snippets: true }),
+                path: "/config.json", dir: "/clip", gif_dir: "/data/gifs" }
+            let _ = try { std.sys.write_text("/capture", "same body")? } catch { std.sys.IoError { .. } => { assert false; return } }
+            let _ = snips_request(mut f, "CLIP_INGEST_FILE\t/capture", "")
+            let id = f.clips.items[0].id.clone()
+            let cmd = std.text.join(["CLIP_SAVE_SNIP", id.clone(), "Note", "Notes", "", "1"], "\t")
+            let _ = snips_request(mut f, cmd, "SHEET_SAVED")
+            assert snips_request(mut f, "UNDO", "STATUS").contains("Undid move")
+            assert f.undo.redo.len() == 1
+            let _ = snips_request(mut f, "CLIP_INGEST_FILE\t/capture", "")
+            assert f.undo.redo.is_empty() && load_clip_text(f.dir, id) == "same body"
+            let _ = snips_request(mut f, cmd, "SHEET_SAVED")
+            assert update_text_snippet_body(mut f.cfg, "Note", "edited")
+            assert snips_request(mut f, "UNDO", "STATUS").contains("changed")
+            assert f.cfg.text_snippets[0].text == "edited" && f.clips.items.is_empty()
+
+            let png = make_minimal_png(16, 12, 8u8)
+            let _ = try { std.sys.Fs.write("/img.png", png)? } catch { std.sys.IoError { .. } => { assert false; return } }
+            assert ingest_clip_image_file(f.dir, mut f.clips, "/img.png", 16, 12, 25, MAX_CLIP_CACHE_BYTES)
+            let img = f.clips.items[0].id.clone()
+            let _ = snips_request(mut f, std.text.join(["CLIP_SAVE_SNIP", img.clone(), "Copy", "Work"], "\t"), "SHEET_SAVED")
+            let shared = f.cfg.text_snippets[0].text.clone()
+            let _ = snips_request(mut f, std.text.join(["CLIP_SAVE_SNIP", img.clone(), "Filed", "Code", "", "1"], "\t"), "SHEET_SAVED")
+            assert snips_request(mut f, "UNDO", "STATUS").contains("Undid move")
+            assert !has_snippet_title(f.cfg, "Filed") && has_snippet_title(f.cfg, "Copy")
+            assert is_image_path_referenced(load_config_from(f.path), shared) && f.cfg.pending_snippet_img_evictions.is_empty()
+            assert (try { std.sys.Fs.read(shared)? } catch { std.sys.IoError { .. } => [] }) == png
+            assert f.clips.items[0].id == img && f.clips.pending_evictions.is_empty()
+        }
+    }
+}
+
+test "inbox_move_survives_config_and_index_sync_failures" {
+    provide { std.sys.Host, EmoconHost } {
+        let saw_config = false
+        let saw_index = false
+        let saw_pre_publish = false
+        let saw_success = false
+        for n in 1..36 {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let f = SnipsFixture { cat: build_catalog([], PanelsData {}), cfg: sanitize_config(Config { seeded_default_snippets: true }),
+                    path: "/config/emocon/config.json", dir: "/clip", gif_dir: "/data/emocon/gifs" }
+                let png = make_minimal_png(16, 12, 9u8)
+                let _ = try { std.sys.Fs.write("/img.png", png)? } catch { std.sys.IoError { .. } => { assert false; return } }
+                assert ingest_clip_image_file(f.dir, mut f.clips, "/img.png", 16, 12, 25, MAX_CLIP_CACHE_BYTES)
+                let id = f.clips.items[0].id.clone()
+                let src = clip_media_path(f.dir, id, true)
+                let dst = clip_media_path(managed_snippets_dir(f.gif_dir, f.dir), id, true)
+                let cmd = std.text.join(["CLIP_SAVE_SNIP", id.clone(), "Move", "Code", "", "1"], "\t")
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: n, space: 0 })
+                let (kind, msg) = reply_to_str(handle_host_cmd(f.cat, mut f.cfg, mut f.clips, mut f.gifs, mut f.undo, f.path, f.dir, f.gif_dir, cmd))
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                let disk = read_clip_index_checked(f.dir)
+                assert disk.state is .Valid && disk.index.items == f.clips.items
+                assert disk.index.pending_evictions == f.clips.pending_evictions
+                assert has_snippet_title(load_config_from(f.path), "Move") == has_snippet_title(f.cfg, "Move")
+                if kind == "SHEET_SAVE_ERR" {
+                    assert f.cfg.text_snippets.is_empty() && f.undo.undo.is_empty() && !f.clips.items.is_empty()
+                    assert !(try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { .. } => true })
+                } else if msg.contains("Snippet sync failed") {
+                    saw_config = true
+                    assert !f.clips.items.is_empty() && has_snippet_title(f.cfg, "Move")
+                } else if msg.contains("could not be removed") {
+                    saw_pre_publish = true
+                    assert !f.clips.items.is_empty() && has_snippet_title(f.cfg, "Move")
+                } else if msg.contains("Clipboard sync failed") {
+                    saw_index = true
+                    assert f.clips.items.is_empty() && f.clips.pending_evictions == [clip_item_filename(id, true)]
+                    assert prune_orphan_clip_files(f.dir, f.clips) == 0
+                } else {
+                    assert kind == "SHEET_SAVED" && f.clips.items.is_empty()
+                    saw_success = true
+                }
+                if !f.clips.items.is_empty() || !f.clips.pending_evictions.is_empty() {
+                    assert (try { std.sys.Fs.read(src)? } catch { std.sys.IoError { .. } => [] }) == png
+                }
+                std.sim.Disk.crash(n)
+                let saved = has_snippet_title(load_config_from(f.path), "Move")
+                let kept = !read_clip_index_checked(f.dir).index.items.is_empty()
+                assert kept || saved
+                if kept { assert (try { std.sys.Fs.read(src)? } catch { std.sys.IoError { .. } => [] }) == png }
+                if saved { assert (try { std.sys.Fs.read(dst)? } catch { std.sys.IoError { .. } => [] }) == png }
+                if msg.contains("Clipboard sync failed") {
+                    assert saved
+                    let recovered = load_clip_index_checked(f.dir, true)
+                    assert recovered.state is .Valid
+                    assert !recovered.index.items.is_empty() || recovered.index.pending_evictions == [clip_item_filename(id, true)]
+                }
+            }
+        }
+        assert saw_config && saw_pre_publish && saw_index && saw_success
+    }
+}
+
+test "inbox_undo_never_retires_the_only_durable_image" {
+    provide { std.sys.Host, EmoconHost } {
+        let saw_index = false
+        let saw_config = false
+        let saw_success = false
+        for n in 1..64 {
+            provide { std.sim.SimDisk(), std.sys.SimFs } {
+                let f = SnipsFixture { cat: build_catalog([], PanelsData {}), cfg: sanitize_config(Config { seeded_default_snippets: true }),
+                    path: "/config/config.json", dir: "/clip", gif_dir: "/data/gifs" }
+                let png = make_minimal_png(16, 12, 10u8)
+                let _ = try { std.sys.Fs.write("/img.png", png)? } catch { std.sys.IoError { .. } => { assert false; return } }
+                assert ingest_clip_image_file(f.dir, mut f.clips, "/img.png", 16, 12, 25, MAX_CLIP_CACHE_BYTES)
+                let id = f.clips.items[0].id.clone()
+                let cache = clip_media_path(f.dir, id, true)
+                let cmd = std.text.join(["CLIP_SAVE_SNIP", id.clone(), "Move", "Code", "", "1"], "\t")
+                let _ = snips_request(mut f, cmd, "SHEET_SAVED")
+                let managed = f.cfg.text_snippets[0].text.clone()
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: n, space: 0 })
+                let msg = snips_request(mut f, "UNDO", "STATUS")
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                if msg.contains("Clipboard sync failed") {
+                    saw_index = true
+                    assert has_snippet_title(f.cfg, "Move") && !f.clips.items.is_empty()
+                } else if msg.contains("Snippet sync failed") {
+                    saw_config = true
+                    assert f.cfg.pending_snippet_img_evictions == [managed.clone()]
+                    assert (try { std.sys.Fs.read(managed)? } catch { std.sys.IoError { .. } => [] }) == png
+                } else if msg.contains("Undid move") {
+                    saw_success = true
+                    assert !has_snippet_title(f.cfg, "Move") && !f.clips.items.is_empty()
+                }
+                std.sim.Disk.crash(n)
+                let saved = has_snippet_title(load_config_from(f.path), "Move")
+                let restored = !read_clip_index_checked(f.dir).index.items.is_empty()
+                assert saved || restored
+                if saved { assert (try { std.sys.Fs.read(managed)? } catch { std.sys.IoError { .. } => [] }) == png }
+                if restored { assert (try { std.sys.Fs.read(cache)? } catch { std.sys.IoError { .. } => [] }) == png }
+            }
+        }
+        assert saw_index
+        assert saw_config
+        assert saw_success
+    }
+}
+
+test "snips_inbox_filing_and_durable_clip_moves" {
+    provide { std.sys.Host, EmoconHost } {
+        let root = std.path.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "emocon-inbox-")
+        root.push(std.json.encode(std.sys.Process.pid().to_u64()))
+        let f = SnipsFixture { cat: build_catalog([], PanelsData {}), cfg: sanitize_config(Config { seeded_default_snippets: true }),
+            path: std.path.join(root, "config.json"), dir: std.path.join(root, "clip"), gif_dir: std.path.join(root, "gifs") }
+        assert f.cfg.snips_last_cat == "Inbox"
+        assert sanitize_config(Config { snips_last_cat: "All", snips_default_tab: "all" }).snips_last_cat == "All"
+        assert sanitize_snippet_category(" iNbOx ", "General") == "General"
+        let inbox = "VIEW\tsnippets\tInbox\t\t0"
+        let all = "VIEW\tsnippets\tAll\t\t0"
+        let empty = snips_request(mut f, inbox, "VIEW")
+        assert empty.contains("S\tInbox\tsnippet\n") && !empty.contains("I\t")
+        let _ = snips_request(mut f, "SNIP_SAVE_INLINE\t\tUnfiled\tGeneral\t\tBody", "EDITOR_SAVED")
+        assert ingest_clip_text(f.dir, mut f.clips, "Filing sample", 25)
+        let id = f.clips.items[0].id.clone()
+        let before = snips_request(mut f, "VIEW\tsnippets\t\t\t0", "VIEW")
+        assert before == snips_request(mut f, inbox, "VIEW")
+        assert before.contains("Unfiled") && before.contains("S\tClipboard\tclip\n") && before.contains(id)
+        let _ = snips_request(mut f, "RECAT_SNIP\tUnfiled\tNotes", "STATUS")
+        assert !snips_request(mut f, inbox, "VIEW").contains("Unfiled")
+        assert snips_request(mut f, all, "VIEW").contains("Unfiled")
+        assert snips_request(mut f, "VIEW\tsnippets\tInbox\tUnfiled\t0", "VIEW").contains("Unfiled")
+        assert snips_request(mut f, "RECAT_SNIP\tUnfiled\tGeneral", "STATUS") == "Moved to Inbox ✓"
+        assert snips_request(mut f, inbox, "VIEW") == before
+
+        let cmd = std.text.join(["CLIP_SAVE_SNIP", id.clone(), "", "Work", "", "1"], "\t")
+        let path = f.path.clone()
+        f.path = std.path.join(path, "blocked")
+        let snapshot = std.json.encode(f.clips)
+        let _ = snips_request(mut f, cmd, "SHEET_SAVE_ERR")
+        assert std.json.encode(f.clips) == snapshot && std.json.encode(read_clip_index_checked(f.dir).index) == snapshot
+        assert load_clip_text(f.dir, id) == "Filing sample" && f.cfg.text_snippets.len() == 1
+        f.path = path.clone()
+        assert snips_request(mut f, cmd, "SHEET_SAVED") == "snippets\tMoved to Work ✓"
+        let saved = load_config_from(path)
+        assert saved.text_snippets.len() == 2 && saved.text_snippets[0].text == "Filing sample"
+        assert saved.text_snippets[0].category == "Work"
+        let disk = read_clip_index_checked(f.dir)
+        assert disk.state is .Valid && disk.index.items.is_empty() && disk.index.archive.is_empty()
+        assert disk.index.trash.is_empty() && disk.index.pending_evictions.is_empty()
+        assert !snips_request(mut f, inbox, "VIEW").contains("Filing sample")
+        assert !snips_request(mut f, "VIEW\tsnippets\tClipboard\t\t0", "VIEW").contains("I\t")
+        let flat = snips_request(mut f, all, "VIEW")
+        assert flat.contains("I\tsnippet\tFiling sample\t") && !flat.contains("I\tclip\t")
+        assert load_clip_text(f.dir, id).is_empty()
+        let _ = snips_request(mut f, cmd, "SHEET_SAVE_ERR")
+
+        let png = make_minimal_png(16, 12, 7u8)
+        let src = std.path.join(root, "fixture.png")
+        let _ = try { std.sys.Fs.write(src, png)? } catch { std.sys.IoError { .. } => { assert false; return } }
+        assert ingest_clip_image_file(f.dir, mut f.clips, src, 16, 12, 25, MAX_CLIP_CACHE_BYTES)
+        let img = f.clips.items[0].id.clone()
+        let cache = clip_media_path(f.dir, img, true)
+        let promote = std.text.join(["CLIP_SAVE_SNIP", img.clone(), "", "Code", "", "1"], "\t")
+        let original_dir = f.dir.clone()
+        f.dir = managed_snippets_dir(f.gif_dir, original_dir)
+        let _ = try {
+            std.sys.Fs.make_dir_all(f.dir)?
+            std.sys.Fs.write(clip_media_path(f.dir, img, true), png)?
+        } catch { std.sys.IoError { .. } => { assert false; return } }
+        assert snips_request(mut f, promote, "SHEET_SAVE_ERR").contains("overlap")
+        f.dir = move original_dir
+        f.path = std.path.join(path, "blocked")
+        let _ = snips_request(mut f, promote, "SHEET_SAVE_ERR")
+        assert f.clips.items[0].id == img && (try { std.sys.Fs.read(cache)? } catch { std.sys.IoError { .. } => [] }) == png
+        f.path = path.clone()
+        let _ = snips_request(mut f, promote, "SHEET_SAVED")
+        let image = load_config_from(path).text_snippets[0]
+        assert image.is_image && image.category == "Code" && image.text != cache
+        assert (try { std.sys.Fs.read(image.text)? } catch { std.sys.IoError { .. } => [] }) == png
+        assert !(try { std.sys.Fs.exists(cache)? } catch { std.sys.IoError { .. } => true })
+        assert f.clips.items.is_empty() && read_clip_index_checked(f.dir).index.items.is_empty()
+        assert snips_request(mut f, "UNDO", "STATUS").contains("Undid move")
+        assert f.clips.items[0].id == img && !is_image_path_referenced(load_config_from(path), image.text)
+        assert !(try { std.sys.Fs.exists(image.text)? } catch { std.sys.IoError { .. } => true })
+        assert (try { std.sys.Fs.read(cache)? } catch { std.sys.IoError { .. } => [] }) == png
+        assert snips_request(mut f, "REDO", "STATUS").contains("Redid move")
+        assert is_image_path_referenced(load_config_from(path), image.text)
+        assert (try { std.sys.Fs.read(image.text)? } catch { std.sys.IoError { .. } => [] }) == png
+        assert f.clips.pending_evictions.is_empty() && f.cfg.pending_snippet_img_evictions.is_empty()
+        assert !(try { std.sys.Fs.exists(cache)? } catch { std.sys.IoError { .. } => true })
+        assert ingest_clip_text(f.dir, mut f.clips, "Keep original", 25)
+        let copy = std.text.join(["CLIP_SAVE_SNIP", f.clips.items[0].id.clone(), "", "Code", "", "0"], "\t")
+        let _ = snips_request(mut f, copy, "SHEET_SAVED")
+        assert f.clips.items.len() == 1
+
+        // A damaged disk index must preserve both copies and report partial success.
+        let stale = std.text.join(["CLIP_SAVE_SNIP", f.clips.items[0].id.clone(), "Permanent", "Work", "", "1"], "\t")
+        let _ = try { std.sys.write_text(clip_index_path(f.dir), "{broken")? } catch { std.sys.IoError { .. } => { assert false; return } }
+        assert snips_request(mut f, stale, "SHEET_SAVED").contains("could not be removed")
+        assert has_snippet_title(load_config_from(path), "Permanent")
+        assert load_clip_text(f.dir, f.clips.items[0].id) == "Keep original"
+    }
+}
+
 test "snips_host_settings_editor_search_and_archive_round_trip" {
     provide { std.sys.Host, EmoconHost } {
         let cat = try { load_catalog("data")? } catch {
@@ -6478,11 +6817,11 @@ test "snips_host_settings_editor_search_and_archive_round_trip" {
         check_snips_setting(mut f, "clipboard_max_bytes", ["52428800", "104857600", "262144000", "524288000", "1073741824"])
         check_snips_setting(mut f, "clipboard_archive_days", ["0", "1", "3", "14", "30", "7"])
         check_snips_setting(mut f, "clipboard_archive_delete_days", ["0", "7", "14", "30", "90"])
-        check_snips_setting(mut f, "snips_default_tab", ["all", "clipboard", "last"])
+        check_snips_setting(mut f, "snips_default_tab", ["inbox", "all", "clipboard", "last"])
         check_snips_setting(mut f, "private_copy_hotkey_enabled", ["0", "1"])
         check_snips_editor(mut f)
 
-        let base = "All\nPinned\nClipboard\nAI Prompts\nCode\nWork\nNotes\nGeneral\nClients\n"
+        let base = "Inbox\nPinned\nClipboard\nAI Prompts\nCode\nWork\nNotes\nClients\nAll\n"
         assert snips_request(mut f, "CHIPS\tsnippets", "CHIPS") == base
         let body = "# Zebra\n**bold**"
         assert ingest_clip_text_archived(f.dir, mut f.clips, body, 1, 25, 0, 0, MAX_CLIP_CACHE_BYTES)
@@ -6521,7 +6860,7 @@ test "snips_host_settings_editor_search_and_archive_round_trip" {
         assert persisted.index.archive.is_empty() && persisted.index.trash[0].id == id
         base.push("Trash\n")
         assert snips_request(mut f, "CHIPS\tsnippets", "CHIPS") == base
-        assert snips_request(mut f, "SNIP_CAT_DELETE\tClients", "SNIP_CAT_OK") == "General"
+        assert snips_request(mut f, "SNIP_CAT_DELETE\tClients", "SNIP_CAT_OK") == "Inbox"
         let saved = load_config_from(f.path)
         assert saved.text_snippets[1].category == "General" && saved.custom_snip_categories.is_empty()
         assert !snips_request(mut f, "CHIPS\tsnippets", "CHIPS").contains("Clients")

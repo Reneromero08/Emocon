@@ -496,7 +496,7 @@ fn verify_snips_editor_ppm(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio 
             let r = raw[off].to_u64()
             let g = raw[off + 1].to_u64()
             let b = raw[off + 2].to_u64()
-            if y < 207 && x >= 180 && r > 130 && r > g + 45 && r > b + 35 { category += 1 }
+            if y < 207 && x < 90 && r > 130 && r > g + 45 && r > b + 35 { category += 1 }
             if y >= 336 && x < 110 && r > 100 && g > 100 && b > 100 { stats += 1 }
         }
     }
@@ -515,6 +515,43 @@ fn check_snips_geometry(label: str, g: WinGeom) -> bool needs { std.sys.Stdio } 
         return false
     }
     check_geom_ok(label, g)
+}
+
+// Confirm the actual scrolled row is visible. The window can stay at 360px
+// even when its horizontal scroller clips a setting off the right edge.
+fn verify_snips_tab_setting(wid: str, tmp: str, snap_dir: str) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let g = get_win_geom(wid)
+    if !check_snips_geometry("SnipsDefaultTab", g) { return false }
+    let scroll = "xdotool mousemove --window "
+    scroll.push(wid)
+    scroll.push(" 170 285 click --repeat 20 --delay 45 5")
+    let _ = run_sh(scroll)
+    sleep_ms(400)
+    let path = std.path.join(tmp, ".config/emocon/config.json")
+    let choices: Vec<(i64, str)> = [(141, "inbox"), (219, "all"), (297, "clipboard"), (62, "last")]
+    for pair in choices {
+        click_at(g.x + pair.0, g.y + 320, "1")
+        sleep_ms(250)
+        if load_config_from(path).snips_default_tab != pair.1 {
+            let msg = "FAIL: Snips default tab did not select "
+            msg.push(pair.1); print_err(msg)
+            return false
+        }
+        if pair.1 == "inbox" && !snap_dir.is_empty() {
+            capture_png(wid, std.path.join(snap_dir, "ui_snips_default_tab.png"))
+        }
+    }
+    true
+}
+
+fn drag_clip_to_chip(wid: str, x: i64) needs { std.sys.Process, std.sys.Clock } {
+    // Cross GTK's drag threshold on the first image grip, then enter the chip.
+    let target = i64_str(x)
+    let cmd = std.text.join(["xdotool mousemove --window", wid.clone(), "34 300 sleep .1 mousedown 1 sleep .1 mousemove --window",
+        wid.clone(), "54 230 sleep .16 mousemove --window", wid.clone(), "110 148 sleep .1 mousemove --window",
+        wid.clone(), target.clone(), "85 sleep .18 mousemove --window", wid.clone(), target, "83 sleep .25 mouseup 1"], " ")
+    let _ = run_sh(cmd)
+    sleep_ms(400)
 }
 
 // The middle of both text views should contain several wrapped rows of W's.
@@ -577,8 +614,8 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Clock, std.sys.Fs, s
         ["review", "audit"],
     )
     // Snips are prepended. Keep an image first and an unbroken line second.
-    add_text_snippet(mut cfg, std.text.repeat("Long title ", 10), std.text.repeat("W", 400), "Notes", ["long"])
-    add_image_snippet(mut cfg, "Brand Card", snip_png, 160, 90, "Images", ["logo", "fixture"])
+    add_text_snippet(mut cfg, std.text.repeat("Long title ", 10), std.text.repeat("W", 400), "General", ["long"])
+    add_image_snippet(mut cfg, "Brand Card", snip_png, 160, 90, "General", ["logo", "fixture"])
     add_text_snippet(mut cfg, "Old Prompt", "Temporary trashed prompt body", "Work", ["old"])
     let _ = trash_text_snippet(mut cfg, "Old Prompt")
     let _ = try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => return false }
@@ -768,7 +805,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
     }
 
     if ok {
-        // The + Add pill sits at the right edge of the All Snips header.
+        // The + Add pill sits at the right edge of the Inbox header.
         let picker = get_win_geom(wid)
         click_at(picker.x + 320, picker.y + 168, "1")
         sleep_ms(300)
@@ -789,15 +826,15 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         if !verify_snips_editor_ppm(editor_ppm) { ok = false }
         let _ = run_sh("xdotool key ctrl+a BackSpace")
         sleep_ms(120)
-        // Invalid + New input keeps focus. Re-selecting Notes (case-insensitive)
+        // Invalid + New input keeps focus. Re-selecting General (the Inbox pill)
         // restores the initial value, so Escape should leave without confirmation.
         click_at(picker.x + 320, picker.y + 184, "1")
         sleep_ms(160)
-        let _ = run_sh("xdotool type --delay 25 pINned && xdotool key Return")
+        let _ = run_sh("xdotool type --delay 25 iNbOx && xdotool key Return")
         sleep_ms(180)
         if !check_snips_geometry("SnipsNewCategory", get_win_geom(wid)) { ok = false }
         if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snips_category.png")) }
-        let _ = run_sh("xdotool key ctrl+a && xdotool type --delay 25 notes && xdotool key Return")
+        let _ = run_sh("xdotool key ctrl+a && xdotool type --delay 25 general && xdotool key Return")
         sleep_ms(180)
         let _ = run_sh("xdotool key Escape")
         sleep_ms(300)
@@ -868,11 +905,15 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
             sp.push("/ui_sheet_snippet.png")
             capture_png(wid, sp)
         }
-        // Dismiss sheet with Escape -> window MUST remain open!
-        let _ = run_sh("xdotool key Escape")
+        // Select a real category, switch back to the Inbox pill and submit.
+        // A literal Inbox on the wire would leave the sheet open.
+        click_at(g.x + 160, g.y + 305, "1")
+        click_at(g.x + 37, g.y + 305, "1")
+        click_at(g.x + 321, g.y + 338, "1")
         sleep_ms(250)
-        if find_wid_for_pid(child_pid, 5).is_empty() {
-            print_err("FAIL: SnippetSheet did not open (Escape closed window instead of dismissing sheet)")
+        let saved = load_config_from(std.path.join(tmp, ".config/emocon/config.json"))
+        if saved.text_snippets.is_empty() || saved.text_snippets[0].category != "General" {
+            print_err("FAIL: SnippetSheet did not save Inbox as General")
             ok = false
         }
         // Live Ctrl+Shift+Down keyboard reorder + Ctrl+Z undo persisted to config.json!
@@ -917,7 +958,18 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                     print_err("FAIL: Ctrl+Z did not undo snippet keyboard reorder")
                     ok = false
                 } else {
-                    print_out("ok: Snips Ctrl+Shift+Down reorder & Ctrl+Z undo persisted cleanly")
+                    // Move the same card twice. The second step must follow its
+                    // new position rather than the old numeric selection.
+                    let _ = run_sh("xdotool key alt+Down")
+                    sleep_ms(300)
+                    let down = load_config_from(cfg_p)
+                    let _ = run_sh("xdotool key alt+Up")
+                    sleep_ms(300)
+                    let up = load_config_from(cfg_p)
+                    if down.text_snippets.len() < 2 || down.text_snippets[1].title != before_t0 || up.text_snippets != before_cfg.text_snippets {
+                        print_err("FAIL: Inbox Alt+Down/Up did not follow the selected card")
+                        ok = false
+                    } else { print_out("ok: Inbox Ctrl+Shift+Down, Ctrl+Z and Alt+Down/Up") }
                 }
             }
         }
@@ -945,11 +997,16 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         }
     }
     if ok {
-        // Switch Snippets chip: All -> Clipboard
+        // Inbox -> Pinned -> Clipboard
+        let cfg_path = std.path.join(tmp, ".config/emocon/config.json")
+        let _ = run_sh("xdotool key ctrl+shift+Right")
+        sleep_ms(300)
+        if load_config_from(cfg_path).snips_last_cat != "Pinned" || !check_snips_geometry("Pinned", get_win_geom(wid)) { ok = false }
+        if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snippets_pinned.png")) }
         let _ = run_sh("xdotool key ctrl+shift+Right")
         sleep_ms(260)
         let gc = get_win_geom(wid)
-        if !check_geom_ok("SnippetsClipboard", gc) {
+        if load_config_from(cfg_path).snips_last_cat != "Clipboard" || !check_snips_geometry("SnippetsClipboard", gc) {
             ok = false
         }
         if !snap_dir.is_empty() {
@@ -977,31 +1034,40 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 ok = false
             }
         }
+        if ok {
+            let dir = std.path.join(tmp, ".cache/emocon/clip")
+            let clips = read_clip_index_checked(dir).index
+            let snips = load_config_from(cfg_path).text_snippets
+            drag_clip_to_chip(wid, 60)
+            if read_clip_index_checked(dir).index.items != clips.items || load_config_from(cfg_path).text_snippets != snips {
+                print_err("FAIL: dropping a clip on Inbox changed storage")
+                ok = false
+            }
+            drag_clip_to_chip(wid, 238)
+            let filed = load_config_from(cfg_path).text_snippets
+            if filed.len() != snips.len() + 1 || !filed[0].is_image || filed[0].category != "AI Prompts"
+                || read_clip_index_checked(dir).index.items.len() + 1 != clips.items.len() {
+                print_err("FAIL: drag from Clipboard to AI Prompts did not file the image")
+                ok = false
+            } else {
+                let _ = run_sh("xdotool key ctrl+z")
+                sleep_ms(400)
+                if read_clip_index_checked(dir).index.items != clips.items || load_config_from(cfg_path).text_snippets != snips {
+                    print_err("FAIL: undo did not return the filed image to Clipboard")
+                    ok = false
+                }
+            }
+        }
     }
 
     if ok {
-        // Switch Snippets chip: Clipboard -> Trash
-        let _ = run_sh("xdotool key ctrl+shift+Right")
-        sleep_ms(260)
-        let gt = get_win_geom(wid)
-        if !check_geom_ok("SnippetsTrash", gt) {
-            ok = false
-        }
-        if !snap_dir.is_empty() {
-            let tp = snap_dir.clone()
-            tp.push("/ui_snippets_trash.png")
-            capture_png(wid, tp)
-        }
-    }
-
-    if ok {
-        // GTK keeps the two drag targets after All. From Trash, advance to Pinned then Archive.
         let cfg_path = std.path.join(tmp, ".config/emocon/config.json")
-        let chips: Vec<str> = ["Pinned", "Archive"]
+        let chips: Vec<str> = ["AI Prompts", "Code", "Work", "Notes", "All", "Archive", "Trash", "Inbox"]
         for chip in chips {
             let _ = run_sh("xdotool key ctrl+shift+Right")
             sleep_ms(300)
-            if load_config_from(cfg_path).snips_last_cat != chip {
+            let remembered = if chip == "Trash" { "Archive" } else { chip }
+            if load_config_from(cfg_path).snips_last_cat != remembered {
                 let msg = "FAIL: expected selected Snips chip "
                 msg.push(chip); print_err(msg)
                 ok = false
@@ -1013,9 +1079,6 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                 capture_png(wid, std.path.join(snap_dir, name))
             }
         }
-        // Return to All for subsequent scenarios that reopen Snips.
-        let _ = run_sh("xdotool key ctrl+shift+Left ctrl+shift+Left ctrl+shift+Left ctrl+shift+Left")
-        sleep_ms(300)
     }
 
     // 3. Emoji Sub-menu switch (People) + right-click Emoji action sheet
@@ -1103,6 +1166,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
                     ok = false
                     break
                 }
+                if sname == "SettingsMedia" && !verify_snips_tab_setting(wid, tmp, snap_dir) { ok = false; break }
             }
             if ok && !snap_dir.is_empty() {
                 let scp = snap_dir.clone()

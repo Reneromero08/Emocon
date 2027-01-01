@@ -87,8 +87,9 @@ static const SnipsChoice DELETE_DAYS[] = {
     {"7d", "7"}, {"14d", "14"}, {"30d", "30"}, {"90d", "90"}, {"Off", "0"}
 };
 static const SnipsChoice SNIPS_TABS[] = {
-    {"Last", "last"}, {"All", "all"}, {"Clip", "clipboard"}
+    {"Last", "last"}, {"Inbox", "inbox"}, {"All", "all"}, {"Clip", "clipboard"}
 };
+G_STATIC_ASSERT(G_N_ELEMENTS(SNIPS_TABS) == G_N_ELEMENTS(((AppCtx *)0)->snips_tab_btns));
 
 static void sync_snips_choices(AppCtx *ctx, GtkWidget **buttons, const SnipsChoice *choices,
                                size_t count, uint64_t number, const char *tab) {

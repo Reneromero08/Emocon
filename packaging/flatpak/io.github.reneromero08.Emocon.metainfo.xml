@@ -44,6 +44,7 @@
     <release version="2.2.0" date="2027-01-01">
       <description>
         <ul>
+          <li>Start in Inbox with unfiled notes and active clips. Drag a clip to a category to move it into saved snips. Browse all snips and active clips in All on the right.</li>
           <li>Write and preview notes in Snips, organize them with custom tabs and tags, and fill in reusable templates.</li>
           <li>Manage clipboard history with a configurable Archive, pause capture, or skip a single copy with Private Copy on Linux.</li>
           <li>Fix text insertion in XWayland apps when GNOME uses a single keyboard layout and IBus reports no global engine.</li>

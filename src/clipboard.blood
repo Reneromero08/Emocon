@@ -846,24 +846,70 @@ fn prepare_clip_update(dir: str, mut idx: ClipIndex) -> bool needs { std.sys.Fs 
 }
 
 fn publish_clip_update(dir: str, mut idx: ClipIndex, move next: ClipIndex, new_payload: str) -> bool needs { std.sys.Fs } {
-    match write_clip_index_staged(dir, next) {
+    publish_clip_update_staged(dir, mut idx, move next, new_payload) != .FailedBeforePublish
+}
+
+fn publish_clip_update_staged(dir: str, mut idx: ClipIndex, move next: ClipIndex, new_payload: str) -> AtomicWriteOutcome needs { std.sys.Fs } {
+    let outcome = write_clip_index_staged(dir, next)
+    match outcome {
         .Committed => {
             idx = move next
             retire_clip_pending_evictions(dir, mut idx)
-            true
         },
         .FailedBeforePublish => {
             if !new_payload.is_empty() {
                 let _ = try { std.sys.Fs.remove(new_payload)? } catch { std.sys.IoError { .. } => () }
             }
-            false
         },
         .PublishedSyncDirFailed => {
             // Both generations must remain recoverable until a durable commit.
             idx = move next
-            true
         },
     }
+    outcome
+}
+
+// Only called after the permanent snippet has committed. Recheck the disk
+// generation so a stale drag cannot remove an archived or trashed payload.
+fn retire_promoted_clip(dir: str, mut idx: ClipIndex, clip: ClipItem, saved: Vec<u8>) -> AtomicWriteOutcome needs { std.sys.Fs } {
+    let disk = read_clip_index_checked(dir)
+    if !(disk.state is .Valid) || !(check_unindexed_clip_payloads(dir, disk.index) is .Some(false)) {
+        return .FailedBeforePublish
+    }
+    let next = move disk.index
+    let active = for it in next.items { if it == clip { break true } } else { false }
+    let current = try { std.sys.Fs.read(clip_media_path(dir, clip.id, clip.is_image))? } catch { std.sys.IoError { .. } => [] }
+    if !active || current != saved {
+        idx = move next
+        return .FailedBeforePublish
+    }
+    next.items = without_clip_id(next.items, clip.id)
+    merge_clip_pending_evictions(mut next, [clip_item_filename(clip.id, clip.is_image)])
+    publish_clip_update_staged(dir, mut idx, move next, "")
+}
+
+// Undo may restore the original row, never replace a later capture or evict
+// an unrelated item to make room. The caller keeps the snip until commit.
+fn restore_filed_clip(dir: str, mut idx: ClipIndex, cfg: Config, row: ClipItem,
+    position: u64, raw: Vec<u8>) -> AtomicWriteOutcome needs { std.sys.Fs } {
+    let disk = ClipIndex {}
+    if !prepare_clip_update(dir, mut disk) || is_clip_active_or_trashed(disk, row.id)
+        || fnv1a_hex(raw.view_of()) != row.id || row.bytes != raw.len() || !prepare_durable_dir(dir) {
+        return .FailedBeforePublish
+    }
+    let next = disk.clone()
+    let items: Vec<ClipItem> = []
+    for it in next.items {
+        if items.len() == position { items.push(row.clone()) }
+        items.push(it.clone())
+    }
+    if position >= next.items.len() { items.push(row.clone()) }
+    next.items = move items
+    if apply_archive_policy(mut next, ClipPolicy { now: 0, limit: cfg.clipboard_limit, budget: cfg.clipboard_max_bytes }) {
+        return .FailedBeforePublish
+    }
+    let created = stage_clip_payload(dir, disk, raw, row) ?? return .FailedBeforePublish
+    publish_clip_update_staged(dir, mut idx, move next, created)
 }
 
 fn without_clip_id(rows: Vec<ClipItem>, id: str) -> Vec<ClipItem> {

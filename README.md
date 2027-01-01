@@ -136,9 +136,12 @@ Experimental builds are attached to [**GitHub Releases**](https://github.com/Ren
 ### Snips & Clipboard
 
 - **Note / Snip Editor** — Add a note or edit a saved text snip in place. For active clipboard text, choose **Open as Note** to keep the original text or **Clean Note** to strip Markdown. Select **+ New** to create a category, then press `Enter` or save the note. `Ctrl+S` saves. If you try to leave with unsaved changes, choose **Discard** to leave or press `Esc` to keep editing. Renaming a snip to an existing title leaves the draft open.
-- **Tabs** — Upgrading maps **Prompts** to **AI Prompts** and **Saved** to **General** once. Use **+** to add a distinct name under 128 UTF-8 bytes. **All**, **Pinned**, **Clipboard**, **Archive** and **Trash** are reserved regardless of capitalization. Right-click a custom tab to rename or delete it. Deleting it moves its snips to **General**. **Settings → GIFs & Clips → Snips default tab** offers **Last** (skips Trash), **All** or **Clip** (Clipboard).
-- **Drag and drop** — Drop a snip on a category to move it, or a clipboard item to save it as a snip. Both accept **Pinned** and **Trash** as destinations. Drop an active clipboard item on **Archive** to set it aside. Manual archiving removes its pin.
-- **Search and badges** — Combine words with `#tag`, `is:img`, `is:pinned`, `is:archived`, `is:url` or `is:code`. Cards show details such as **URL**, **Code**, line count, image dimensions and relative age.
+- **Inbox** opens first on a fresh install or an upgrade from v2.1.2. It shows unfiled snips and active clipboard items. Browse every saved snip and active clip in **All**, just after **+** on the right. **Archive** appears when it has content. **Trash** appears for deleted items or pending file cleanup.
+- **Filing** — Drag active clipboard text or an image onto **AI Prompts**, **Code**, **Work**, **Notes** or a custom tab. The clip becomes a permanent snip, keeps its star and leaves Clipboard and Inbox. Press `Ctrl+Z` to restore the original clip and remove the unchanged snip, or `Ctrl+Y` to file it again. To keep both copies, save from the clip’s sheet.
+- **Unfiling** — Drag a saved snip to **Inbox** or choose **Inbox** in the editor or action sheet. Dropping a clip on Inbox does nothing.
+- **Tabs** — Use **+** to add a distinct name under 128 UTF-8 bytes. **Inbox**, **Pinned**, **Clipboard**, **All**, **Archive** and **Trash** are reserved regardless of capitalization. Right-click a custom tab to rename or delete it. Deleting it returns its snips to Inbox. Older **Prompts** become **AI Prompts** and **Saved** becomes **General**, shown in Inbox. Choose **Last** (skips Trash), **Inbox**, **All** or **Clip** under **Settings → GIFs & Clips → Snips default tab**.
+- **Other drops** — Use **Pinned** to star a snip or clip. When visible, **Trash** accepts both and **Archive** accepts active clips. Manual archiving removes the pin.
+- **Search and badges** — Search from any tab covers saved snips, active clips and Archive. Combine words with `#tag`, `is:img`, `is:pinned`, `is:archived`, `is:url` or `is:code`. Cards show details such as **URL**, **Code**, line count, image dimensions and relative age.
 - **Templates** — Save `Hi {{_name_}}, here’s the update for {{date}} at {{time}} — {{clipboard}}`. Picking it asks for `_name_` once. The local date, time and current clipboard text are built in. Names are trimmed, case-insensitive and accept up to 48 ASCII letters, digits, spaces, hyphens or underscores. Emocon reports an error if a template needs more than 12 distinct custom fields or expands beyond 1 MiB. Built-ins don’t count toward the 12.
 - **Paste clean** — Clean paste strips Markdown from the template before filling in the answers. For `# **Hello** {{first_name}} {{last_name}}`, entering `**Sam**` and `Lee` produces `Hello **Sam** Lee`. Underscores in names survive, and answers containing Markdown or more `{{placeholders}}` stay literal.
 - **Private Copy** — With Emocon running, use `Super+Shift+C` on GNOME or `emocon --private-copy` on Linux. The GNOME Wayland bridge sends `Ctrl+Shift+C` in recognized terminals and `Ctrl+C` elsewhere. If you see *Private copy armed*, copy manually within five seconds. Emocon skips the next clipboard offer with content and all follow-ups for 500 ms, including a second independent copy. Other clipboard managers can still see the copy. For longer breaks, click **Pause** once for ten minutes, again for the rest of the session and a third time to resume.
@@ -161,11 +164,11 @@ Experimental builds are attached to [**GitHub Releases**](https://github.com/Ren
 | `Ctrl+Arrows` / `Up` `Down` | Move grid selection while keeping search focused |
 | `Ctrl+1..5` / `Ctrl+Tab` | Switch between **Emoji / Kaomoji / Symbols / GIFs / Snips** |
 | `Ctrl+Shift+←` / `→` | Switch category, sub-menu chip, or Settings tab |
-| `Ctrl+Shift+↑` / `↓` | Reorder selected snip up or down within its group |
-| `Ctrl+Z` / `Ctrl+Y` | Undo or redo supported actions such as snip reordering and moving items to Trash |
+| `Ctrl+Shift+↑` / `↓` or `Alt+↑` / `↓` | Reorder the selected snip within its visible pin group |
+| `Ctrl+Z` / `Ctrl+Y` | Undo or redo supported actions such as filing clips, reordering snips and moving items to Trash |
 | `Ctrl+/` | Jump straight to the **Shortcuts** tab in Settings |
 | `Right-click` | Open docked Action Sheet (Pin, skin tone, tags, reorder, metadata, GIF actions) |
-| Drag snip or clip | Move or save to a category, pin, or trash. Only clips can be archived |
+| Drag snip or clip | File as a snip, pin or trash. Only clips can be archived |
 | Drag or drop a GIF | Drag a saved file to a compatible app or drop `.gif` files onto Emocon to import |
 | `Esc` | Unwinds Action Sheet → Settings → clear search → exit search → hide |
 | `Super+.` / `Super+;` / `Super+V` | Toggle Emocon or jump to Snips & Clipboard on GNOME *(Windows: `Win+Shift+.`)* |

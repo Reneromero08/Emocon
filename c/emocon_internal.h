@@ -253,7 +253,7 @@ typedef struct {
     GtkWidget *clip_budget_btns[5];
     GtkWidget *clip_arch_days_btns[6];
     GtkWidget *clip_arch_del_btns[5];
-    GtkWidget *snips_tab_btns[3];
+    GtkWidget *snips_tab_btns[4];
     GtkWidget *sw_bg;
     GtkWidget *sw_autostart;
     GtkWidget *sw_clipboard;
@@ -325,7 +325,7 @@ typedef struct {
     uint64_t clipboard_max_bytes; /* 262144000 */
     uint64_t clipboard_archive_days; /* 7, 0 = never */
     uint64_t clipboard_archive_delete_days; /* 30, 0 = never */
-    char snips_default_tab[16]; /* last, all, clipboard */
+    char snips_default_tab[16]; /* last, inbox, all, clipboard */
     char snips_last_cat[128];
     bool clip_paused;
     gint64 clip_pause_until_us; /* monotonic, 0 = indefinite while paused */
@@ -416,6 +416,8 @@ void emocon_pick_snip(AppCtx *ctx, const char *title, const char *body, bool sho
 bool emocon_skip_clipboard_change(AppCtx *ctx, bool local, bool has_formats, gint64 now);
 void emocon_cancel_clip_reads(AppCtx *ctx);
 bool emocon_is_snip_category(const char *name);
+const char *emocon_new_snip_category(AppCtx *ctx);
+void emocon_reveal_active_pill(GtkWidget *pill);
 void emocon_remember_snips_tab(AppCtx *ctx, const char *cat);
 void emocon_deliver_text_for_target(AppCtx *ctx, const char *chars, bool should_close, bool has_preset_token, uint64_t preset_token);
 void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex);

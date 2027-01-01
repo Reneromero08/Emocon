@@ -53,7 +53,7 @@ pub struct Config {
     pub clipboard_archive_delete_days: u64 = 30
     pub custom_snip_categories: Vec<str> = []
     pub snips_default_tab: str = "last"
-    pub snips_last_cat: str = "All"
+    pub snips_last_cat: str = "Inbox"
     pub snips_tabs_migrated: bool = false
     pub private_copy_hotkey_enabled: bool = true
     pub private_copy_hotkey_synced: bool = false
@@ -94,19 +94,21 @@ pub fn should_close_after_pick(close_on_pick: bool, close_on_enter: bool, via_en
 
 fn virtual_snip_tab(raw: str) -> bool {
     let key = ascii_lower(raw.trim())
-    key == "all" || key == "pinned" || key == "clipboard" || key == "archive" || key == "trash"
+    key == "inbox" || key == "all" || key == "pinned" || key == "clipboard" || key == "archive" || key == "trash"
 }
 
 pub fn sanitize_snippet_category(raw: str, fallback: str) -> str {
     let name = raw.trim()
     if name.is_empty() || virtual_snip_tab(name) { return fallback.clone() }
+    if ascii_lower(name) == "general" { return "General" }
     name
 }
 
 fn remembered_snips_tab(raw: str) -> str {
     let name = raw.trim()
     let key = ascii_lower(name)
-    if name.is_empty() || key == "trash" || key == "all" { return "All" }
+    if name.is_empty() || key == "trash" || key == "general" || key == "inbox" { return "Inbox" }
+    if key == "all" { return "All" }
     if key == "clipboard" { return "Clipboard" }
     if key == "pinned" { return "Pinned" }
     if key == "archive" { return "Archive" }
@@ -121,7 +123,8 @@ fn clean_snip_categories(rows: Vec<TextSnippet>, migrate: bool) -> Vec<TextSnipp
     let out: Vec<TextSnippet> = []
     for sn in rows {
         let row = sn.clone()
-        let name = sanitize_snippet_category(sn.category, if sn.is_image { "Images" } else { "General" })
+        let name = if sn.category.trim().is_empty() || ascii_lower(sn.category.trim()) == "inbox" { "General" }
+            else { sanitize_snippet_category(sn.category, if sn.is_image { "Images" } else { "General" }) }
         row.category = if migrate { migrated_category(name) } else { name }
         out.push(move row)
     }
@@ -181,7 +184,7 @@ fn replace_snip_category(mut cfg: Config, key: str, target: str) -> bool {
     cfg.custom_snip_categories = move cats
     cfg.text_snippets = recategorize_rows(cfg.text_snippets, key, target)
     cfg.snippet_trash = recategorize_rows(cfg.snippet_trash, key, target)
-    if ascii_lower(cfg.snips_last_cat) == key { cfg.snips_last_cat = target.clone() }
+    if ascii_lower(cfg.snips_last_cat) == key { cfg.snips_last_cat = remembered_snips_tab(target) }
     true
 }
 
@@ -219,10 +222,9 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     if retention != 0 && retention != 7 && retention != 14 && retention != 30 && retention != 90 {
         cfg.clipboard_archive_delete_days = 30
     }
-    if cfg.snips_default_tab != "last" && cfg.snips_default_tab != "all" && cfg.snips_default_tab != "clipboard" {
+    if cfg.snips_default_tab != "last" && cfg.snips_default_tab != "inbox" && cfg.snips_default_tab != "all" && cfg.snips_default_tab != "clipboard" {
         cfg.snips_default_tab = "last"
     }
-    cfg.snips_last_cat = remembered_snips_tab(cfg.snips_last_cat)
     let cats: Vec<str> = []
     let seen_cats: Set<str> = Set.new()
     for raw in cfg.custom_snip_categories {
@@ -327,8 +329,14 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     cfg.snippet_trash = clean_snip_categories(cfg.snippet_trash, !cfg.snips_tabs_migrated)
     if !cfg.snips_tabs_migrated {
         cfg.snips_last_cat = migrated_category(cfg.snips_last_cat)
+        // Older profiles have no remembered tab, or the old implicit All.
+        // Keep an explicit default and subsequent Last selections intact.
+        if cfg.snips_default_tab == "last" && ascii_lower(cfg.snips_last_cat.trim()) == "all" {
+            cfg.snips_last_cat = "Inbox"
+        }
         cfg.snips_tabs_migrated = true
     }
+    cfg.snips_last_cat = remembered_snips_tab(cfg.snips_last_cat)
     let clean_tones: Map<str, u64> = Map.new()
     for k in cfg.emoji_tones.keys_view() {
         if cfg.emoji_tones.lookup(k) is .Some(t) {
@@ -521,6 +529,10 @@ pub fn save_config_to(cfg: Config, p: str) needs { std.sys.Fs } fails { std.sys.
     if !parent_dir.is_empty() {
         std.sys.Fs.make_dir_all(parent_dir)?
     }
+    std.sys.write_text(p, config_file_text(cfg))?
+}
+
+fn config_file_text(cfg: Config) -> str {
     let clean = sanitize_config(move cfg.clone())
     let raw = std.json.encode(clean)
     let pretty = try { std.json.format_pretty(raw)? } catch {
@@ -528,7 +540,31 @@ pub fn save_config_to(cfg: Config, p: str) needs { std.sys.Fs } fails { std.sys.
     }
     let out = pretty
     out.push("\n")
-    std.sys.write_text(p, out)?
+    out
+}
+
+// AtomicFile syncs the file and its containing directory. Also persist
+// directory entries created on first use before retiring a source elsewhere.
+fn prepare_durable_dir(dir: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return true }
+    let parent = try { std.path.parent(dir)? } catch { std.NotFound { .. } => "." }
+    if !parent.is_empty() && parent != dir {
+        let exists = try { std.sys.Fs.exists(parent)? } catch { std.sys.IoError { .. } => return false }
+        if !exists && !prepare_durable_dir(parent) { return false }
+    }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        if !parent.is_empty() && parent != dir {
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(parent))?
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+fn save_config_staged(cfg: Config, path: str) -> AtomicWriteOutcome needs { std.sys.Fs } {
+    let parent = try { std.path.parent(path)? } catch { std.NotFound { .. } => "" }
+    if !prepare_durable_dir(parent) { return .FailedBeforePublish }
+    write_atomic_text_staged(path, config_file_text(cfg))
 }
 
 pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
@@ -574,11 +610,15 @@ pub enum AtomicWriteOutcome {
 }
 
 pub fn write_atomic_text_staged(path: str, content: str) -> AtomicWriteOutcome needs { std.sys.Fs } {
+    write_atomic_bytes_staged(path, std.bytes.of_str(content))
+}
+
+fn write_atomic_bytes_staged(path: str, content: Vec<u8>) -> AtomicWriteOutcome needs { std.sys.Fs } {
     let af = try { std.sys.AtomicFile.create(path, 0o600u32)? } catch {
         std.sys.IoError { .. } => return .FailedBeforePublish,
     }
     let write_ok = try {
-        std.sys.AtomicFile.write_all(af, std.bytes.of_str(content))?
+        std.sys.AtomicFile.write_all(af, content)?
         true
     } catch {
         std.sys.IoError { .. } => false,
@@ -1362,18 +1402,14 @@ fn update_snippet_fields(mut cfg: Config, old_title: str, new_title: str, catego
 pub fn ordered_snippet_indices(cfg: Config, filter_cat: str) -> Vec<u64> {
     let out: Vec<u64> = []
     let key = ascii_lower(filter_cat)
+    if key == "inbox" { key = "general" }
+    let unpinned: Vec<u64> = []
     for i in 0..cfg.text_snippets.len() {
         let sn = cfg.text_snippets[i]
-        if (filter_cat.is_empty() || ascii_lower(sn.category) == key) && is_pinned(cfg, "snippet", sn.title) {
-            out.push(i)
-        }
+        if !key.is_empty() && ascii_lower(sn.category) != key && !(key == "general" && sn.category.is_empty()) { continue }
+        if is_pinned(cfg, "snippet", sn.title) { out.push(i) } else { unpinned.push(i) }
     }
-    for i in 0..cfg.text_snippets.len() {
-        let sn = cfg.text_snippets[i]
-        if (filter_cat.is_empty() || ascii_lower(sn.category) == key) && !is_pinned(cfg, "snippet", sn.title) {
-            out.push(i)
-        }
-    }
+    for i in unpinned { out.push(i) }
     out
 }
 
@@ -1417,90 +1453,48 @@ pub fn apply_snippet_title_order(mut cfg: Config, order: Vec<str>) -> bool {
     changed
 }
 
+// Move only through visible slots in the same pin group. Removing and
+// reinserting a row would also change the positions of hidden snips in All.
+fn move_visible_snippet(mut cfg: Config, slots: Vec<u64>, start: u64, target: u64) {
+    let saved = cfg.text_snippets[slots[start]].clone()
+    let pos = start
+    while pos != target {
+        let neighbor = if pos < target { pos + 1 } else { pos - 1 }
+        let row = cfg.text_snippets[slots[neighbor]].clone()
+        cfg.text_snippets[slots[pos]] = move row
+        pos = neighbor
+    }
+    cfg.text_snippets[slots[target]] = move saved
+}
+
 /// Result codes for `reorder_text_snippet`: 0 = unchanged, 1 = reordered, 2 = clamped to pin-group boundary.
-pub fn reorder_text_snippet(mut cfg: Config, src_title: str, dst_title: str, place_after: bool) -> u64 {
-    if src_title.is_empty() || dst_title.is_empty() || src_title == dst_title {
-        return 0
+pub fn reorder_text_snippet(mut cfg: Config, src_title: str, dst_title: str, place_after: bool, filter_cat: str = "") -> u64 {
+    if src_title.is_empty() || dst_title.is_empty() || src_title == dst_title { return 0 }
+    let src_pin = is_pinned(cfg, "snippet", src_title)
+    let dst_pin = is_pinned(cfg, "snippet", dst_title)
+    if filter_cat == "Pinned" && (!src_pin || !dst_pin) { return 0 }
+    let clean_filter = if filter_cat == "All" || filter_cat == "Pinned" { "" } else { filter_cat }
+    let slots: Vec<u64> = []
+    let src_pos: Option<u64> = .None
+    let dst_pos: Option<u64> = .None
+    for i in ordered_snippet_indices(cfg, clean_filter) {
+        let name = cfg.text_snippets[i].title
+        if name == src_title { src_pos = .Some(slots.len()) }
+        if name == dst_title { dst_pos = .Some(slots.len()) }
+        if is_pinned(cfg, "snippet", name) == src_pin { slots.push(i) }
     }
-    let src_opt: Option<TextSnippet> = .None
-    let dst_exists = false
-    for sn in cfg.text_snippets {
-        if sn.title == src_title && src_opt is .None {
-            src_opt = .Some(sn.clone())
-        }
-        if sn.title == dst_title {
-            dst_exists = true
-        }
+    let start = src_pos ?? return 0
+    let target = dst_pos ?? return 0
+    if src_pin != dst_pin {
+        target = if src_pin { slots.len() - 1 } else { 0 }
+    } else if start < target && !place_after {
+        target -= 1
+    } else if start > target && place_after {
+        target += 1
     }
-    if !dst_exists {
-        return 0
-    }
-    if src_opt is .Some(src_sn) {
-        let src_pin = is_pinned(cfg, "snippet", src_title)
-        let dst_pin = is_pinned(cfg, "snippet", dst_title)
-        let before_vis = ordered_snippet_indices(cfg, "")
-        let before_titles: Vec<str> = []
-        for idx in before_vis {
-            before_titles.push(cfg.text_snippets[idx].title.clone())
-        }
-        let next: Vec<TextSnippet> = []
-        if src_pin != dst_pin {
-            if !src_pin && dst_pin {
-                // Unpinned dragged onto a pinned card: float to top of unpinned group (index 0)
-                next.push(src_sn.clone())
-                for sn in cfg.text_snippets {
-                    if sn.title != src_title {
-                        next.push(sn.clone())
-                    }
-                }
-            } else {
-                // Pinned dragged onto an unpinned card: move to bottom of pinned group (end)
-                for sn in cfg.text_snippets {
-                    if sn.title != src_title {
-                        next.push(sn.clone())
-                    }
-                }
-                next.push(src_sn.clone())
-            }
-        } else {
-            for sn in cfg.text_snippets {
-                if sn.title == src_title {
-                    continue
-                }
-                if sn.title == dst_title && !place_after {
-                    next.push(src_sn.clone())
-                }
-                next.push(sn.clone())
-                if sn.title == dst_title && place_after {
-                    next.push(src_sn.clone())
-                }
-            }
-        }
-        let after_titles: Vec<str> = []
-        for sn in next {
-            if is_pinned(cfg, "snippet", sn.title) {
-                after_titles.push(sn.title.clone())
-            }
-        }
-        for sn in next {
-            if !is_pinned(cfg, "snippet", sn.title) {
-                after_titles.push(sn.title.clone())
-            }
-        }
-        let changed = (after_titles.len() == before_titles.len()) && (for i in 0..after_titles.len() {
-            if after_titles[i] != before_titles[i] {
-                break true
-            }
-        } else {
-            false
-        })
-        if !changed {
-            return 0
-        }
-        cfg.text_snippets = move next
-        return if src_pin != dst_pin { 2 } else { 1 }
-    }
-    0
+    if start == target { return 0 }
+    move_visible_snippet(mut cfg, slots, start, target)
+    if src_pin != dst_pin { 2 } else { 1 }
 }
 
 /// Move a snippet one visible slot up (`dir < 0`) or down (`dir > 0`) within its pin group and category filter.
@@ -1531,7 +1525,8 @@ pub fn step_text_snippet(mut cfg: Config, title: str, filter_cat: str, dir: i64)
         if is_pinned(cfg, "snippet", title) != is_pinned(cfg, "snippet", dst_title) {
             return false
         }
-        return reorder_text_snippet(mut cfg, title, dst_title, dir > 0) != 0
+        move_visible_snippet(mut cfg, vis, pos, target_pos)
+        return true
     }
     false
 }
@@ -1558,11 +1553,11 @@ pub fn move_text_snippet_to_top(mut cfg: Config, title: str) -> bool {
 /// Re-assign a snippet's category (used when dragging a card onto a category chip).
 /// Rejects virtual tabs. Returns the previous category if changed.
 pub fn set_text_snippet_category(mut cfg: Config, title: str, new_cat: str) -> Option<str> {
-    let raw = new_cat.trim()
+    let raw = sanitize_snippet_category(new_cat, "")
     if title.is_empty() || raw.is_empty() {
         return .None
     }
-    if virtual_snip_tab(raw) || raw.len() >= 128 {
+    if raw.len() >= 128 {
         return .None
     }
     let old_cat: Option<str> = .None
@@ -1653,7 +1648,7 @@ test "snip_category_migration_and_inline_edits" {
     assert legacy.clipboard_limit == 50 && legacy.clipboard_max_bytes == DEFAULT_CLIP_CACHE_BYTES
     assert legacy.clipboard_archive_days == 7 && legacy.clipboard_archive_delete_days == 30
     assert legacy.private_copy_hotkey_enabled && !legacy.private_copy_hotkey_synced
-    assert legacy.snips_default_tab == "last" && legacy.snips_last_cat == "All"
+    assert legacy.snips_default_tab == "last" && legacy.snips_last_cat == "Inbox"
     assert !legacy.snips_tabs_migrated
     let invalid = sanitize_config(Config { clipboard_limit: 999, clipboard_max_bytes: 0, clipboard_archive_days: 2, clipboard_archive_delete_days: 1 })
     assert invalid.clipboard_limit == 50 && invalid.clipboard_max_bytes == DEFAULT_CLIP_CACHE_BYTES

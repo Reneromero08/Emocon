@@ -262,6 +262,8 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
     ctx->start_hidden = false;
     ctx->gnome_session = true;
     ctx->snips_hotkey_enabled = true;
+    g_strlcpy(ctx->snips_default_tab, "last", sizeof(ctx->snips_default_tab));
+    g_strlcpy(ctx->snips_last_cat, "Inbox", sizeof(ctx->snips_last_cat));
     ctx->clipboard_enabled = true;
     ctx->clipboard_clear_on_startup = false;
     ctx->clipboard_auto_gif_url = false;
@@ -322,11 +324,15 @@ void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in) {
         else if (strcmp(k, "clipboard_archive_days") == 0) ctx->clipboard_archive_days = g_ascii_strtoull(v, NULL, 10);
         else if (strcmp(k, "clipboard_archive_delete_days") == 0) ctx->clipboard_archive_delete_days = g_ascii_strtoull(v, NULL, 10);
         else if (strcmp(k, "private_copy_hotkey_enabled") == 0) ctx->private_copy_hotkey_enabled = (strcmp(v, "1") == 0);
-        else if (strcmp(k, "snips_default_tab") == 0) g_strlcpy(ctx->snips_default_tab, v, sizeof(ctx->snips_default_tab));
+        else if (strcmp(k, "snips_default_tab") == 0) {
+            if (!strcmp(v, "last") || !strcmp(v, "inbox") || !strcmp(v, "all") || !strcmp(v, "clipboard"))
+                g_strlcpy(ctx->snips_default_tab, v, sizeof(ctx->snips_default_tab));
+        }
         else if (strcmp(k, "snips_last_cat") == 0) {
             char *cat = emocon_unescape_tsv(v);
             g_strlcpy(ctx->snips_last_cat, strlen(cat) < sizeof(ctx->snips_last_cat) &&
-                g_ascii_strcasecmp(cat, "Trash") ? cat : "All", sizeof(ctx->snips_last_cat));
+                *cat && g_ascii_strcasecmp(cat, "Trash") && g_ascii_strcasecmp(cat, "General")
+                && g_ascii_strcasecmp(cat, "Inbox") ? cat : "Inbox", sizeof(ctx->snips_last_cat));
             g_free(cat);
         }
         else if (strcmp(k, "start_page") == 0) {
@@ -2062,6 +2068,8 @@ static void on_cell_clicked(GtkButton *btn, gpointer user_data) {
     trigger_cell_pick(btn ? GTK_WIDGET(btn) : NULL, d, false, shift, alt);
 }
 
+static void scroll_nav_cell_into_view(AppCtx *ctx, GtkWidget *cur);
+
 void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view) {
     if (!ctx || !ctx->nav_cells || ctx->nav_cells->len == 0) {
         if (ctx) ctx->sel_idx = -1;
@@ -2099,7 +2107,12 @@ void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view) {
         emocon_utf8_truncate(msg, sizeof(msg) - 1);
         gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
     }
-    if (scroll_into_view && ctx->scroll && ctx->content_box) {
+    if (scroll_into_view) scroll_nav_cell_into_view(ctx, cur);
+    emocon_gif_sync_playback(ctx);
+}
+
+static void scroll_nav_cell_into_view(AppCtx *ctx, GtkWidget *cur) {
+    if (ctx->scroll && ctx->content_box) {
         graphene_point_t pt;
         if (gtk_widget_compute_point(cur, ctx->content_box, &GRAPHENE_POINT_INIT(0.0f, 0.0f), &pt)) {
             GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ctx->scroll));
@@ -2117,7 +2130,6 @@ void emocon_select_nav_cell(AppCtx *ctx, int idx, bool scroll_into_view) {
             }
         }
     }
-    emocon_gif_sync_playback(ctx);
 }
 
 void emocon_request_card_body(AppCtx *ctx, const char *kind, const char *id, bool preview, bool clean) {
@@ -2285,25 +2297,33 @@ static void on_empty_trash_pill(GtkButton *btn, gpointer data) {
     emocon_flush_pending_edit(ctx);
     emocon_clear_thumb_cache(ctx);
     emocon_queue_cmd(ctx, "TRASH_EMPTY");
-    snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
+    snprintf(ctx->active_cat, sizeof(ctx->active_cat), "Inbox");
     emocon_request_chips(ctx, "snippets");
     emocon_request_view(ctx, false);
 }
 
-static void on_undo_clicked(GtkButton *btn, gpointer data) {
-    (void)btn;
-    AppCtx *ctx = (AppCtx *)data;
-    emocon_queue_cmd(ctx, "UNDO");
+static void request_history_step(AppCtx *ctx, const char *op) {
+    /* Follow the card through a reorder, including an immediate undo/redo. */
+    if (!strcmp(ctx->page, "snippets") && ctx->nav_cells && ctx->sel_idx >= 0 &&
+        ctx->sel_idx < (int)ctx->nav_cells->len && !ctx->pending_select_val_id) {
+        GtkWidget *card = g_ptr_array_index(ctx->nav_cells, ctx->sel_idx);
+        CellData *cell = g_object_get_data(G_OBJECT(card), "cell_data");
+        if (cell && (!strcmp(cell->kind, "snippet") || !strcmp(cell->kind, "snippet_img")))
+            ctx->pending_select_val_id = g_strdup(cell->val_id);
+    }
+    emocon_queue_cmd(ctx, op);
     emocon_request_chips(ctx, ctx->page);
     emocon_request_view(ctx, true);
 }
 
+static void on_undo_clicked(GtkButton *btn, gpointer data) {
+    (void)btn;
+    request_history_step(data, "UNDO");
+}
+
 static void on_redo_clicked(GtkButton *btn, gpointer data) {
     (void)btn;
-    AppCtx *ctx = (AppCtx *)data;
-    emocon_queue_cmd(ctx, "REDO");
-    emocon_request_chips(ctx, ctx->page);
-    emocon_request_view(ctx, true);
+    request_history_step(data, "REDO");
 }
 
 typedef struct {
@@ -2469,21 +2489,6 @@ static GType emocon_snip_drag_get_type(void) {
     return (GType)gtype_id;
 }
 
-typedef struct {
-    AppCtx *ctx;
-    GtkWidget *card;
-    char *dst_title;
-} SnipDropData;
-
-static void snip_drop_data_free(gpointer p, GClosure *c) {
-    (void)c;
-    SnipDropData *sd = (SnipDropData *)p;
-    if (sd) {
-        g_free(sd->dst_title);
-        g_free(sd);
-    }
-}
-
 static void snip_drag_payload_free(gpointer p, GClosure *c) {
     (void)c;
     emocon_snip_drag_free(p);
@@ -2520,98 +2525,96 @@ static void on_snip_drag_end(GtkDragSource *src, GdkDrag *drag, gboolean delete_
     }
 }
 
+/* The controller owns its destination title. A view refresh may detach it
+ * from the card while the drag is in progress. */
+static const EmoconSnipDrag *reorder_drag(AppCtx *ctx, const GValue *value, const char *dst) {
+    if (!dst || !value || !G_VALUE_HOLDS(value, emocon_snip_drag_get_type())) return NULL;
+    const EmoconSnipDrag *drag = g_value_get_boxed(value);
+    if (!drag || drag->ctx != ctx || drag->is_clip || !drag->title || !*drag->title || !strcmp(drag->title, dst)
+        || ctx->in_editor || ctx->in_settings || ctx->in_shortcuts || ctx->query[0] || strcmp(ctx->page, "snippets"))
+        return NULL;
+    return drag;
+}
+
 static GdkDragAction on_snip_drop_motion(GtkDropTarget *dt, double x, double y, gpointer data) {
-    (void)dt; (void)x;
-    SnipDropData *sd = (SnipDropData *)data;
-    if (!sd || !sd->card) return 0;
-    int h = gtk_widget_get_height(sd->card);
-    bool after = (h > 0 && y >= (double)h * 0.5);
-    if (after) {
-        gtk_widget_add_css_class(sd->card, "emocon-drop-after");
-        gtk_widget_remove_css_class(sd->card, "emocon-drop-before");
-    } else {
-        gtk_widget_add_css_class(sd->card, "emocon-drop-before");
-        gtk_widget_remove_css_class(sd->card, "emocon-drop-after");
-    }
+    (void)x;
+    GtkWidget *card = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(dt));
+    if (!card) return 0;
+    const GValue *value = gtk_drop_target_get_value(dt);
+    if (!value) return GDK_ACTION_MOVE;
+    if (!reorder_drag(data, value, g_object_get_data(G_OBJECT(dt), "dst-title"))) return 0;
+    int h = gtk_widget_get_height(card);
+    bool after = h > 0 && y >= (double)h * 0.5;
+    gtk_widget_add_css_class(card, after ? "emocon-drop-after" : "emocon-drop-before");
+    gtk_widget_remove_css_class(card, after ? "emocon-drop-before" : "emocon-drop-after");
     return GDK_ACTION_MOVE;
 }
 
 static void on_snip_drop_leave(GtkDropTarget *dt, gpointer data) {
-    (void)dt;
-    SnipDropData *sd = (SnipDropData *)data;
-    if (sd && sd->card) {
-        gtk_widget_remove_css_class(sd->card, "emocon-drop-before");
-        gtk_widget_remove_css_class(sd->card, "emocon-drop-after");
+    (void)data;
+    GtkWidget *card = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(dt));
+    if (card) {
+        gtk_widget_remove_css_class(card, "emocon-drop-before");
+        gtk_widget_remove_css_class(card, "emocon-drop-after");
     }
 }
 
 static gboolean on_snip_drop_accept(GtkDropTarget *dt, const GValue *value, double x, double y, gpointer data) {
-    (void)dt; (void)x;
-    SnipDropData *sd = (SnipDropData *)data;
-    if (sd && sd->card) {
-        gtk_widget_remove_css_class(sd->card, "emocon-drop-before");
-        gtk_widget_remove_css_class(sd->card, "emocon-drop-after");
-    }
-    if (!sd || !sd->ctx || !sd->dst_title || !value || !G_VALUE_HOLDS(value, emocon_snip_drag_get_type())) return FALSE;
-    const EmoconSnipDrag *drag = (const EmoconSnipDrag *)g_value_get_boxed(value);
-    if (!drag || drag->ctx != sd->ctx || !drag->title || !*drag->title) return FALSE;
-    if (drag->is_clip || sd->ctx->in_editor || sd->ctx->in_settings || sd->ctx->in_shortcuts
-        || sd->ctx->query[0] || strcmp(sd->ctx->page, "snippets") != 0) return FALSE;
-    const char *src_title = drag->title;
-    if (strcmp(src_title, sd->dst_title) == 0) return FALSE;
-    int h = sd->card ? gtk_widget_get_height(sd->card) : 0;
-    bool after = (h > 0 && y >= (double)h * 0.5);
-    char *es = emocon_escape_tsv(src_title);
-    char *ed = emocon_escape_tsv(sd->dst_title);
-    g_free(sd->ctx->pending_select_val_id);
-    sd->ctx->pending_select_val_id = g_strdup(src_title);
-    emocon_queue_cmdf(sd->ctx, "REORDER_SNIP\t%s\t%s\t%d", es, ed, after ? 1 : 0);
-    g_free(es);
-    g_free(ed);
-    emocon_request_view(sd->ctx, true);
+    (void)x;
+    GtkWidget *card = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(dt));
+    if (!card) return FALSE;
+    on_snip_drop_leave(dt, data);
+    AppCtx *ctx = data;
+    const char *dst = g_object_get_data(G_OBJECT(dt), "dst-title");
+    const EmoconSnipDrag *drag = reorder_drag(ctx, value, dst);
+    if (!drag) return FALSE;
+    int h = gtk_widget_get_height(card);
+    bool after = h > 0 && y >= (double)h * 0.5;
+    g_autofree char *es = emocon_escape_tsv(drag->title);
+    g_autofree char *ed = emocon_escape_tsv(dst);
+    g_free(ctx->pending_select_val_id);
+    ctx->pending_select_val_id = g_strdup(drag->title);
+    g_autofree char *cat = emocon_escape_tsv(ctx->active_cat[0] ? ctx->active_cat : "Inbox");
+    emocon_queue_cmdf(ctx, "REORDER_SNIP\t%s\t%s\t%d\t%s", es, ed, after ? 1 : 0, cat);
+    emocon_request_view(ctx, true);
     return TRUE;
 }
 
-typedef struct {
-    AppCtx *ctx;
-    GtkWidget *chip;
-    char *cat_name;
-} ChipDropData;
-
-static void chip_drop_data_free(gpointer p, GClosure *c) {
-    (void)c;
-    ChipDropData *cd = (ChipDropData *)p;
-    if (cd) {
-        g_free(cd->cat_name);
-        g_free(cd);
-    }
+static bool chip_accepts_drag(AppCtx *ctx, const char *cat, const EmoconSnipDrag *drag) {
+    if (!drag || drag->ctx != ctx || !drag->title || !*drag->title || !cat
+        || ctx->in_editor || ctx->in_settings || ctx->in_shortcuts || strcmp(ctx->page, "snippets")) return false;
+    if (!strcmp(cat, "Inbox")) return !drag->is_clip;
+    if (!strcmp(cat, "Archive")) return drag->is_clip;
+    return !strcmp(cat, "Pinned") || !strcmp(cat, "Trash") || emocon_is_snip_category(cat);
 }
 
 static GdkDragAction on_chip_drop_enter(GtkDropTarget *dt, double x, double y, gpointer data) {
-    (void)dt; (void)x; (void)y;
-    ChipDropData *cd = (ChipDropData *)data;
-    if (cd && cd->chip) gtk_widget_add_css_class(cd->chip, "emocon-chip-drop");
+    (void)x; (void)y;
+    GtkWidget *chip = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(dt));
+    if (!chip) return 0;
+    const GValue *value = gtk_drop_target_get_value(dt);
+    if (!value) return GDK_ACTION_MOVE; /* waiting for the local boxed payload */
+    const char *cat = g_object_get_data(G_OBJECT(chip), "chip_name");
+    if (!chip_accepts_drag(data, cat, g_value_get_boxed(value))) return 0;
+    gtk_widget_add_css_class(chip, "emocon-chip-drop");
     return GDK_ACTION_MOVE;
 }
 
 static void on_chip_drop_leave(GtkDropTarget *dt, gpointer data) {
-    (void)dt;
-    ChipDropData *cd = (ChipDropData *)data;
-    if (cd && cd->chip) gtk_widget_remove_css_class(cd->chip, "emocon-chip-drop");
+    (void)data;
+    GtkWidget *chip = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(dt));
+    if (chip) gtk_widget_remove_css_class(chip, "emocon-chip-drop");
 }
 
 static gboolean on_chip_drop_accept(GtkDropTarget *dt, const GValue *value, double x, double y, gpointer data) {
-    (void)dt; (void)x; (void)y;
-    ChipDropData *cd = (ChipDropData *)data;
-    if (cd && cd->chip) gtk_widget_remove_css_class(cd->chip, "emocon-chip-drop");
-    if (!cd || !cd->ctx || !cd->cat_name || !value || !G_VALUE_HOLDS(value, emocon_snip_drag_get_type())) return FALSE;
-    const EmoconSnipDrag *drag = (const EmoconSnipDrag *)g_value_get_boxed(value);
-    if (!drag || drag->ctx != cd->ctx || !drag->title || !*drag->title) return FALSE;
-    AppCtx *ctx = cd->ctx;
-    const char *cat = cd->cat_name;
-    if (ctx->in_editor || ctx->in_settings || ctx->in_shortcuts || strcmp(ctx->page, "snippets") != 0
-        || !strcmp(cat, "All") || !strcmp(cat, "Clipboard")
-        || (!drag->is_clip && !strcmp(cat, "Archive"))) return FALSE;
+    (void)x; (void)y;
+    GtkWidget *chip = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(dt));
+    if (!chip || !value || !G_VALUE_HOLDS(value, emocon_snip_drag_get_type())) return FALSE;
+    gtk_widget_remove_css_class(chip, "emocon-chip-drop");
+    const EmoconSnipDrag *drag = g_value_get_boxed(value);
+    const char *cat = g_object_get_data(G_OBJECT(chip), "chip_name");
+    AppCtx *ctx = data;
+    if (!chip_accepts_drag(ctx, cat, drag)) return FALSE;
     emocon_flush_pending_edit(ctx);
     char *es = emocon_escape_tsv(drag->title);
     if (strcmp(cat, "Pinned") == 0) {
@@ -2625,9 +2628,12 @@ static gboolean on_chip_drop_accept(GtkDropTarget *dt, const GValue *value, doub
         g_free(es);
         return TRUE;
     } else {
-        char *ec = emocon_escape_tsv(cat);
+        char *ec = emocon_escape_tsv(!strcmp(cat, "Inbox") ? "General" : cat);
         if (drag->is_clip) {
-            emocon_queue_cmdf(ctx, "CLIP_SAVE_SNIP\t%s\t\t%s\t", es, ec);
+            emocon_queue_cmdf(ctx, "CLIP_SAVE_SNIP\t%s\t\t%s\t\t1", es, ec);
+            g_free(ec);
+            g_free(es);
+            return TRUE; /* SHEET_SAVED refreshes both chips and cards. */
         } else {
             g_free(ctx->pending_select_val_id);
             ctx->pending_select_val_id = g_strdup(drag->title);
@@ -2636,8 +2642,8 @@ static gboolean on_chip_drop_accept(GtkDropTarget *dt, const GValue *value, doub
         g_free(ec);
     }
     g_free(es);
-    emocon_request_chips(cd->ctx, "snippets");
-    emocon_request_view(cd->ctx, true);
+    emocon_request_chips(ctx, "snippets");
+    emocon_request_view(ctx, true);
     return TRUE;
 }
 
@@ -2685,7 +2691,9 @@ static void append_empty_section_notice(AppCtx *ctx, GtkWidget *dest, GtkWidget 
     if (!ctx || !dest || !sec_kind) return;
     const char *msg = NULL;
     if (strcmp(sec_kind, "snippet") == 0) {
-        msg = "Save text you type often. Choose + Add to create your first snippet.";
+        msg = (!strcmp(ctx->active_cat, "Inbox") || !ctx->active_cat[0]) && !ctx->query[0]
+            ? "Inbox is clear. Copied items and unfiled notes appear here. Drag a card to a category to file it."
+            : "Save text you type often. Choose + Add to create your first snippet.";
     } else if (strcmp(sec_kind, "pinned_snips") == 0) {
         msg = "No pinned snips or clips yet — star any item or drag it onto Pinned.";
     } else if (strcmp(sec_kind, "archive") == 0 || strcmp(sec_kind, "archive_clip") == 0) {
@@ -2784,7 +2792,12 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
             if (cur_is_gif_sec && cur_gif_count == 0 && strcmp(ctx->page, "gifs") == 0) {
                 append_empty_gif_notice(ctx, cur_gif_dest, cur_masonry, st->cur_sec_kind);
             } else if (cur_grid && cur_sec_items == 0 && cur_sec_dest) {
-                append_empty_section_notice(ctx, cur_sec_dest, cur_grid, st->cur_sec_kind);
+                /* Keep Inbox actions above active clips. Only the last empty
+                 * section should announce that the entire Inbox is clear. */
+                if (!strcmp(st->cur_sec_kind, "snippet") && (!*ctx->active_cat || !strcmp(ctx->active_cat, "Inbox")) && !ctx->query[0])
+                    gtk_box_remove(GTK_BOX(cur_sec_dest), cur_grid);
+                else
+                    append_empty_section_notice(ctx, cur_sec_dest, cur_grid, st->cur_sec_kind);
             }
             cur_grid = NULL;
             cur_masonry = NULL;
@@ -3236,13 +3249,11 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
                 }
                 if (!is_clip && !is_trash && strcmp(ctx->page, "snippets") == 0 && ctx->query[0] == '\0') {
                     GtkDropTarget *dt = gtk_drop_target_new(emocon_snip_drag_get_type(), GDK_ACTION_MOVE);
-                    SnipDropData *sd = g_new0(SnipDropData, 1);
-                    sd->ctx = ctx;
-                    sd->card = card;
-                    sd->dst_title = g_strdup(val_id);
-                    g_signal_connect(dt, "motion", G_CALLBACK(on_snip_drop_motion), sd);
-                    g_signal_connect(dt, "leave", G_CALLBACK(on_snip_drop_leave), sd);
-                    g_signal_connect_data(dt, "drop", G_CALLBACK(on_snip_drop_accept), sd, snip_drop_data_free, 0);
+                    gtk_drop_target_set_preload(dt, TRUE);
+                    g_object_set_data_full(G_OBJECT(dt), "dst-title", g_strdup(val_id), g_free);
+                    g_signal_connect(dt, "motion", G_CALLBACK(on_snip_drop_motion), ctx);
+                    g_signal_connect(dt, "leave", G_CALLBACK(on_snip_drop_leave), ctx);
+                    g_signal_connect(dt, "drop", G_CALLBACK(on_snip_drop_accept), ctx);
                     gtk_widget_add_controller(card, GTK_EVENT_CONTROLLER(dt));
                 }
 
@@ -3471,7 +3482,7 @@ static gboolean restore_scroll_idle(gpointer data) {
         }
         if (sr->follow_sel && sr->ctx->nav_cells && sr->ctx->sel_idx >= 0
             && sr->ctx->sel_idx < (int)sr->ctx->nav_cells->len) {
-            emocon_select_nav_cell(sr->ctx, sr->ctx->sel_idx, true);
+            scroll_nav_cell_into_view(sr->ctx, g_ptr_array_index(sr->ctx->nav_cells, sr->ctx->sel_idx));
         }
     }
     return G_SOURCE_REMOVE;
@@ -3646,10 +3657,14 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
                     break;
                 }
             }
-            g_clear_pointer(&ctx->pending_select_val_id, g_free);
         }
         if (idx >= (int)ctx->nav_cells->len) idx = (int)ctx->nav_cells->len - 1;
         emocon_select_nav_cell(ctx, idx, false);
+    }
+    g_clear_pointer(&ctx->pending_select_val_id, g_free);
+    if (ctx->footer_label) {
+        g_autofree char *status = g_object_steal_data(G_OBJECT(ctx->footer_label), "after-refresh");
+        if (status) gtk_label_set_text(GTK_LABEL(ctx->footer_label), status);
     }
     if (!done && st.cursor && *st.cursor) {
         ViewPumpState *heap = (ViewPumpState *)g_memdup2(&st, sizeof(st));
@@ -3693,7 +3708,7 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
 /* ---- Chip bar, tabs, categories, search ---- */
 
 bool emocon_is_snip_category(const char *name) {
-    return name && *name && g_ascii_strcasecmp(name, "All") && g_ascii_strcasecmp(name, "Pinned")
+    return name && *name && g_ascii_strcasecmp(name, "Inbox") && g_ascii_strcasecmp(name, "All") && g_ascii_strcasecmp(name, "Pinned")
         && g_ascii_strcasecmp(name, "Clipboard") && g_ascii_strcasecmp(name, "Archive")
         && g_ascii_strcasecmp(name, "Trash");
 }
@@ -3705,8 +3720,9 @@ static bool can_manage_snip_category(const char *name) {
 }
 
 static void select_default_snips_tab(AppCtx *ctx) {
-    const char *cat = "All";
-    if (strcmp(ctx->snips_default_tab, "clipboard") == 0) cat = "Clipboard";
+    const char *cat = "Inbox";
+    if (!strcmp(ctx->snips_default_tab, "all")) cat = "All";
+    else if (strcmp(ctx->snips_default_tab, "clipboard") == 0) cat = "Clipboard";
     else if (strcmp(ctx->snips_default_tab, "last") == 0 && ctx->snips_last_cat[0]) cat = ctx->snips_last_cat;
     g_strlcpy(ctx->active_cat, cat, sizeof(ctx->active_cat));
     emocon_utf8_truncate(ctx->active_cat, sizeof(ctx->active_cat) - 1);
@@ -3742,6 +3758,7 @@ static void on_chip_clicked(GtkButton *btn, gpointer data) {
         if (c == GTK_WIDGET(btn)) gtk_widget_add_css_class(c, "active");
         else gtk_widget_remove_css_class(c, "active");
     }
+    emocon_reveal_active_pill(GTK_WIDGET(btn));
     if (strcmp(ctx->page, "snippets") == 0 || strcmp(ctx->page, "gifs") == 0) {
         emocon_dismiss_action_sheet(ctx);
         snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", cname);
@@ -3817,30 +3834,26 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
     if (snips) g_ptr_array_set_size(ctx->snips_categories, 0);
     GtkWidget *first_btn = NULL;
     GtkWidget *matched_btn = NULL;
-    /* Keep the existing All → Clipboard → Trash keyboard sequence. Blood omits
-     * empty bins, but both must remain available as drag destinations. */
-    const char *tabs[] = { "All", "Clipboard", "Trash", "Pinned", "Archive" };
-    guint fixed = snips ? G_N_ELEMENTS(tabs) : 0;
     char *save = NULL;
-    char *next = strtok_r(buf, "\n", &save);
-    for (guint i = 0; i < fixed || next; i++) {
-        const char *line;
-        g_autofree char *decoded = NULL;
-        if (i < fixed) {
-            line = tabs[i];
-        } else {
-            if (snips) decoded = emocon_unescape_tsv(next);
-            line = decoded ? decoded : next;
-            next = strtok_r(NULL, "\n", &save);
-            if (snips && !emocon_is_snip_category(line)) continue;
+    for (char *next = strtok_r(buf, "\n", &save); next; next = strtok_r(NULL, "\n", &save)) {
+        g_autofree char *decoded = snips ? emocon_unescape_tsv(next) : NULL;
+        const char *line = decoded ? decoded : next;
+        if (snips && !strcmp(line, "All")) {
+            GtkWidget *add = gtk_button_new_with_label("+");
+            gtk_widget_add_css_class(add, "emocon-chipbtn");
+            gtk_widget_add_css_class(add, "emocon-chip-add");
+            gtk_widget_set_can_focus(add, FALSE);
+            gtk_widget_set_tooltip_text(add, "Create new Snips tab");
+            g_signal_connect(add, "clicked", G_CALLBACK(on_add_chip), ctx);
+            gtk_box_append(GTK_BOX(ctx->chip_box), add);
         }
         GtkWidget *b = gtk_button_new_with_label(line);
         gtk_widget_add_css_class(b, "emocon-chipbtn");
         gtk_widget_set_can_focus(b, FALSE);
         g_object_set_data_full(G_OBJECT(b), "chip_name", g_strdup(line), g_free);
         g_signal_connect(b, "clicked", G_CALLBACK(on_chip_clicked), ctx);
-        if (snips && emocon_is_snip_category(line)) {
-            g_ptr_array_add(ctx->snips_categories, g_strdup(line));
+        if (snips && (!strcmp(line, "Inbox") || emocon_is_snip_category(line))) {
+            g_ptr_array_add(ctx->snips_categories, g_strdup(!strcmp(line, "Inbox") ? "General" : line));
             if (can_manage_snip_category(line)) {
                 GtkGesture *manage = gtk_gesture_click_new();
                 gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(manage), GDK_BUTTON_SECONDARY);
@@ -3850,14 +3863,11 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
         }
         if (snips && strcmp(line, "All") != 0 && strcmp(line, "Clipboard") != 0) {
             GtkDropTarget *cdt = gtk_drop_target_new(emocon_snip_drag_get_type(), GDK_ACTION_MOVE);
-            ChipDropData *cd = g_new0(ChipDropData, 1);
-            cd->ctx = ctx;
-            cd->chip = b;
-            cd->cat_name = g_strdup(line);
-            g_signal_connect(cdt, "enter", G_CALLBACK(on_chip_drop_enter), cd);
-            g_signal_connect(cdt, "motion", G_CALLBACK(on_chip_drop_enter), cd);
-            g_signal_connect(cdt, "leave", G_CALLBACK(on_chip_drop_leave), cd);
-            g_signal_connect_data(cdt, "drop", G_CALLBACK(on_chip_drop_accept), cd, chip_drop_data_free, 0);
+            gtk_drop_target_set_preload(cdt, TRUE);
+            g_signal_connect(cdt, "enter", G_CALLBACK(on_chip_drop_enter), ctx);
+            g_signal_connect(cdt, "motion", G_CALLBACK(on_chip_drop_enter), ctx);
+            g_signal_connect(cdt, "leave", G_CALLBACK(on_chip_drop_leave), ctx);
+            g_signal_connect(cdt, "drop", G_CALLBACK(on_chip_drop_accept), ctx);
             gtk_widget_add_controller(b, GTK_EVENT_CONTROLLER(cdt));
         }
         gtk_box_append(GTK_BOX(ctx->chip_box), b);
@@ -3865,24 +3875,15 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
         if (ctx->active_cat[0] && (snips ? !g_ascii_strcasecmp(line, ctx->active_cat) : !strcmp(line, ctx->active_cat)))
             matched_btn = b;
     }
-    if (snips) {
-        GtkWidget *add = gtk_button_new_with_label("+");
-        gtk_widget_add_css_class(add, "emocon-chipbtn");
-        gtk_widget_add_css_class(add, "emocon-chip-add");
-        gtk_widget_set_can_focus(add, FALSE);
-        gtk_widget_set_tooltip_text(add, "Create new Snips tab");
-        g_signal_connect(add, "clicked", G_CALLBACK(on_add_chip), ctx);
-        gtk_box_append(GTK_BOX(ctx->chip_box), add);
-        emocon_refresh_editor_cat_pills(ctx);
-    }
+    if (snips) emocon_refresh_editor_cat_pills(ctx);
     if (matched_btn) {
         gtk_widget_add_css_class(matched_btn, "active");
+        if (snips) emocon_reveal_active_pill(matched_btn);
     } else if (first_btn) {
         gtk_widget_add_css_class(first_btn, "active");
-        if ((strcmp(ctx->page, "snippets") == 0 || strcmp(ctx->page, "gifs") == 0)
-            && ctx->active_cat[0] && strcmp(ctx->active_cat, "All") != 0) {
-            /* Active chip (e.g. Trash or Online) disappeared — fall back cleanly to All */
-            snprintf(ctx->active_cat, sizeof(ctx->active_cat), "All");
+        if ((snips || !strcmp(ctx->page, "gifs")) && ctx->active_cat[0]) {
+            g_strlcpy(ctx->active_cat, snips ? "Inbox" : "All", sizeof(ctx->active_cat));
+            if (snips) emocon_remember_snips_tab(ctx, ctx->active_cat);
             emocon_request_view(ctx, false);
         }
     }
@@ -4343,23 +4344,6 @@ static void step_submenu(AppCtx *ctx, int dir) {
         int next = (cur + dir + (int)chips->len) % (int)chips->len;
         GtkWidget *target = GTK_WIDGET(g_ptr_array_index(chips, next));
         on_chip_clicked(GTK_BUTTON(target), ctx);
-        if (ctx->chip_scroll) {
-            graphene_point_t pt;
-            if (gtk_widget_compute_point(target, ctx->chip_box, &GRAPHENE_POINT_INIT(0.0f, 0.0f), &pt)) {
-                GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll));
-                if (hadj) {
-                    double left = gtk_adjustment_get_value(hadj);
-                    double page = gtk_adjustment_get_page_size(hadj);
-                    double w = (double)gtk_widget_get_width(target);
-                    if ((double)pt.x < left + 8.0) {
-                        gtk_adjustment_set_value(hadj, fmax(0.0, (double)pt.x - 8.0));
-                    } else if ((double)pt.x + w > left + page - 8.0) {
-                        double max_v = fmax(0.0, gtk_adjustment_get_upper(hadj) - page);
-                        gtk_adjustment_set_value(hadj, fmin(max_v, (double)pt.x + w - page + 8.0));
-                    }
-                }
-            }
-        }
     }
     g_ptr_array_free(chips, TRUE);
 }
@@ -5722,7 +5706,7 @@ uint64_t emocon_host_open(
     ctx->clipboard_archive_days = 7;
     ctx->clipboard_archive_delete_days = 30;
     snprintf(ctx->snips_default_tab, sizeof(ctx->snips_default_tab), "last");
-    snprintf(ctx->snips_last_cat, sizeof(ctx->snips_last_cat), "All");
+    snprintf(ctx->snips_last_cat, sizeof(ctx->snips_last_cat), "Inbox");
     ctx->private_copy_hotkey_enabled = true;
     ctx->snips_categories = g_ptr_array_new_with_free_func(g_free);
     snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", EMOJI_CATS[0]);
@@ -6190,7 +6174,12 @@ void emocon_host_apply_response(
     else if (strcmp(kind, "INFO") == 0) emocon_populate_item_sheet(ctx, buf);
     else if (strcmp(kind, "PIN") == 0) emocon_on_sheet_pin_result(ctx, buf[0] == '1');
     else if (strcmp(kind, "STATUS") == 0) {
-        if (ctx->footer_label && buf[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
+        if (ctx->footer_label && buf[0]) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), buf);
+            const char *refresh = g_queue_peek_tail(&ctx->cmd_queue);
+            if (refresh && g_str_has_prefix(refresh, "VIEW\tsnippets\t"))
+                g_object_set_data_full(G_OBJECT(ctx->footer_label), "after-refresh", g_strdup(buf), g_free);
+        }
     }
     else if (strcmp(kind, "SNIP_CAT_OK") == 0) {
         char *cat = emocon_unescape_tsv(buf);
@@ -6222,9 +6211,7 @@ void emocon_host_apply_response(
                 } else if (snippet) {
                     emocon_open_snip_editor(ctx, f[0], f[0], f[1], f[2], f[3]);
                 } else {
-                    const char *cat = strcmp(ctx->page, "snippets") == 0 && emocon_is_snip_category(ctx->active_cat)
-                        ? ctx->active_cat : "Notes";
-                    emocon_open_snip_editor(ctx, NULL, f[1], cat, "", f[2]);
+                    emocon_open_snip_editor(ctx, NULL, f[1], emocon_new_snip_category(ctx), "", f[2]);
                 }
             }
         } else if (strcmp(kind, "EDITOR_SAVED") == 0 && n == 2) {
@@ -6279,9 +6266,14 @@ void emocon_host_apply_response(
             msg = tab + 1;
         }
         emocon_dismiss_action_sheet(ctx);
-        if (pg[0]) emocon_request_chips(ctx, pg);
-        emocon_request_view(ctx, false);
-        if (ctx->footer_label && msg[0]) gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
+        if (pg[0] && !strcmp(ctx->page, pg)) emocon_request_chips(ctx, pg);
+        emocon_request_view(ctx, !strcmp(pg, "snippets"));
+        if (ctx->footer_label && msg[0]) {
+            gtk_label_set_text(GTK_LABEL(ctx->footer_label), msg);
+            /* Card selection during VIEW would otherwise immediately hide
+             * partial-save and durability warnings from a drag. */
+            g_object_set_data_full(G_OBJECT(ctx->footer_label), "after-refresh", g_strdup(msg), g_free);
+        }
     }
     else if (strcmp(kind, "SHEET_SAVE_ERR") == 0) {
         /* Keep the action sheet open so the user's draft stays intact for correction! */

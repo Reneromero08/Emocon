@@ -485,6 +485,7 @@ pub fn search_text_snippets(snippets: Vec<TextSnippet>, query: str) -> Vec<u64> 
         let sn = snippets[i]
         let tl = ascii_lower(sn.title)
         let cl = ascii_lower(sn.category)
+        if cl.is_empty() || cl == "general" { cl = "general inbox" }
         // Never search raw local file paths for image snippets
         let bl = if sn.is_image {
             let dims = std.json.encode(sn.width)

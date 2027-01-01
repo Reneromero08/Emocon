@@ -11,6 +11,12 @@ Emocon stores copied text and images locally. It skips clipboard offers marked `
 - **What gets skipped** — The first clipboard offer with content within five seconds consumes the skip. Empty notifications and Emocon’s own suppressed clipboard writes or restores leave it armed. For the next 500 ms Emocon ignores all follow-up offers to cover repeated notifications. An unrelated clipboard change can consume the skip or fall inside that interval. The system clipboard, destination app and other clipboard managers can still access a private copy.
 - **Raw GIFs** offered as `image/gif` go into the [GIF Vault](GIF_DESIGN.md) when capture is active. They survive clipboard clearing and Archive expiry. Automatic downloading of copied GIF URLs is a separate opt-in.
 
+### Filing in Snips
+
+The initial **Inbox** shows unfiled snips and active clips. **All** on the right also shows filed snips. These views share the same local data. Dragging a clip onto a category saves the text or image as a permanent snip before removing the history entry and retiring its cache file. This bypasses Archive and Trash. Saving through the sheet keeps the original clip. Clipboard clearing and expiry leave saved snips intact, even if you move them back to Inbox.
+
+Undo restores the clip to local history before removing the snip. An image shared by other snips stays on disk. An interruption or failed disk sync can leave both copies. If the clipboard index cannot be synced, Emocon keeps the cache file and retries pending cleanup on a later successful index update.
+
 ### History limits
 
 | Control in Settings → GIFs & Clips | Default | Other choices |

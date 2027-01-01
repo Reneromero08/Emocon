@@ -165,7 +165,8 @@ static void fill_categories(AppCtx *ctx, GtkWidget *box, GtkWidget *entry, const
 
 static void select_category(AppCtx *ctx, GtkWidget *entry, const char *name) {
     GtkWidget *box = g_object_get_data(G_OBJECT(entry), "category-box");
-    g_autofree char *selected = g_strdup(name);
+    bool unfiled = !name || !*name || !g_ascii_strcasecmp(name, "Inbox") || !g_ascii_strcasecmp(name, "General");
+    g_autofree char *selected = g_strdup(unfiled ? "General" : name);
     if (entry == ctx->editor_cat_new_entry && g_strcmp0(ctx->editor_cat, selected)) {
         g_free(ctx->editor_cat);
         ctx->editor_cat = g_strdup(selected);
@@ -210,7 +211,7 @@ static void category_activate(GtkEntry *entry, AppCtx *ctx) {
 
 static void category_clicked(GtkButton *button, AppCtx *ctx) {
     GtkWidget *entry = g_object_get_data(G_OBJECT(button), "category-entry");
-    select_category(ctx, entry, gtk_button_get_label(button));
+    select_category(ctx, entry, g_object_get_data(G_OBJECT(button), "category-value"));
 }
 
 static void category_new(GtkButton *button, AppCtx *ctx) {
@@ -229,7 +230,7 @@ static gboolean reveal_category(GtkWidget *pill, GdkFrameClock *clock, gpointer 
     (void)clock;
     (void)data;
     GtkWidget *scroll = gtk_widget_get_ancestor(pill, GTK_TYPE_SCROLLED_WINDOW);
-    if (!scroll) return G_SOURCE_REMOVE;
+    if (!scroll || !gtk_widget_has_css_class(pill, "active")) return G_SOURCE_REMOVE;
     GtkAdjustment *adj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(scroll));
     double page = gtk_adjustment_get_page_size(adj);
     if (page <= 0 || !gtk_widget_get_width(pill)) return G_SOURCE_CONTINUE;
@@ -239,8 +240,12 @@ static gboolean reveal_category(GtkWidget *pill, GdkFrameClock *clock, gpointer 
     return G_SOURCE_REMOVE;
 }
 
+void emocon_reveal_active_pill(GtkWidget *pill) {
+    gtk_widget_add_tick_callback(pill, reveal_category, NULL, NULL);
+}
+
 static void fill_categories(AppCtx *ctx, GtkWidget *box, GtkWidget *entry, const char *selected) {
-    static const char *defaults[] = {"AI Prompts", "Code", "Work", "Notes", "General"};
+    static const char *defaults[] = {"General", "AI Prompts", "Code", "Work", "Notes"};
     GPtrArray *cats = ctx->snips_categories;
     bool use_defaults = !cats || !cats->len;
     guint count = use_defaults ? G_N_ELEMENTS(defaults) : cats->len;
@@ -250,11 +255,12 @@ static void fill_categories(AppCtx *ctx, GtkWidget *box, GtkWidget *entry, const
         if (i == count && found) break;
         const char *name = i == count ? selected :
             (use_defaults ? defaults[i] : g_ptr_array_index(cats, i));
-        GtkWidget *pill = add_button(box, name, "emocon-cat-pill", G_CALLBACK(category_clicked), ctx);
+        GtkWidget *pill = add_button(box, !g_ascii_strcasecmp(name, "General") ? "Inbox" : name, "emocon-cat-pill", G_CALLBACK(category_clicked), ctx);
         g_object_set_data(G_OBJECT(pill), "category-entry", entry);
-        if (g_strcmp0(name, selected) == 0) {
+        g_object_set_data_full(G_OBJECT(pill), "category-value", g_strdup(name), g_free);
+        if (!g_ascii_strcasecmp(name, selected)) {
             gtk_widget_add_css_class(pill, "active");
-            gtk_widget_add_tick_callback(pill, reveal_category, NULL, NULL);
+            emocon_reveal_active_pill(pill);
             found = true;
         }
     }
@@ -1018,7 +1024,7 @@ void emocon_open_snip_editor(AppCtx *ctx, const char *orig_title, const char *ti
     ctx->editor_orig_title = g_strdup(editing ? orig_title : "");
     gtk_label_set_text(GTK_LABEL(ctx->editor_title_lbl), editing ? "Edit Note / Snip" : "New Note / Snip");
     gtk_editable_set_text(GTK_EDITABLE(ctx->editor_title_entry), title ? title : "");
-    select_category(ctx, ctx->editor_cat_new_entry, cat && *cat ? cat : "Notes");
+    select_category(ctx, ctx->editor_cat_new_entry, cat && *cat ? cat : "General");
     gtk_editable_set_text(GTK_EDITABLE(ctx->editor_tags_entry), tags ? tags : "");
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(ctx->editor_body_view));
     gtk_text_buffer_set_text(buffer, body ? body : "", -1);
@@ -1041,12 +1047,15 @@ void emocon_open_snip_editor(AppCtx *ctx, const char *orig_title, const char *ti
     gtk_widget_grab_focus(editing ? ctx->editor_body_view : ctx->editor_title_entry);
 }
 
-void emocon_open_add_text_snippet_sheet(AppCtx *ctx) {
+const char *emocon_new_snip_category(AppCtx *ctx) {
     const char *cat = ctx->active_cat;
-    if (!*cat || !strcmp(cat, "All") || !strcmp(cat, "Pinned") || !strcmp(cat, "Clipboard") ||
-        !strcmp(cat, "Archive") || !strcmp(cat, "Trash"))
-        cat = "Notes";
-    emocon_open_snip_editor(ctx, NULL, "", cat, "", "");
+    if (strcmp(ctx->page, "snippets")) return "Notes";
+    if (!*cat || !g_ascii_strcasecmp(cat, "Inbox")) return "General";
+    return emocon_is_snip_category(cat) ? cat : "Notes";
+}
+
+void emocon_open_add_text_snippet_sheet(AppCtx *ctx) {
+    emocon_open_snip_editor(ctx, NULL, "", emocon_new_snip_category(ctx), "", "");
 }
 
 void emocon_close_snip_editor(AppCtx *ctx, bool force) {
@@ -1116,9 +1125,10 @@ void emocon_on_editor_saved(AppCtx *ctx, const char *final_title, const char *ca
     emocon_close_snip_editor(ctx, true);
     g_free(ctx->pending_select_val_id);
     ctx->pending_select_val_id = g_strdup(final_title);
+    if (cat && !g_ascii_strcasecmp(cat, "General")) cat = "Inbox";
     if (cat && *cat && !strcmp(ctx->page, "snippets") && strcmp(ctx->active_cat, "All") &&
         strcmp(ctx->active_cat, cat)) {
-        g_strlcpy(ctx->active_cat, strlen(cat) < sizeof(ctx->active_cat) ? cat : "All", sizeof(ctx->active_cat));
+        g_strlcpy(ctx->active_cat, strlen(cat) < sizeof(ctx->active_cat) ? cat : "Inbox", sizeof(ctx->active_cat));
         emocon_remember_snips_tab(ctx, ctx->active_cat);
     }
     g_autofree char *message = g_strdup_printf("Saved “%s” ✓", final_title);
@@ -1311,7 +1321,7 @@ void emocon_open_cat_manage_sheet(AppCtx *ctx, const char *existing_cat) {
         gtk_editable_set_text(GTK_EDITABLE(entry), existing_cat);
         g_object_set_data_full(G_OBJECT(entry), "existing-category", g_strdup(existing_cat), g_free);
         GtkWidget *del = add_button(row, "Delete tab", "emocon-danger-pill", G_CALLBACK(category_delete), ctx);
-        gtk_widget_set_tooltip_text(del, "Moves snippets to General — nothing is lost");
+        gtk_widget_set_tooltip_text(del, "Moves snippets to Inbox — nothing is lost");
     }
     reveal_sheet(ctx, entry);
 }

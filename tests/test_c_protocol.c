@@ -256,6 +256,22 @@ int main(void) {
     assert(ctx->gif_cache_dir && strcmp(ctx->gif_cache_dir, "/tmp/my\ncache") == 0);
     assert(ctx->clip_index_damaged == false && ctx->gif_index_damaged == false);
 
+    /* Virtual tabs are display choices. The editor sends General for Inbox. */
+    assert(!emocon_is_snip_category("iNbOx") && emocon_is_snip_category("General"));
+    assert(!strcmp(ctx->snips_default_tab, "last") && !strcmp(ctx->snips_last_cat, "Inbox"));
+    emocon_parse_config_kv(ctx, "snips_default_tab=inbox\nsnips_last_cat=gEnErAl\n");
+    assert(!strcmp(ctx->snips_default_tab, "inbox") && !strcmp(ctx->snips_last_cat, "Inbox"));
+    emocon_parse_config_kv(ctx, "snips_default_tab=clipboard\nsnips_last_cat=All\n");
+    assert(!strcmp(ctx->snips_default_tab, "clipboard") && !strcmp(ctx->snips_last_cat, "All"));
+    emocon_parse_config_kv(ctx, "snips_default_tab=all\nsnips_last_cat=TRASH\n");
+    assert(!strcmp(ctx->snips_default_tab, "all") && !strcmp(ctx->snips_last_cat, "Inbox"));
+    g_strlcpy(ctx->page, "snippets", sizeof(ctx->page));
+    g_strlcpy(ctx->active_cat, "Inbox", sizeof(ctx->active_cat));
+    assert(!strcmp(emocon_new_snip_category(ctx), "General"));
+    g_strlcpy(ctx->active_cat, "Code", sizeof(ctx->active_cat));
+    assert(!strcmp(emocon_new_snip_category(ctx), "Code"));
+    ctx->page[0] = ctx->active_cat[0] = '\0';
+
     /* 14. GIF_PROVIDER_STATE preserves pending-legacy-key flag from optional 5th tab field (P1-C) */
     send_resp(ctx, "GIF_PROVIDER_STATE", "klipy\t0\t1\tSelected KLIPY\t1");
     assert(strcmp(ctx->gif_provider, "klipy") == 0);
