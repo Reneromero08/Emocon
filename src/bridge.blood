@@ -1399,7 +1399,7 @@ fn snip_read_reply(cfg: Config, parts: Vec<str>) -> Option<HostReply> {
                 }
             }
         }
-        let body = if op == "SNIP_EXPAND_CLEAN" { strip_markdown_plain_text(sn.text) } else { sn.text }
+        let body = if op == "SNIP_EXPAND_CLEAN" { clean_snippet_template(sn.text) } else { sn.text }
         if expand_snippet_template(body, unescape_tsv(parts[2]), unescape_tsv(parts[3]), unescape_tsv(parts[4]), vars) is .Some(text) {
             return reply_str("SNIP_EXPANDED", escape_tsv(text))
         }

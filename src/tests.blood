@@ -6360,6 +6360,25 @@ fn snips_request(mut f: SnipsFixture, cmd: str, expected: str) -> str needs { st
     data
 }
 
+test "snips_clean_expansion_preserves_underscore_fields_and_verbatim_answers" {
+    provide { std.sys.Host, EmoconHost } {
+        let cfg = Config { text_snippets: [
+            TextSnippet { title: "Hi", text: "Hi {{_name_}}" },
+            TextSnippet { title: "Hello", text: "# **Hello** {{first_name}} {{last_name}}" },
+            TextSnippet { title: "Wrapped", text: "_{{_name_}}_ [profile](https://example.org/%5F/{{user id}}) &#95; &amp;" },
+        ] }
+        let f = SnipsFixture { cat: build_catalog([], PanelsData {}), cfg: move cfg, path: "", dir: "", gif_dir: "" }
+        assert snips_request(mut f, "SNIP_TEMPLATE_CHECK\tHi", "TEMPLATE_INFO") == "Hi\t0\t0\t_name_"
+        let hi = "SNIP_EXPAND_CLEAN\tHi\t\t\t\t_name_=**Ada**"
+        assert snips_request(mut f, hi, "SNIP_EXPANDED") == "Hi **Ada**"
+        assert snips_request(mut f, "SNIP_TEMPLATE_CHECK\tHello", "TEMPLATE_INFO") == "Hello\t0\t0\tfirst_name\tlast_name"
+        let hello = "SNIP_EXPAND_CLEAN\tHello\t\t\t\tfirst_name=_Ada_\tlast_name=**Lovelace** {{date}}"
+        assert snips_request(mut f, hello, "SNIP_EXPANDED") == "Hello _Ada_ **Lovelace** {{date}}"
+        let wrapped = "SNIP_EXPAND_CLEAN\tWrapped\t\t\t\t_name_=_Ada_\tuser id=42"
+        assert snips_request(mut f, wrapped, "SNIP_EXPANDED") == "_Ada_ profile (https://example.org/%5F/42) &#95; &amp;"
+    }
+}
+
 fn check_snips_setting(mut f: SnipsFixture, key: str, values: Vec<str>) needs { std.sys.Fs, std.sys.Clock, EmoconHost } {
     for value in values {
         let _ = snips_request(mut f, std.text.join(["SET", key.clone(), value.clone()], "\t"), "")

@@ -78,6 +78,28 @@ pub fn inspect_snippet_template(text: str) -> TemplateInfo {
     info
 }
 
+// Keep the whole document together so Markdown can span fields. The cleaner
+// leaves entities intact, so hide emphasis markers and link-target spaces
+// inside valid names. Escape literal ampersands first and restore them last.
+fn clean_snippet_template(raw: str) -> str {
+    let text = raw.replace("&", "&amp;")
+    let masked = std.text.with_capacity(text.len())
+    let cur = TemplateCursor {}
+    let literal: u64 = 0
+    while cur.pos < text.len() {
+        let name = next_template_name(text, mut cur)
+        if name.is_empty() { break }
+        masked.push(text[literal..cur.start])
+        masked.push("{{")
+        masked.push(name.replace("_", "&#95;").replace(" ", "&#32;"))
+        masked.push("}}")
+        literal = cur.pos
+    }
+    if literal == 0 { return strip_markdown_plain_text(raw) }
+    masked.push(text[literal..text.len()])
+    strip_markdown_plain_text(masked).replace("&#95;", "_").replace("&#32;", " ").replace("&amp;", "&")
+}
+
 pub fn expand_snippet_template(text: str, clip_text: str, date_str: str, time_str: str, vars: Map<str, str>, limit: u64 = 1048576) -> Option<str> {
     if text.len() > limit { return .None }
     let out = std.text.with_capacity(text.len())
