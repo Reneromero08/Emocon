@@ -5970,6 +5970,9 @@ uint64_t emocon_host_open(
     gtk_label_set_xalign(GTK_LABEL(ctx->footer_label), 0.0f);
     gtk_widget_set_hexpand(ctx->footer_label, TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(ctx->footer_label), PANGO_ELLIPSIZE_END);
+    /* Selection text can include a full snippet title. Use the available
+     * footer space without growing the window's natural width. */
+    gtk_label_set_max_width_chars(GTK_LABEL(ctx->footer_label), 1);
     gtk_box_append(GTK_BOX(footer), ctx->footer_label);
 
     GtkWidget *grip = gtk_drawing_area_new();

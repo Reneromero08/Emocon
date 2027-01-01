@@ -517,6 +517,28 @@ fn check_snips_geometry(label: str, g: WinGeom) -> bool needs { std.sys.Stdio } 
     check_geom_ok(label, g)
 }
 
+// The middle of both text views should contain several wrapped rows of W's.
+// Geometry alone would also pass for an empty or horizontally clipped view.
+fn verify_wrapped_snip_ppm(path: str, label: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return false }
+    let (w, h, pos) = parse_ppm_header(raw)
+    if w != 360 || h != 400 || raw.len() < pos + 360 * 400 * 3 { return false }
+    let rows: u64 = 0
+    for y in 250..305 {
+        let ink: u64 = 0
+        for x in 40..320 {
+            let off = pos + (y * 360 + x) * 3
+            if raw[off] > 100 && raw[off + 1] > 100 && raw[off + 2] > 100 { ink += 1 }
+        }
+        if ink >= 20 { rows += 1 }
+    }
+    if rows >= 16 { return true }
+    let msg = "FAIL: expected wrapped text in "
+    msg.push(label)
+    print_err(msg)
+    false
+}
+
 fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, EmoconHost } {
     let cfg_path = std.path.join(std.path.join(std.path.join(tmp_home, ".config"), "emocon"), "config.json")
     let clip_dir = std.path.join(std.path.join(std.path.join(tmp_home, ".cache"), "emocon"), "clip")
@@ -549,11 +571,13 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Clock, std.sys.Fs, s
     })
     add_text_snippet(
         mut cfg,
-        "Diff Review",
-        "{{Reviewer}} {{Project}} {{Status}} {{Branch}} {{Notes}} Check every edge case: UTF-8 boundaries, memory safety, and C\\Windows paths 😀🔥🎉",
+        "Diff Review for the desktop clipboard and snippet template editor",
+        "{{Reviewer}} {{Project name for the current code review}} {{Status}} {{Branch}} {{Notes}} Check every edge case: UTF-8 boundaries, memory safety, and C\\Windows paths 😀🔥🎉",
         "AI Prompts",
         ["review", "audit"],
     )
+    // Snips are prepended. Keep an image first and an unbroken line second.
+    add_text_snippet(mut cfg, std.text.repeat("Long title ", 10), std.text.repeat("W", 400), "Notes", ["long"])
     add_image_snippet(mut cfg, "Brand Card", snip_png, 160, 90, "Images", ["logo", "fixture"])
     add_text_snippet(mut cfg, "Old Prompt", "Temporary trashed prompt body", "Work", ["old"])
     let _ = trash_text_snippet(mut cfg, "Old Prompt")
@@ -777,8 +801,10 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         sleep_ms(180)
         let _ = run_sh("xdotool key Escape")
         sleep_ms(300)
-        if find_wid_for_pid(child_pid, 5) != wid || !check_snips_geometry("SnipsAfterEditor", get_win_geom(wid)) {
+        if find_wid_for_pid(child_pid, 5) != wid {
             print_err("FAIL: Escape did not return to the Snips picker")
+            ok = false
+        } else if !check_snips_geometry("SnipsAfterEditor", get_win_geom(wid)) {
             ok = false
         } else {
             let ppm = std.path.join(tmp, "snips_after_editor.ppm")
@@ -798,6 +824,33 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         sleep_ms(250)
         if find_wid_for_pid(child_pid, 5) != wid {
             print_err("FAIL: Quick Look did not open")
+            ok = false
+        }
+    }
+    if ok {
+        // Open the 400-character line in Quick Look and then its full editor.
+        let _ = run_sh("xdotool key ctrl+Right space")
+        sleep_ms(300)
+        let preview = get_win_geom(wid)
+        if !check_snips_geometry("SnipsQuickLookLongLine", preview) { ok = false }
+        let preview_ppm = std.path.join(tmp, "snips_quicklook_long.ppm")
+        capture_ppm(wid, preview_ppm)
+        if !verify_wrapped_snip_ppm(preview_ppm, "Quick Look") { ok = false }
+        if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snips_quicklook_long.png")) }
+        // Edit is the third action in the bottom row.
+        click_at(preview.x + 170, preview.y + 337, "1")
+        sleep_ms(300)
+        if !check_snips_geometry("SnipsEditorLongLine", get_win_geom(wid)) { ok = false }
+        let editor_ppm = std.path.join(tmp, "snips_editor_long.ppm")
+        capture_ppm(wid, editor_ppm)
+        if !verify_snips_editor_ppm(editor_ppm) || !verify_wrapped_snip_ppm(editor_ppm, "editor") { ok = false }
+        if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snips_editor_long.png")) }
+        let _ = run_sh("xdotool key --delay 160 Escape ctrl+Left")
+        sleep_ms(250)
+        if find_wid_for_pid(child_pid, 5) != wid {
+            print_err("FAIL: long-line editor did not return to the Snips picker")
+            ok = false
+        } else if !check_snips_geometry("SnipsAfterLongLine", get_win_geom(wid)) {
             ok = false
         }
     }

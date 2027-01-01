@@ -96,6 +96,7 @@ static GtkWidget *add_label(GtkWidget *parent, const char *text, const char *sty
     gtk_widget_add_css_class(label, style);
     gtk_label_set_xalign(GTK_LABEL(label), 0);
     gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 1);
     gtk_widget_set_hexpand(label, TRUE);
     gtk_box_append(GTK_BOX(parent), label);
     return label;
@@ -117,7 +118,9 @@ static GtkWidget *add_entry(AppCtx *ctx, GtkWidget *parent, const char *placehol
     gtk_widget_add_css_class(entry, "emocon-search");
     gtk_widget_add_css_class(entry, "emocon-tags-entry");
     gtk_widget_set_hexpand(entry, TRUE);
-    gtk_editable_set_width_chars(GTK_EDITABLE(entry), 8);
+    /* GTK 4.14 can measure a digit at 136 px with the emoji fallback.
+     * Keep the minimum small and let the row allocate the available space. */
+    gtk_editable_set_width_chars(GTK_EDITABLE(entry), 1);
     gtk_widget_set_size_request(entry, -1, 24);
     attach_typing_focus(ctx, entry);
     gtk_box_append(GTK_BOX(parent), entry);
@@ -126,10 +129,15 @@ static GtkWidget *add_entry(AppCtx *ctx, GtkWidget *parent, const char *placehol
 
 static GtkWidget *add_scroll(GtkWidget *parent, GtkWidget *child, bool horizontal) {
     GtkWidget *scroll = gtk_scrolled_window_new();
+    /* NEVER on the horizontal axis would let a wrapped view or a template
+     * row impose its minimum width on the whole panel. */
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
-        horizontal ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER,
+        horizontal ? GTK_POLICY_AUTOMATIC : GTK_POLICY_EXTERNAL,
         horizontal ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), FALSE);
+    gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), 0);
     gtk_widget_set_hexpand(scroll, TRUE);
+    gtk_widget_set_hexpand(child, TRUE);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), child);
     gtk_box_append(GTK_BOX(parent), scroll);
     return scroll;
@@ -1244,11 +1252,17 @@ void emocon_open_template_sheet(AppCtx *ctx, const char *title, bool needs_clip,
     GtkWidget *scroll = add_scroll(ctx->sheet_card, list, false);
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 110);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+    g_autoptr(GtkSizeGroup) labels = gtk_size_group_new(GTK_SIZE_GROUP_HORIZONTAL);
     for (int i = 0; i < n_vars; i++) {
         GtkWidget *row = add_row(list, "emocon-template-row");
         GtkWidget *label = add_label(row, var_names[i], "emocon-template-lbl");
+        gtk_size_group_add_widget(labels, label);
         gtk_widget_set_tooltip_text(label, var_names[i]);
-        GtkWidget *entry = add_entry(ctx, row, var_names[i]);
+        /* Repeating the name as placeholder text also requests its full
+         * width on GTK 4.14, even with max-width-chars set. */
+        GtkWidget *entry = add_entry(ctx, row, NULL);
+        gtk_editable_set_max_width_chars(GTK_EDITABLE(entry), 1);
+        gtk_label_set_mnemonic_widget(GTK_LABEL(label), entry);
         g_ptr_array_add(ctx->template_var_names, g_strdup(var_names[i]));
         g_ptr_array_add(ctx->template_var_entries, entry);
         g_signal_connect(entry, "activate", G_CALLBACK(template_next), ctx);
