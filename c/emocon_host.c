@@ -851,7 +851,7 @@ void emocon_deliver_text_for_target(
             schedule_deliver_job(ctx, chars, false, focused ? 45 : 75, tok, commit_after_bridge_focus_cb);
             return;
         }
-        uint64_t tok = has_preset_token ? preset_token : emocon_bridge_capture_target();
+        uint64_t tok = has_preset_token ? preset_token : emocon_bridge_peek_target();
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
@@ -862,11 +862,12 @@ void emocon_deliver_text_for_target(
             finish_close_after_deliver(ctx, false);
             return;
         }
-        schedule_deliver_job(ctx, chars, true, tok != 0 ? 45 : 75, tok, commit_after_bridge_focus_cb);
+        bool focused = (tok != 0) ? emocon_bridge_focus_last() : false;
+        schedule_deliver_job(ctx, chars, true, focused ? 45 : 75, tok, commit_after_bridge_focus_cb);
         return;
     }
     if (ctx->search_active || gtk_window_is_active(GTK_WINDOW(ctx->win))) {
-        uint64_t tok = has_preset_token ? preset_token : emocon_bridge_capture_target();
+        uint64_t tok = has_preset_token ? preset_token : emocon_bridge_peek_target();
         ctx->search_active = false;
         ctx->esc_cleared_search = false;
         gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
@@ -876,8 +877,9 @@ void emocon_deliver_text_for_target(
             return;
         }
         if (tok != 0) {
-            /* Give Wayland/Mutter ~45ms to deliver keyboard + text-input-v3 focus
-             * back to the captured target app so the very first click never drops. */
+            /* Focus the captured target AFTER dropping Emocon's X11 input hint so XWayland
+             * focus handoff never races with WM_HINTS.input=true; wait ~45ms for IM focus. */
+            emocon_bridge_focus_last();
             schedule_deliver_job(ctx, chars, false, 45, tok, commit_after_bridge_focus_cb);
             return;
         }
@@ -3704,10 +3706,10 @@ static bool hide_window_to_bg_capturing_target(AppCtx *ctx, bool has_preset_toke
     ctx->bg_trim_id = g_timeout_add_seconds(2, bg_idle_trim_cb, ctx);
     emocon_save_window_geometry(ctx);
     emocon_dismiss_action_sheet(ctx);
-    /* Capture and focus the intended target BEFORE hiding Emocon so Mutter cannot auto-focus
-     * an unrelated background window when the original target disappeared. When caller already
-     * captured a pick-time token (e.g. async online GIF download), preserve it (even 0 or INVALID)! */
-    uint64_t tok = (has_preset_token && io_token) ? *io_token : emocon_bridge_capture_target();
+    /* Capture the immutable target token BEFORE hiding Emocon so Mutter cannot auto-focus
+     * an unrelated background window when Emocon unmaps. When caller already captured a
+     * pick-time token (e.g. async online GIF download), preserve it (even 0 or INVALID)! */
+    uint64_t tok = (has_preset_token && io_token) ? *io_token : emocon_bridge_peek_target();
     if (io_token) *io_token = tok;
     gtk_window_set_focus(GTK_WINDOW(ctx->win), NULL);
     ctx->search_active = false;
@@ -3721,11 +3723,16 @@ static bool hide_window_to_bg_capturing_target(AppCtx *ctx, bool has_preset_toke
     ctx->pos_applied = false;
     ctx->pos_settled = false;
     ctx->has_init_target = false;
+    /* Focus the captured target AFTER hiding Emocon so XWayland unmap never fights activation! */
+    bool focused = false;
+    if (tok != 0 && tok != EMOCON_TARGET_INVALID) {
+        focused = emocon_bridge_focus_last();
+    }
     /* Never abort an in-flight async IBus commit (e.g. XWayland web browser); let restore_prev_cb finish cleanly */
     if (!emocon_ibus_has_pending()) {
         emocon_ibus_restore_sync();
     }
-    return tok != 0 && tok != EMOCON_TARGET_INVALID;
+    return focused;
 }
 
 static bool hide_window_to_bg(AppCtx *ctx) {

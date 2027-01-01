@@ -437,10 +437,12 @@ jobs:
           #include <string.h>
           #include "emocon_ibus.h"
           extern bool emocon_ibus_extract_engine_name_from_reply(GVariant *res, char *out, size_t out_cap);
+          extern bool emocon_ibus_resolve_xkb_engine_from_list(GVariant *res, const char *layout, const char *variant, char *out, size_t out_cap);
           static int g_set_async = 0, g_set_sync = 0, g_commits = 0, g_fails = 0;
           static char g_last_async[128] = {0}, g_last_sync[128] = {0}, g_last_commit[256] = {0}, g_last_fail[256] = {0};
           static GAsyncReadyCallback g_cb = NULL; static gpointer g_ud = NULL; static gboolean g_ok = TRUE;
           static const char *g_eng_name = "xkb:us::eng";
+          static int g_global_eng_mode = 0; /* 0=normal, 1=No global engine, 2=timeout error */
           static IBusBus *g_bus_obj = NULL;
           static GObject *g_conn_obj = NULL;
           static IBusEngine *(*g_create_cb)(IBusFactory *, const gchar *, gpointer) = NULL;
@@ -516,11 +518,46 @@ jobs:
             if (m && strcmp(m, "VerifyTargetActive") == 0) {
               return g_variant_new("(b)", g_verify_active);
             }
-            if (m && strcmp(m, "Get") == 0 && g_eng_name) {
-              IBusEngineDesc *d = ibus_engine_desc_new(g_eng_name, "US", "US", "en", "MIT", "A", "", "us");
-              GVariant *ser = ibus_serializable_serialize(IBUS_SERIALIZABLE(d));
-              g_object_unref(d);
-              return g_variant_new("(v)", g_variant_new_variant(ser));
+            if (m && strcmp(m, "Get") == 0) {
+              const gchar *prop_iface = NULL, *prop_name = NULL;
+              if (pa && g_variant_is_of_type(pa, G_VARIANT_TYPE("(ss)"))) {
+                g_variant_get(pa, "(&s&s)", &prop_iface, &prop_name);
+              }
+              if (prop_name && strcmp(prop_name, "Engines") == 0) {
+                IBusEngineDesc *d1 = ibus_engine_desc_new_varargs(
+                    "name", "xkb:us:colemak:eng", "longname", "US Colemak", "description", "US Colemak",
+                    "language", "en", "license", "GPL", "author", "A", "icon", "ibus-keyboard",
+                    "layout", "us", "layout-variant", "colemak", "rank", (guint)1, NULL);
+                IBusEngineDesc *d2 = ibus_engine_desc_new_varargs(
+                    "name", "xkb:us::eng", "longname", "US", "description", "US",
+                    "language", "en", "license", "GPL", "author", "A", "icon", "ibus-keyboard",
+                    "layout", "us", "layout-variant", "", "rank", (guint)50, NULL);
+                IBusEngineDesc *d3 = ibus_engine_desc_new_varargs(
+                    "name", "xkb:de::deu", "longname", "German", "description", "German",
+                    "language", "de", "license", "GPL", "author", "A", "icon", "ibus-keyboard",
+                    "layout", "de", "layout-variant", "", "rank", (guint)50, NULL);
+                GVariantBuilder b;
+                g_variant_builder_init(&b, G_VARIANT_TYPE("av"));
+                g_variant_builder_add(&b, "v", ibus_serializable_serialize(IBUS_SERIALIZABLE(d1)));
+                g_variant_builder_add(&b, "v", ibus_serializable_serialize(IBUS_SERIALIZABLE(d2)));
+                g_variant_builder_add(&b, "v", ibus_serializable_serialize(IBUS_SERIALIZABLE(d3)));
+                g_object_unref(d1); g_object_unref(d2); g_object_unref(d3);
+                return g_variant_new("(v)", g_variant_builder_end(&b));
+              }
+              if (g_global_eng_mode == 1) {
+                g_set_error(e, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, "No global engine.");
+                return NULL;
+              }
+              if (g_global_eng_mode == 2) {
+                g_set_error(e, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "global engine timeout");
+                return NULL;
+              }
+              if (g_eng_name) {
+                IBusEngineDesc *d = ibus_engine_desc_new(g_eng_name, "US", "US", "en", "MIT", "A", "", "us");
+                GVariant *ser = ibus_serializable_serialize(IBUS_SERIALIZABLE(d));
+                g_object_unref(d);
+                return g_variant_new("(v)", g_variant_new_variant(ser));
+              }
             }
             return NULL;
           }
@@ -644,7 +681,48 @@ jobs:
             assert(x11_online_tok == EMOCON_TARGET_INVALID);
             assert(emocon_ibus_commit_for_target("https://example.invalid/x11-gif.gif", x11_online_tok) == -1);
             assert(g_commits == prev_commits);
-            printf("ok: IBus nested GlobalEngine + bus-fail + legacy-fail-closed + wlroots-VK + X11-online-invalid + overlapping restore + async target check verified\n");
+            /* 9. GNOME Wayland "No global engine." fallback resolves user's real XKB layout via IBus Engines! */
+            if (g_restore_cb) { g_cb = NULL; g_restore_cb(NULL); }
+            if (g_cb && emocon_ibus_has_pending()) { g_ok = TRUE; g_cb(G_OBJECT(g_bus_obj), NULL, g_ud); }
+            assert(!emocon_ibus_has_pending());
+            {
+              /* Direct unit check of emocon_ibus_resolve_xkb_engine_from_list rank & variant matching */
+              GVariant *engs = __wrap_g_dbus_connection_call_sync(
+                  NULL, "org.freedesktop.IBus", "/org/freedesktop/IBus", "org.freedesktop.DBus.Properties",
+                  "Get", g_variant_new("(ss)", "org.freedesktop.IBus", "Engines"),
+                  G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 200, NULL, NULL);
+              assert(engs != NULL);
+              char resolved[128] = {0};
+              assert(emocon_ibus_resolve_xkb_engine_from_list(engs, "us", "", resolved, sizeof(resolved)));
+              assert(strcmp(resolved, "xkb:us::eng") == 0);
+              assert(emocon_ibus_resolve_xkb_engine_from_list(engs, "us", "colemak", resolved, sizeof(resolved)));
+              assert(strcmp(resolved, "xkb:us:colemak:eng") == 0);
+              assert(emocon_ibus_resolve_xkb_engine_from_list(engs, "de", "", resolved, sizeof(resolved)));
+              assert(strcmp(resolved, "xkb:de::deu") == 0);
+              assert(!emocon_ibus_resolve_xkb_engine_from_list(engs, "zz", "", resolved, sizeof(resolved)));
+              g_variant_unref(engs);
+            }
+            g_global_eng_mode = 1;
+            setenv("XKB_DEFAULT_LAYOUT", "de", 1);
+            unsetenv("XKB_DEFAULT_VARIANT");
+            assert(emocon_ibus_commit("no-global-xwayland"));
+            assert(strcmp(g_last_async, "emocon-commit") == 0);
+            g_enable_cb(eng);
+            assert(g_commits == prev_commits + 1 && strcmp(g_last_commit, "no-global-xwayland") == 0);
+            assert(g_restore_cb != NULL);
+            g_cb = NULL;
+            g_restore_cb(NULL);
+            assert(strcmp(g_last_async, "xkb:us::eng") == 0 || strcmp(g_last_async, "xkb:de::deu") == 0);
+            g_ok = TRUE; g_cb(G_OBJECT(g_bus_obj), NULL, g_ud);
+            assert(!emocon_ibus_has_pending());
+            /* Real GlobalEngine D-Bus timeout error MUST STILL fail closed (0 commits)! */
+            g_global_eng_mode = 2;
+            int commits_before_timeout = g_commits;
+            assert(!emocon_ibus_commit("timeout-must-fail-closed"));
+            assert(g_commits == commits_before_timeout);
+            g_global_eng_mode = 0;
+            unsetenv("XKB_DEFAULT_LAYOUT");
+            printf("ok: IBus nested GlobalEngine + No-global-engine XKB fallback + bus-fail + legacy-fail-closed + wlroots-VK + X11-online-invalid + overlapping restore + async target check verified\n");
             return 0;
           }
           EOF
