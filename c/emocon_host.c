@@ -3839,10 +3839,7 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
         g_autofree char *decoded = snips ? emocon_unescape_tsv(next) : NULL;
         const char *line = decoded ? decoded : next;
         if (snips && !strcmp(line, "All")) {
-            GtkWidget *add = gtk_button_new_with_label("+");
-            gtk_widget_add_css_class(add, "emocon-chipbtn");
-            gtk_widget_add_css_class(add, "emocon-chip-add");
-            gtk_widget_set_can_focus(add, FALSE);
+            GtkWidget *add = emocon_make_vector_btn("emocon-chip-add", 22, 10, emocon_draw_chip_plus, NULL);
             gtk_widget_set_tooltip_text(add, "Create new Snips tab");
             g_signal_connect(add, "clicked", G_CALLBACK(on_add_chip), ctx);
             gtk_box_append(GTK_BOX(ctx->chip_box), add);
@@ -3891,7 +3888,17 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
     if (hadj && !matched_btn) gtk_adjustment_set_value(hadj, 0.0);
 }
 
+static const char *search_placeholder(const char *page) {
+    if (!strcmp(page, "kaomoji")) return "Search kaomoji (e.g. shrug, bear, flip)";
+    if (!strcmp(page, "symbols")) return "Search symbols (e.g. arrow, math, check)";
+    if (!strcmp(page, "gifs")) return "Search GIFs...";
+    if (!strcmp(page, "snippets")) return "Search snips, clips, #tag, is:code...";
+    return "Search (e.g. laugh, fire, shrug)";
+}
+
 void emocon_update_tab_indicators(AppCtx *ctx) {
+    if (ctx->search_entry)
+        gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), search_placeholder(ctx->page));
     for (int i = 0; i < 5; i++) {
         if (!ctx->tab_btns[i]) continue;
         const char *pn = (const char *)g_object_get_data(G_OBJECT(ctx->tab_btns[i]), "page");
@@ -5844,6 +5851,7 @@ uint64_t emocon_host_open(
     ctx->clip_pause_btn = gtk_button_new();
     gtk_widget_add_css_class(ctx->clip_pause_btn, "emocon-pause-pill");
     gtk_widget_set_can_focus(ctx->clip_pause_btn, FALSE);
+    gtk_widget_set_margin_start(ctx->clip_pause_btn, 4);
     gtk_widget_set_valign(ctx->clip_pause_btn, GTK_ALIGN_CENTER);
     g_signal_connect_swapped(ctx->clip_pause_btn, "clicked", G_CALLBACK(emocon_toggle_clip_pause), ctx);
     gtk_box_append(GTK_BOX(ctx->chip_bar), ctx->clip_pause_btn);
@@ -5857,7 +5865,6 @@ uint64_t emocon_host_open(
 
     /* Search entry */
     ctx->search_entry = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), "Search (e.g. laugh, fire, shrug)");
     gtk_entry_set_icon_from_icon_name(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_PRIMARY, "edit-find-symbolic");
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_PRIMARY, FALSE);
     gtk_entry_set_icon_activatable(GTK_ENTRY(ctx->search_entry), GTK_ENTRY_ICON_SECONDARY, TRUE);
@@ -6014,9 +6021,9 @@ uint64_t emocon_host_open(
         gtk_widget_set_visible(ctx->cat_bar, FALSE);
         gtk_widget_set_visible(ctx->chip_bar, TRUE);
         gtk_widget_set_visible(ctx->tone_bar, FALSE);
-        emocon_update_tab_indicators(ctx);
         emocon_request_chips(ctx, ctx->page);
     }
+    emocon_update_tab_indicators(ctx);
     if (ctx->start_hidden && ctx->keep_in_background) {
         ctx->search_active = false;
         ctx->esc_cleared_search = false;

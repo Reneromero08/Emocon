@@ -42,6 +42,20 @@ void emocon_draw_title_gear(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpo
     cairo_stroke(cr);
 }
 
+void emocon_draw_chip_plus(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    gdk_cairo_set_source_rgba(cr, &c);
+    double cx = w * 0.5, cy = h * 0.5;
+    double r = MIN(w, h) * 0.4;
+    cairo_set_line_width(cr, 1.5);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_move_to(cr, cx - r, cy); cairo_line_to(cr, cx + r, cy);
+    cairo_move_to(cr, cx, cy - r); cairo_line_to(cr, cx, cy + r);
+    cairo_stroke(cr);
+}
+
 void emocon_draw_title_close(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     (void)data;
     GdkRGBA c;

@@ -452,6 +452,7 @@ gboolean emocon_on_window_close_request(GtkWindow *w, gpointer data);
 
 /* Drawing & custom widgets (emocon_draw.c) */
 void emocon_draw_title_gear(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_chip_plus(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_title_close(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_back_arrow(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_chevron(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);

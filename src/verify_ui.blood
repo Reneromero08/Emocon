@@ -299,6 +299,81 @@ fn verify_emoji_tab_active_ppm(ppm_path: str, label: str) -> bool needs { std.sy
     true
 }
 
+fn scroll_snips_chips(wid: str, x: i64) needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.text.join(["xdotool mousemove --window", wid.clone(), i64_str(x), "84 click --repeat 4 --delay 100 1"], " ")
+    let _ = run_sh(cmd)
+    sleep_ms(200)
+}
+
+// In the dark fixture the add button is the only filled control between
+// the chevrons on Inbox. Scan above the text, then through the button center.
+fn verify_snips_plus_ppm(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return false }
+    let (w, h, pos) = parse_ppm_header(raw)
+    if w < 320 || h < 100 || pos + (w * 100 * 3).to_u64() > raw.len() { return false }
+
+    let left: i64 = 40
+    while left < w - 90 && raw[pos + ((76 * w + left) * 3).to_u64()] < 8 { left += 1 }
+    // Measure full width through the middle, clear of the rounded corners.
+    while left > 40 && raw[pos + ((84 * w + left - 1) * 3).to_u64()] >= 8 { left -= 1 }
+    let right = left
+    while right < w - 90 && raw[pos + ((84 * w + right) * 3).to_u64()] >= 8 { right += 1 }
+    if right - left < 16 || right - left > 26 {
+        print_err("FAIL: Snips add button missing or wrong width")
+        return false
+    }
+    let mid = (left + right) / 2
+    let top: i64 = 70
+    while top < 98 && raw[pos + ((top * w + mid) * 3).to_u64()] < 8 { top += 1 }
+    let bottom = top
+    while bottom < 98 && raw[pos + ((bottom * w + mid) * 3).to_u64()] >= 8 { bottom += 1 }
+    let height = bottom - top
+    if height < 20 || height > 26 || right - left != height {
+        print_err("FAIL: Snips add button is not compact and square")
+        return false
+    }
+
+    let count: i64 = 0
+    let dx: i64 = 0
+    let dy: i64 = 0
+    let arrow_count: i64 = 0
+    let arrow_dy: i64 = 0
+    let y: i64 = 70
+    while y < 98 {
+        let row = pos + (y * w * 3).to_u64()
+        // Twice the signed offset from the center, including half-pixel centers.
+        let offset = 2 * y + 1 - top - bottom
+        let x: i64 = 16
+        while x < 34 {
+            if raw[row + (x * 3).to_u64()] > 80 {
+                arrow_count += 1
+                arrow_dy += offset
+            }
+            x += 1
+        }
+        x = left
+        while x < right {
+            if raw[row + (x * 3).to_u64()] > 80 {
+                count += 1
+                dx += 2 * x + 1 - left - right
+                dy += offset
+            }
+            x += 1
+        }
+        y += 1
+    }
+    if arrow_count == 0 || arrow_dy < -3 * arrow_count || arrow_dy > 3 * arrow_count {
+        print_err("FAIL: Snips add button is misaligned with the scroll arrow")
+        return false
+    }
+    if count < 20 || count > 48 || dx * dx + dy * dy > 9 * count * count {
+        print_err("FAIL: Snips plus missing or more than 1.5px off center")
+        return false
+    }
+    print_err("PASS: Snips add button compact, square and centered")
+    true
+}
+
 fn verify_snips_tab_active_ppm(ppm_path: str, label: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     let raw = try { std.sys.Fs.read(ppm_path)? } catch {
         std.sys.IoError { .. } => {
@@ -802,6 +877,16 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         // Return to Snippets tab for Snippets sheet/clipboard/trash checks
         let _ = run_sh("xdotool key ctrl+5")
         sleep_ms(260)
+    }
+
+    if ok {
+        // Expose + before All / Archive / Trash, then restore the Inbox scroll position.
+        let bar = get_win_geom(wid)
+        scroll_snips_chips(wid, bar.w - 76)
+        let plus_ppm = std.path.join(tmp, "snips_plus.ppm")
+        capture_ppm(wid, plus_ppm)
+        if !verify_snips_plus_ppm(plus_ppm) { ok = false }
+        scroll_snips_chips(wid, 25)
     }
 
     if ok {

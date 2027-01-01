@@ -1333,29 +1333,41 @@ window.emocon-root.light .emocon-editor-textview.mono {
     font-size: 11px;
 }
 
-.emocon-cat-pill,
-.emocon-pause-pill,
-.emocon-chip-add {
-    min-width: 0;
+.emocon-cat-pill {
     min-height: 20px;
     padding: 0 7px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.emocon-cat-pill,
+button.emocon-pause-pill,
+button.emocon-chip-add {
+    min-width: 0;
+    background: rgba(255, 255, 255, 0.06);
     box-shadow: none;
     color: #c4c4c4;
     font-size: 11px;
     font-weight: 500;
 }
 
-.emocon-chip-add {
-    min-width: 20px;
+button.emocon-pause-pill,
+button.emocon-chip-add {
+    min-height: 22px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 6px;
+}
+
+button.emocon-chip-add {
+    min-width: 22px;
+    margin: 0 3px;
     padding: 0;
 }
 
 .emocon-cat-pill:hover,
-.emocon-pause-pill:hover,
-.emocon-chip-add:hover {
+button.emocon-pause-pill:hover,
+button.emocon-chip-add:hover {
     background-color: rgba(255, 255, 255, 0.13);
     color: #ffffff;
 }
@@ -1394,24 +1406,24 @@ window.emocon-root.light .emocon-editor-discard-bar {
 }
 
 window.emocon-root.light .emocon-cat-pill,
-window.emocon-root.light .emocon-pause-pill,
-window.emocon-root.light .emocon-chip-add {
+window.emocon-root.light button.emocon-pause-pill,
+window.emocon-root.light button.emocon-chip-add {
     background-color: #f0f0f0;
     border-color: rgba(0, 0, 0, 0.08);
     color: #3a3a3a;
 }
 
 window.emocon-root.light .emocon-cat-pill:hover,
-window.emocon-root.light .emocon-pause-pill:hover,
-window.emocon-root.light .emocon-chip-add:hover {
+window.emocon-root.light button.emocon-pause-pill:hover,
+window.emocon-root.light button.emocon-chip-add:hover {
     background-color: #e4e4e4;
     color: #111111;
 }
 
 .emocon-cat-pill.active,
-.emocon-pause-pill.paused,
+button.emocon-pause-pill.paused,
 window.emocon-root.light .emocon-cat-pill.active,
-window.emocon-root.light .emocon-pause-pill.paused {
+window.emocon-root.light button.emocon-pause-pill.paused {
     color: @emocon_accent;
     border-color: currentColor;
     font-weight: 700;
@@ -1425,7 +1437,7 @@ window.emocon-root.light .emocon-editor-textwrap:focus-within {
 /* Accent overrides (default is logo crimson #C81E32) */
 window.emocon-root.accent-blue .emocon-toptab.active,
 window.emocon-root.accent-blue .emocon-cat-pill.active,
-window.emocon-root.accent-blue .emocon-pause-pill.paused,
+window.emocon-root.accent-blue button.emocon-pause-pill.paused,
 window.emocon-root.accent-blue .emocon-tab.active,
 window.emocon-root.accent-blue .emocon-chipbtn.active,
 window.emocon-root.accent-blue .emocon-snippet-cat,
@@ -1456,7 +1468,7 @@ window.emocon-root.accent-blue .emocon-chipbtn.emocon-chip-drop { border-color: 
 
 window.emocon-root.accent-purple .emocon-toptab.active,
 window.emocon-root.accent-purple .emocon-cat-pill.active,
-window.emocon-root.accent-purple .emocon-pause-pill.paused,
+window.emocon-root.accent-purple button.emocon-pause-pill.paused,
 window.emocon-root.accent-purple .emocon-tab.active,
 window.emocon-root.accent-purple .emocon-chipbtn.active,
 window.emocon-root.accent-purple .emocon-snippet-cat,
@@ -1487,7 +1499,7 @@ window.emocon-root.accent-purple .emocon-chipbtn.emocon-chip-drop { border-color
 
 window.emocon-root.accent-green .emocon-toptab.active,
 window.emocon-root.accent-green .emocon-cat-pill.active,
-window.emocon-root.accent-green .emocon-pause-pill.paused,
+window.emocon-root.accent-green button.emocon-pause-pill.paused,
 window.emocon-root.accent-green .emocon-tab.active,
 window.emocon-root.accent-green .emocon-chipbtn.active,
 window.emocon-root.accent-green .emocon-snippet-cat,
@@ -1518,7 +1530,7 @@ window.emocon-root.accent-green .emocon-chipbtn.emocon-chip-drop { border-color:
 
 window.emocon-root.accent-amber .emocon-toptab.active,
 window.emocon-root.accent-amber .emocon-cat-pill.active,
-window.emocon-root.accent-amber .emocon-pause-pill.paused,
+window.emocon-root.accent-amber button.emocon-pause-pill.paused,
 window.emocon-root.accent-amber .emocon-tab.active,
 window.emocon-root.accent-amber .emocon-chipbtn.active,
 window.emocon-root.accent-amber .emocon-snippet-cat,
