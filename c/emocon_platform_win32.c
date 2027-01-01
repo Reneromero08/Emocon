@@ -7,6 +7,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdlib.h>
+#include <string.h>
 
 static HWND volatile g_emocon_hwnd = NULL;
 static HWND volatile g_last_target_hwnd = NULL;
@@ -212,6 +213,7 @@ static bool win32_hwnd_is_verified_foreground(HWND expected) {
 int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
     if (!utf8_text || !*utf8_text) return 0;
     if (target_token == EMOCON_TARGET_INVALID) return -1;
+    if (emocon_delivery_disabled_for_test()) return 1;
     /* Use the immutable HWND captured before the host delivery delay when provided;
      * abort immediately with -1 if foreground or remembered target changed. */
     HWND target = (target_token != 0) ? (HWND)(uintptr_t)target_token : load_target_hwnd();
@@ -278,6 +280,7 @@ static bool win32_focus_target(HWND target) {
 }
 
 uint64_t emocon_bridge_capture_target(void) {
+    if (emocon_delivery_disabled_for_test()) return 0;
     HWND target = load_target_hwnd();
     if (!win32_focus_target(target)) {
         return EMOCON_TARGET_INVALID;
@@ -286,6 +289,7 @@ uint64_t emocon_bridge_capture_target(void) {
 }
 
 uint64_t emocon_bridge_peek_target(void) {
+    if (emocon_delivery_disabled_for_test()) return 0;
     HWND target = load_target_hwnd();
     HWND self_hwnd = load_emocon_hwnd();
     if (!target || !IsWindow(target) || target == self_hwnd) {
@@ -300,11 +304,11 @@ uint64_t emocon_bridge_capture_online_target(void) {
 }
 
 bool emocon_bridge_focus_last(void) {
-    return win32_focus_target(load_target_hwnd());
+    return !emocon_delivery_disabled_for_test() && win32_focus_target(load_target_hwnd());
 }
 
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
-    if (target_token == EMOCON_TARGET_INVALID) return false;
+    if (emocon_delivery_disabled_for_test() || target_token == EMOCON_TARGET_INVALID) return false;
     HWND target = (target_token != 0) ? (HWND)(uintptr_t)target_token : load_target_hwnd();
     if (!win32_focus_target(target)) return false;
     Sleep(35);
@@ -321,6 +325,8 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
     UINT sent = SendInput(4, in, sizeof(INPUT));
     return sent == 4;
 }
+
+bool emocon_bridge_copy_selection(void) { return false; }
 
 bool emocon_bridge_paste_clipboard(void) {
     return emocon_bridge_paste_clipboard_for_target(0);

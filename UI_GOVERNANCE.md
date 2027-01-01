@@ -1,31 +1,55 @@
 # Emocon UI Governance & Verification Spec
 
-Every UI change—on `main` (GTK4) and on any future native Blood `pkg/ui` frontend—must satisfy these hard invariants before committing.
+Apply these rules to the GTK4 picker and to any future frontend. The pre-commit hook runs the automated checks in section 4. The interaction checks below also cover cases for manual review.
 
 ## 1. Geometry & Layout Invariants
-- **Default panel size:** `360×400` px. No tab, sub-menu, populated snippet/clipboard/image/trash card, settings card, or action sheet may expand the window width past `360px` or height past `400px` in Compact, Normal, or Large density.
-- **Scrollbar gutter:** Every scrollable container using the overlay thin scrollbar **must** reserve at least `14px` of trailing margin (`margin-end`) so the thumb never overlaps text, pills, or keycap badges.
-- **No font-glyph icons for geometric controls:** Arrows (`←`), close (`×`), chevrons (`‹`/`›`), gears, stars, pencils, bookmarks, trash cans, and undo/redo icons **must** be drawn as vector paths centered on `(w/2, h/2)` rather than Unicode text glyphs.
+- **Default panel size** — Keep the default `360×400` px panel within those bounds in Compact, Normal and Large density, including populated lists, Settings, sheets and the editor. A user can resize the window.
+- **GTK 4.14 sizing** — Keep both `GtkStack` homogeneity flags off. A hidden page must never dictate the visible page’s size. With an emoji fallback font, GTK can measure a digit at 136 px. The default eight-character entry request plus padding can force a width of 1,136 px even for an empty editor. Give expanding sheet and editor entries `width-chars=1`. This controls sizing without limiting input length.
+- **Scrollable content** — In `add_scroll` set `propagate-natural-width=FALSE`, `min-content-width=0` and horizontal expansion. Use horizontal `GTK_POLICY_AUTOMATIC` for category pills and `GTK_POLICY_EXTERNAL` for the template list and wrapped editor and Quick Look bodies. Keep `GTK_WRAP_WORD_CHAR` so long tokens wrap. Ellipsize sheet and footer labels. Align template field labels, show full names in tooltips and avoid repeating them as entry placeholders.
+- **Scrollbar gutter** — Reserve at least `14px` at the trailing edge of content under the thin overlay scrollbar so it cannot cover text, pills or keycaps.
+- **Geometric controls** — Draw arrows, close, chevrons, gears, stars, pencils, bookmarks, trash cans and undo/redo icons as vector paths centered on `(w/2, h/2)`.
 
 ## 2. Visual & Palette Invariants
-- **Active indicator:** Bold logo-crimson (`#C81E32`) text/icon (or user-selected accent), no blue underline bars, and zero stale `#0078d4` / `#0067b8` defaults in light mode.
-- **Selection highlight:** Neutral background (`rgba(255,255,255,0.06)` dark / `rgba(0,0,0,0.05)` light) with darkened accent border (`#8F1524` for crimson) so emoji colors remain undistorted across all 5 accents in both dark and light modes.
-- **Dark & Light parity:** Every new widget class must define both dark and `window.emocon-root.light` rules.
+- **Active indicator** — Use bold logo-crimson (`#C81E32`) text/icon (or user-selected accent), no blue underline bars, and zero stale `#0078d4` / `#0067b8` defaults in light mode.
+- **Selection highlight** — Use a neutral background (`rgba(255,255,255,0.06)` dark / `rgba(0,0,0,0.05)` light) with darkened accent border (`#8F1524` for crimson) so emoji colors remain undistorted across all 5 accents in both dark and light modes.
+- **Dark & Light parity** — Every new widget class must define both dark and `window.emocon-root.light` rules.
 
 ## 3. Keyboard, Clipboard & Platform Invariants
 - Opens with search bar focused and item `0` selected.
-- `Ctrl+Arrows` moves spatially across mixed-span recents and sections; `nav_cells` is rebuilt from live DOM order on every view or recents refresh.
-- `Ctrl+Shift+Left/Right` switches sub-menus and selects the first cell in the target section; chip rebuilds preserve `active_cat`. `Ctrl+Shift+Up/Down` reorders the selected snip within its active category and pin group without mutating pins; snippet card drags use private in-process `EmoconSnipDrag` `GBoxed` values (never leaking titles or accepting spoofed external text drops).
-- `Enter` / `Shift+Enter` inserts/pastes the selected cell (and safely no-ops on Trash cards); `Esc` unwinds sheet → Shortcuts → Settings → search text → search focus → hide, resetting the search bar and active tab to default **Emoji** on close. `Super+V` (`SIGUSR2` / `--snips`) wakes directly on Snips, switches to Snips if open on another tab, or toggles closed if already on Snips.
-- **Zero-clipboard** for normal emoji/kaomoji/symbol/text-snippet and short clipboard insertion (with `emocon_ibus_has_pending()` guarding IBus engine restore so `Enter`-close never strands queued XWayland commits); native OS paste (Mutter virtual keyboard with terminal-aware `Ctrl+Shift+V` / opt-in wlroots `c/emocon_wayland_vk.c` / Win32 `SendInput` / opt-in macOS `CGEvent`, **zero `xdotool`**) for images, multiline text (`\n`/`\r`/`\t`), and >2 KB blobs.
-- **Zero hardcoded external apps:** File opening uses XDG `OpenURI.OpenFile` portal with FD forwarding (Flatpak-safe) + `GtkFileLauncher` fallback.
-- **Cross-OS C symbol parity:** Every symbol declared in `c/emocon_ibus.h` and `c/emocon_x11.h` must exist in Linux, Win32, and macOS backends.
+- `Ctrl+Arrows` moves spatially across mixed-span recents and sections. Rebuild `nav_cells` from live widget order after a view or recents refresh.
+- `Ctrl+Shift+Left/Right` switches categories and preserves the active chip on rebuild. `Ctrl+Shift+Up/Down` reorders a snip within its category and pin group. Use the private `EmoconSnipDrag` boxed type for card drags. Reject external plain-text drops on Snips chips.
+- `Enter` picks the selection and `Shift+Enter` inverts the close preference. Trash cards cannot be inserted. `Esc` first dismisses a sheet, pending Snips read or Settings overlay. With a query, consecutive presses clear the text, release search focus and hide the picker. A normal reopen starts on Emoji. `Super+V` wakes on Snips, switches to Snips from another tab or toggles closed when already on Snips, subject to the draft guard.
+- **Delivery** — Direct typing on supported backends leaves the clipboard alone. Keep `emocon_ibus_has_pending()` in the Enter-close path for asynchronous XWayland commits. Images, animated files and text containing CR, LF or a tab or exceeding 2,048 bytes use clipboard paste. Use the [native delivery paths](DESIGN.md#focus-and-delivery) or leave the item ready for manual paste.
+- **File launch** — Use the XDG `OpenURI.OpenFile` portal with file descriptor forwarding and a `GtkFileLauncher` fallback on Linux. Avoid hardcoded external applications.
+- **Cross-platform symbols** — Keep the public platform functions in `c/emocon_ibus.h` and `c/emocon_x11.h` available across Linux, Win32 and macOS.
 
-## 4. Mandatory Pre-Commit & CI Verification Gate (`.githooks/pre-commit`)
-1. Strict C check: `clang -fsyntax-only -Wall -Wextra -Wshadow -Wformat=2 -Werror=unused-function` across all Linux C host files.
-2. Pure-Blood repo governance (`make check-repo` → `./emocon-blood --check-repo`): enforces zero `xdotool`/`xclip`/`xsel`/`wl-copy`/`wl-paste` or hardcoded external apps in `c/`, zero raw `fopen()` outside `c/emocon_ibus.c`, guarded `gdk_clipboard_set_*`, zero unguarded `emocon_ibus_restore_sync()` in `c/emocon_host.c`, API key non-exposure, canonical namespace/UUID, zero `*.py` files, clean CSS palette & full-bleed GIF cards, and Linux/Win32/macOS C symbol parity.
-3. `make test` (`blood check` + `blood test` — **40 suites** covering layout/placement, catalog/FE0F/binary cache/bitmask search, symbols/kaomoji, fuzzy/frecency/snippets, config sanitization/corruption/backup, disk-backed clipboard budget/unpin/trash/orphan-recovery, GIF vault/online TTL cache/header validation/unlisted-payload reconciliation, bounded O(n) Markdown-to-plain-text cleaning & clean-paste protocol, Snips organization/pinned-first reorder/recat/undo, `Super+V` & KDE/Hyprland/Sway shortcut sync, XWayland Enter-close IBus queue safety, onboarding path resolution, Windows/Linux installers & ownership guards, repo governance rules, full host protocol end-to-end, adversarial queries/TSV invariants, and 3,944-emoji Pango 0-tofu check).
-4. `blood lint` clean of unwired exports, shadowed params, needless clones, unmarked `Copy` structs, and `clone_in_loop` allocations (also enforced in Linux CI).
-5. `make test-ui` (`./emocon-blood --verify-ui` in Xvfb, 100% Blood): **46 checks** covering `<= 360×400` across Emoji, Kaomoji, Symbols, GIFs (incl. live animated pixel-diff verification, Vault/Trash/Sheet), Snips (All, Clipboard, Trash, Sheets, live `Ctrl+Shift+Down` reorder + `Ctrl+Z` undo persistence), all 4 Settings tabs (General, GIFs & Clips, System, Shortcuts + `Ctrl+/`), Light+Large mode across tabs; pixel-verifies Back arrow centering (`<= 1.5px`); verifies 3-stage `Esc`, `Enter`-close + reset-to-Emoji, `SIGUSR1` hide/re-show, and `SIGUSR2` (`Super+V`) / `--snips` cold-start.
-6. **Visual screenshot review:** Inspect screenshots of every modified view before declaring done.
-7. **Future Blood `pkg/ui` parity rule:** Any future native Blood `pkg/ui` frontend cannot replace the GTK4 host on `main` until it passes the same `--verify-ui` geometry, color-emoji 0-tofu, animated GIF, centering, keyboard, and screenshot parity checks against this spec.
+### Snips interaction checks
+
+Keep these views inside the default `360×400` panel at every density. Check long titles, unbroken text, large images and many categories in both themes.
+
+- **Snips bar** — Keep the **+** chip available to create tabs and the **Pause** pill visible on Snips. Verify the ten-minute countdown, indefinite pause and resume cycle. Right-click a custom tab to rename or delete it. Keep Archive and Trash available even when empty. Both active clips and snips can be pinned, trashed or dropped on categories. Category drops save clips as snips and move existing snips. Only active clips can be dragged to Archive. Hide **Clear unpinned** on Pinned and filtered results.
+- **Note / Snip Editor** — Focus the title for a new note and the body for an edit. Keep the category pills, tags, scrollable body, Monospace toggle, counts and Save reachable. Verify **Open as Note** and **Clean Note** on clipboard text. **+ New** must validate on `Enter` and on save, reuse an existing spelling and reject blank, reserved or oversized names. A rename collision or failed save must preserve the draft.
+- **Unsaved changes** — Route editor keys before picker shortcuts. `Ctrl+S` saves. A changed draft must block leaving via `Esc`, tab switch, Settings or hide. Replace the header with **Discard** and **Keep** so the prompt fits. A second `Esc` keeps editing. Reverting the changes allows a clean exit.
+- **Quick Look** — Unmodified `Space` opens the selected Snips card only outside text input. Preserve spaces in search, entries, templates and the editor. Wrap read-only text and shrink images. Check **Paste**, **Paste clean**, **Edit** on text snips and **Restore** on archived clips. `Space` or `Esc` dismisses the preview. Replacing it with another sheet must clear `sheet_is_quicklook`.
+- **Fill template** — Focus the first distinct custom prompt. `Enter` advances or submits on the last field. **Insert** submits directly. Built-ins alone skip the form. Check that a thirteenth distinct custom field and output above 1 MiB produce errors. Clean paste must preserve names such as `{{_name_}}` and literal answers. Dismiss, hide or pick again during a clipboard read and verify that no stale result is delivered.
+- **Private Copy** — A skipped copy must stay out of both history and automatic GIF capture, including repeated offers over the next 500 ms. Empty notifications and internal restores leave the one-shot armed. Verify terminal `Ctrl+Shift+C`, ordinary `Ctrl+C` and focus loss in the bridge mocks. Also check the five-second manual fallback.
+- **Settings** — In **GIFs & Clips**, check **Active clipboard limit**, **Clipboard cache limit**, **Auto-archive after**, **Delete archive after** and **Snips default tab** (Last, All, Clip). Last skips Trash. **System** exposes the GNOME **Private copy (Super+Shift+C)** switch. **Shortcuts** lists Private Copy, Quick Look and editor save.
+
+## 4. Verification gates
+
+Run `PATH="$HOME/.blood/bin:$PATH" bash .githooks/pre-commit` from the repository root.
+1. Run Clang with `-fsyntax-only -Wall -Wextra -Wshadow -Wformat=2 -Werror=unused-function` on the Linux host sources.
+2. `make check-repo` builds the binary and runs `--check-repo` for C safety, clipboard guards, namespace and asset checks, CSS rules and cross-platform symbol parity.
+3. `make test` builds the catalog if missing, then runs `blood check` and `blood test`. Coverage includes template cleaning and limits, escaped TSV, category migration, archive retention and recovery, installer ownership, GIF handling, search, layout and a full-catalog Pango glyph check.
+4. Check `blood lint` for unwired exports, shadowed parameters, needless clones, unmarked copies and clones in loops.
+5. Run `make test-ui`. The verifier in `src/verify_ui.blood` checks positive dimensions up to `360×400` for general views and requires exactly `360×400` for the Snips checks, including the editor, discard prompt, new category, Quick Look and template sheet.
+
+### Isolated Xvfb checks
+
+The Makefile starts a dedicated Xvfb with `-displayfd` and TCP disabled. It checks the numeric display and live process, assigns a private `XDG_RUNTIME_DIR` and `TMPDIR`, forces X11, disables GTK accessibility and sets `EMOCON_NO_DELIVER=1`. It unsets the inherited Wayland, session D-Bus, IBus and input-method variables. `--verify-ui` checks that `DISPLAY` matches the runtime marker and that delivery is disabled before running xdotool. Test instances use a temporary home and XDG config, cache and data roots with GSettings and single-instance activation disabled.
+
+- `SnipsQuickLookLongLine` and `SnipsEditorLongLine` open a 400-character line of `W`s. Pixel checks require visible wrapped rows, so an empty or clipped view fails even at the right size. `SnipsAfterLongLine` checks the return to the picker.
+- Other cases cover GIF animation, sheets and Trash, Snips reorder and undo persistence, all four Settings tabs, Light + Large, Back arrow centering, `Esc`, Enter-close and reopening via `SIGUSR1`, `SIGUSR2` and `--snips`.
+- For screenshots, set `EMOCON_UI_SNAP_DIR` to an existing directory outside the test runtime before running `make test-ui`. The exit trap stops and waits for Xvfb and removes the entire runtime, including the temporary profile.
+
+Linux CI also runs the wrapped IBus and C protocol tests with `G_DEBUG=fatal-warnings`, GNOME Shell 46/51 mocks and historical bridge checks through `v2.1.2`. These are separate from the five local gates.

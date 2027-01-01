@@ -219,6 +219,59 @@ void emocon_draw_icon_redo(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpoi
     cairo_stroke(cr);
 }
 
+void emocon_draw_card_eye(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    emocon_draw_icon_view(area, cr, w, h, data);
+}
+
+void emocon_draw_card_restore(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    emocon_draw_icon_undo(area, cr, w, h, data);
+}
+
+void emocon_draw_card_archive(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.2);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_rectangle(cr, cx - 5.0, cy - 4.2, 10.0, 2.5);
+    cairo_move_to(cr, cx - 4.0, cy - 1.7);
+    cairo_line_to(cr, cx - 4.0, cy + 4.2);
+    cairo_line_to(cr, cx + 4.0, cy + 4.2);
+    cairo_line_to(cr, cx + 4.0, cy - 1.7);
+    cairo_move_to(cr, cx - 1.3, cy + 0.6);
+    cairo_line_to(cr, cx + 1.3, cy + 0.6);
+    cairo_stroke(cr);
+}
+
+void emocon_draw_card_note(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    (void)data;
+    GdkRGBA c;
+    gtk_widget_get_color(GTK_WIDGET(area), &c);
+    cairo_set_source_rgba(cr, c.red, c.green, c.blue, c.alpha);
+    double cx = w / 2.0, cy = h / 2.0;
+    cairo_set_line_width(cr, 1.2);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    /* Lined note with a folded lower corner. */
+    cairo_move_to(cr, cx - 4.0, cy - 4.6);
+    cairo_line_to(cr, cx + 4.0, cy - 4.6);
+    cairo_line_to(cr, cx + 4.0, cy + 1.4);
+    cairo_line_to(cr, cx + 0.8, cy + 4.6);
+    cairo_line_to(cr, cx - 4.0, cy + 4.6);
+    cairo_close_path(cr);
+    cairo_move_to(cr, cx + 0.8, cy + 4.6);
+    cairo_line_to(cr, cx + 0.8, cy + 1.4);
+    cairo_line_to(cr, cx + 4.0, cy + 1.4);
+    cairo_move_to(cr, cx - 1.9, cy - 2.2);
+    cairo_line_to(cr, cx + 1.9, cy - 2.2);
+    cairo_move_to(cr, cx - 1.9, cy);
+    cairo_line_to(cr, cx, cy);
+    cairo_stroke(cr);
+}
+
 void emocon_draw_icon_grip(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
     (void)data;
     GdkRGBA c;

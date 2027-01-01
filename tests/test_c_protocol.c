@@ -74,6 +74,7 @@ static void send_resp(AppCtx *ctx, const char *kind, const char *payload) {
 
 int main(void) {
     unsetenv("EMOCON_SELFTEST");
+    unsetenv("EMOCON_NO_DELIVER");
     AppCtx *ctx = g_new0(AppCtx, 1);
     ctx->running = true;
     ctx->win = (GtkWidget *)(uintptr_t)0x1;
@@ -308,12 +309,68 @@ int main(void) {
     long_single[sizeof(long_single) - 1] = '\0';
     assert(emocon_text_needs_clipboard_paste(long_single, sizeof(long_single) - 1));
 
+    /* One private selection can produce empty offers, local restores and
+     * multiple external format notifications before the payload settles. */
+    ctx->skip_next_clip_until_us = 6000000;
+    ctx->suppress_next_clip = true;
+    assert(emocon_skip_clipboard_change(ctx, true, true, 1000000));
+    assert(emocon_skip_clipboard_change(ctx, false, false, 1100000));
+    assert(ctx->skip_next_clip_until_us == 6000000);
+    assert(emocon_skip_clipboard_change(ctx, false, true, 1200000));
+    assert(ctx->skip_next_clip_until_us == 0);
+    assert(emocon_skip_clipboard_change(ctx, false, true, 1650000));
+    assert(!emocon_skip_clipboard_change(ctx, false, true, 1700001));
+    ctx->skip_next_clip_until_us = 2000000;
+    assert(!emocon_skip_clipboard_change(ctx, false, true, 2000001));
+    assert(ctx->skip_next_clip_until_us == 0);
+
+    /* A second action replaces only the pending read. Cancelled clipboard
+     * completions must see cancellation even after AppCtx has been released. */
+    emocon_queue_cmd(ctx, "RECENTS");
+    guint queued = ctx->cmd_queue.length;
+    emocon_request_card_body(ctx, "archive_clip", "id", true, false);
+    assert(ctx->pending_body_preview && !ctx->sheet_is_quicklook);
+    emocon_request_card_body(ctx, "snippet", "A\tB\\C=\n", false, false);
+    assert(!ctx->pending_body_preview && !strcmp(ctx->pending_body_kind, "snippet"));
+    assert(ctx->cmd_queue.length == queued + 1);
+    assert(!strcmp(ctx->snip_read_cmd, "SNIP_GET_BODY\tA\\tB\\\\C=\\n"));
+    emocon_pick_snip(ctx, "New", "{{clipboard}}", true, true);
+    assert(!ctx->pending_body_kind[0] && ctx->cmd_queue.length == queued + 1);
+    assert(!strcmp(ctx->snip_read_cmd, "SNIP_TEMPLATE_CHECK\tNew"));
+    GCancellable *held = g_cancellable_new();
+    ctx->template_cancel = g_object_ref(held);
+    ctx->template_pending_needs_clip = true;
+    emocon_dismiss_action_sheet(ctx);
+    assert(g_cancellable_is_cancelled(held) && !ctx->template_cancel);
+    g_object_unref(held);
+    assert(!ctx->template_pending_title && !ctx->template_pending_should_close);
+    assert(!ctx->template_pending_strip_md && !ctx->template_pending_needs_clip);
+    assert(!ctx->snip_read_cmd && ctx->cmd_queue.length == queued);
+    send_resp(ctx, "SNIP_EXPANDED", "late reply");
+    assert(ctx->cmd_queue.length == queued);
+    emocon_request_snip_expand_and_deliver(ctx, "A\tB", false, "who=x=y\\n", false, true);
+    assert(g_str_has_prefix(ctx->snip_read_cmd, "SNIP_EXPAND_CLEAN\tA\\tB\t\t"));
+    assert(g_str_has_suffix(ctx->snip_read_cmd, "\twho=x=y\\n"));
+    emocon_dismiss_action_sheet(ctx);
+    assert(ctx->cmd_queue.length == queued);
+    GCancellable *old_dialog = g_object_ref(emocon_begin_file_dialog(ctx));
+    GCancellable *dialog = g_object_ref(emocon_begin_file_dialog(ctx));
+    assert(g_cancellable_is_cancelled(old_dialog) && !emocon_finish_file_dialog(old_dialog));
+    emocon_dismiss_action_sheet(ctx);
+    assert(g_cancellable_is_cancelled(dialog) && !emocon_finish_file_dialog(dialog));
+    g_object_unref(dialog);
+    g_object_unref(old_dialog);
+    setenv("EMOCON_NO_DELIVER", "1", 1);
+    int commits_before = g_url_commits;
+    emocon_deliver_text_for_target(ctx, "isolated", false, true, 1);
+    assert(g_url_commits == commits_before);
+    unsetenv("EMOCON_NO_DELIVER");
     g_free(ctx->clip_dir);
     g_free(ctx->gif_dir);
     g_free(ctx->gif_cache_dir);
     g_hash_table_destroy(ctx->gif_dl_targets);
     g_queue_clear_full(&ctx->cmd_queue, g_free);
     g_free(ctx);
-    printf("ok: all 17 production-C tracked-response, queue, KV dir, INDEX_HEALTH, libpng, multiline-paste, and TSV cases passed!\n");
+    printf("ok: production-C protocol, private-copy, cancellation, and template cases passed!\n");
     return 0;
 }

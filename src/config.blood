@@ -47,7 +47,16 @@ pub struct Config {
     pub strip_markdown_paste: bool = false
     pub clipboard_notice_seen: bool = false
     pub gnome_login_tip_seen: bool = false
-    pub clipboard_limit: u64 = 25
+    pub clipboard_limit: u64 = 50
+    pub clipboard_max_bytes: u64 = 262144000
+    pub clipboard_archive_days: u64 = 7
+    pub clipboard_archive_delete_days: u64 = 30
+    pub custom_snip_categories: Vec<str> = []
+    pub snips_default_tab: str = "last"
+    pub snips_last_cat: str = "All"
+    pub snips_tabs_migrated: bool = false
+    pub private_copy_hotkey_enabled: bool = true
+    pub private_copy_hotkey_synced: bool = false
     pub gif_paste_mode: str = "file"
     pub gif_animate_mode: str = "visible"
     pub gif_restore_clipboard: bool = true
@@ -83,19 +92,109 @@ pub fn should_close_after_pick(close_on_pick: bool, close_on_enter: bool, via_en
     if shift_held { !base } else { base }
 }
 
+fn virtual_snip_tab(raw: str) -> bool {
+    let key = ascii_lower(raw.trim())
+    key == "all" || key == "pinned" || key == "clipboard" || key == "archive" || key == "trash"
+}
+
 pub fn sanitize_snippet_category(raw: str, fallback: str) -> str {
-    let c = raw.trim()
-    if c.is_empty() {
-        return fallback.clone()
+    let name = raw.trim()
+    if name.is_empty() || virtual_snip_tab(name) { return fallback.clone() }
+    name
+}
+
+fn remembered_snips_tab(raw: str) -> str {
+    let name = raw.trim()
+    let key = ascii_lower(name)
+    if name.is_empty() || key == "trash" || key == "all" { return "All" }
+    if key == "clipboard" { return "Clipboard" }
+    if key == "pinned" { return "Pinned" }
+    if key == "archive" { return "Archive" }
+    name
+}
+
+fn migrated_category(name: str) -> str {
+    if name == "Prompts" { "AI Prompts" } else if name == "Saved" { "General" } else { name.clone() }
+}
+
+fn clean_snip_categories(rows: Vec<TextSnippet>, migrate: bool) -> Vec<TextSnippet> {
+    let out: Vec<TextSnippet> = []
+    for sn in rows {
+        let row = sn.clone()
+        let name = sanitize_snippet_category(sn.category, if sn.is_image { "Images" } else { "General" })
+        row.category = if migrate { migrated_category(name) } else { name }
+        out.push(move row)
     }
-    let low = ascii_lower(c)
-    if low == "all" || low == "trash" {
-        return fallback.clone()
+    out
+}
+
+fn custom_category_name(raw: str) -> str {
+    let name = sanitize_snippet_category(raw, "")
+    let low = ascii_lower(name)
+    if low == "general" || low == "ai prompts" || low == "code" || low == "work" || low == "notes" { return "" }
+    name
+}
+
+fn snip_category_exists(cfg: Config, key: str) -> bool {
+    for name in cfg.custom_snip_categories {
+        if ascii_lower(name) == key { return true }
     }
-    if low == "clipboard" {
-        return "Clipboard"
+    for row in cfg.text_snippets {
+        if ascii_lower(row.category) == key { return true }
     }
-    c
+    for row in cfg.snippet_trash {
+        if ascii_lower(row.category) == key { return true }
+    }
+    false
+}
+
+pub fn add_snip_category(mut cfg: Config, raw_name: str) -> str {
+    let name = custom_category_name(raw_name)
+    if name.is_empty() || name.len() >= 128 || snip_category_exists(cfg, ascii_lower(name)) { return "" }
+    cfg.custom_snip_categories.push(name.clone())
+    name
+}
+
+fn recategorize_rows(rows: Vec<TextSnippet>, key: str, target: str) -> Vec<TextSnippet> {
+    let out: Vec<TextSnippet> = []
+    for sn in rows {
+        let row = sn.clone()
+        if ascii_lower(sn.category) == key { row.category = target.clone() }
+        out.push(move row)
+    }
+    out
+}
+
+fn replace_snip_category(mut cfg: Config, key: str, target: str) -> bool {
+    if key.is_empty() || !snip_category_exists(cfg, key) { return false }
+    let cats: Vec<str> = []
+    let added = false
+    for name in cfg.custom_snip_categories {
+        if ascii_lower(name) != key {
+            cats.push(name.clone())
+        } else if target != "General" && !added {
+            cats.push(target.clone())
+            added = true
+        }
+    }
+    if !added && target != "General" { cats.push(target.clone()) }
+    cfg.custom_snip_categories = move cats
+    cfg.text_snippets = recategorize_rows(cfg.text_snippets, key, target)
+    cfg.snippet_trash = recategorize_rows(cfg.snippet_trash, key, target)
+    if ascii_lower(cfg.snips_last_cat) == key { cfg.snips_last_cat = target.clone() }
+    true
+}
+
+pub fn rename_snip_category(mut cfg: Config, old_name: str, new_name: str) -> str {
+    let key = ascii_lower(custom_category_name(old_name))
+    let name = custom_category_name(new_name)
+    let dest = ascii_lower(name)
+    if name.is_empty() || name.len() >= 128 || (key != dest && snip_category_exists(cfg, dest)) { return "" }
+    if replace_snip_category(mut cfg, key, name) { name } else { "" }
+}
+
+pub fn delete_snip_category(mut cfg: Config, name: str) -> bool {
+    replace_snip_category(mut cfg, ascii_lower(custom_category_name(name)), "General")
 }
 
 pub fn sanitize_config(move cfg: Config) -> Config {
@@ -105,9 +204,33 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     if cfg.recent_limit != 12 && cfg.recent_limit != 24 && cfg.recent_limit != 36 && cfg.recent_limit != 48 {
         cfg.recent_limit = 24
     }
-    if cfg.clipboard_limit < 5 || cfg.clipboard_limit > 100 {
-        cfg.clipboard_limit = 25
+    if cfg.clipboard_limit != 0 && (cfg.clipboard_limit < 5 || cfg.clipboard_limit > 250) {
+        cfg.clipboard_limit = DEFAULT_CLIP_LIMIT
     }
+    let cap = cfg.clipboard_max_bytes
+    if cap != 52428800 && cap != 104857600 && cap != 262144000 && cap != 524288000 && cap != 1073741824 {
+        cfg.clipboard_max_bytes = DEFAULT_CLIP_CACHE_BYTES
+    }
+    let age = cfg.clipboard_archive_days
+    if age != 0 && age != 1 && age != 3 && age != 7 && age != 14 && age != 30 {
+        cfg.clipboard_archive_days = 7
+    }
+    let retention = cfg.clipboard_archive_delete_days
+    if retention != 0 && retention != 7 && retention != 14 && retention != 30 && retention != 90 {
+        cfg.clipboard_archive_delete_days = 30
+    }
+    if cfg.snips_default_tab != "last" && cfg.snips_default_tab != "all" && cfg.snips_default_tab != "clipboard" {
+        cfg.snips_default_tab = "last"
+    }
+    cfg.snips_last_cat = remembered_snips_tab(cfg.snips_last_cat)
+    let cats: Vec<str> = []
+    let seen_cats: Set<str> = Set.new()
+    for raw in cfg.custom_snip_categories {
+        let name = custom_category_name(raw)
+        if !cfg.snips_tabs_migrated && (name == "Prompts" || name == "Saved") { continue }
+        if !name.is_empty() && seen_cats.insert(ascii_lower(name)) { cats.push(move name) }
+    }
+    cfg.custom_snip_categories = move cats
     if cfg.theme != "dark" && cfg.theme != "light" && cfg.theme != "system" {
         cfg.theme = "dark"
     }
@@ -200,44 +323,12 @@ pub fn sanitize_config(move cfg: Config) -> Config {
     if cfg.snippet_trash.len() > 25 {
         cfg.snippet_trash = cfg.snippet_trash.slice(0, 25)
     }
-    let clean_snips: Vec<TextSnippet> = []
-    for sn in cfg.text_snippets {
-        let fb = if sn.is_image { "Images" } else { "AI Prompts" }
-        let cc = sanitize_snippet_category(sn.category, fb)
-        if cc == sn.category {
-            clean_snips.push(sn.clone())
-        } else {
-            clean_snips.push(TextSnippet {
-                title: sn.title.clone(),
-                text: sn.text.clone(),
-                category: cc,
-                tags: sn.tags.clone(),
-                is_image: sn.is_image,
-                width: sn.width,
-                height: sn.height,
-            })
-        }
+    cfg.text_snippets = clean_snip_categories(cfg.text_snippets, !cfg.snips_tabs_migrated)
+    cfg.snippet_trash = clean_snip_categories(cfg.snippet_trash, !cfg.snips_tabs_migrated)
+    if !cfg.snips_tabs_migrated {
+        cfg.snips_last_cat = migrated_category(cfg.snips_last_cat)
+        cfg.snips_tabs_migrated = true
     }
-    cfg.text_snippets = move clean_snips
-    let clean_trash: Vec<TextSnippet> = []
-    for sn in cfg.snippet_trash {
-        let fb = if sn.is_image { "Images" } else { "AI Prompts" }
-        let cc = sanitize_snippet_category(sn.category, fb)
-        if cc == sn.category {
-            clean_trash.push(sn.clone())
-        } else {
-            clean_trash.push(TextSnippet {
-                title: sn.title.clone(),
-                text: sn.text.clone(),
-                category: cc,
-                tags: sn.tags.clone(),
-                is_image: sn.is_image,
-                width: sn.width,
-                height: sn.height,
-            })
-        }
-    }
-    cfg.snippet_trash = move clean_trash
     let clean_tones: Map<str, u64> = Map.new()
     for k in cfg.emoji_tones.keys_view() {
         if cfg.emoji_tones.lookup(k) is .Some(t) {
@@ -252,7 +343,7 @@ pub fn sanitize_config(move cfg: Config) -> Config {
             cfg.text_snippets = [TextSnippet {
                 title: "Step back",
                 text: "Let's take a step back. What might we be missing? What's the bigger picture?",
-                category: "Prompts",
+                category: "AI Prompts",
                 tags: ["prompt", "perspective", "review", "big picture"],
             }]
         }
@@ -1011,8 +1102,7 @@ pub fn unique_snippet_title(cfg: Config, base: str) -> str {
 
 pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, tags: Vec<str>) -> str {
     let raw_t = title.trim()
-    let body = text.trim()
-    if raw_t.is_empty() || body.is_empty() {
+    if raw_t.is_empty() || text.trim().is_empty() {
         return ""
     }
     let t = if has_snippet_title(cfg, raw_t) {
@@ -1023,7 +1113,7 @@ pub fn add_text_snippet(mut cfg: Config, title: str, text: str, category: str, t
     let clean_cat = sanitize_snippet_category(category, "AI Prompts")
     let next: Vec<TextSnippet> = [TextSnippet {
         title: t.clone(),
-        text: body.clone(),
+        text: text.clone(),
         category: clean_cat.clone(),
         tags: tags.clone(),
     }]
@@ -1199,6 +1289,17 @@ pub fn add_image_snippet(mut cfg: Config, title: str, img_path: str, width: u64,
 }
 
 pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str, category: str, tags: Vec<str>) -> Option<str> {
+    update_snippet_fields(mut cfg, old_title, new_title, category, tags, .None)
+}
+
+pub fn update_text_snippet_inline(mut cfg: Config, old_title: str, new_title: str, category: str, tags: Vec<str>, body: str) -> str {
+    if body.trim().is_empty() { return "" }
+    let title = new_title.trim()
+    if title != old_title && has_snippet_title(cfg, title) { return "" }
+    update_snippet_fields(mut cfg, old_title, title, category, tags, .Some(body.clone())) ?? ""
+}
+
+fn update_snippet_fields(mut cfg: Config, old_title: str, new_title: str, category: str, tags: Vec<str>, body: Option<str>) -> Option<str> {
     let raw_nt = new_title.trim()
     if raw_nt.is_empty() {
         return .None
@@ -1212,11 +1313,12 @@ pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str,
     let next: Vec<TextSnippet> = []
     for it in cfg.text_snippets {
         if it.title == old_title {
+            if it.is_image && body is .Some(_) { return .None }
             let fb = if it.is_image { "Images" } else { "AI Prompts" }
             let clean_cat = sanitize_snippet_category(category, fb)
             next.push(TextSnippet {
                 title: nt.clone(),
-                text: it.text.clone(),
+                text: body.clone() ?? it.text.clone(),
                 category: clean_cat,
                 tags: tags.clone(),
                 is_image: it.is_image,
@@ -1259,15 +1361,16 @@ pub fn update_text_snippet_meta(mut cfg: Config, old_title: str, new_title: str,
 /// preserving manual relative order within each group and optionally filtering by category.
 pub fn ordered_snippet_indices(cfg: Config, filter_cat: str) -> Vec<u64> {
     let out: Vec<u64> = []
+    let key = ascii_lower(filter_cat)
     for i in 0..cfg.text_snippets.len() {
         let sn = cfg.text_snippets[i]
-        if (filter_cat.is_empty() || sn.category == filter_cat) && is_pinned(cfg, "snippet", sn.title) {
+        if (filter_cat.is_empty() || ascii_lower(sn.category) == key) && is_pinned(cfg, "snippet", sn.title) {
             out.push(i)
         }
     }
     for i in 0..cfg.text_snippets.len() {
         let sn = cfg.text_snippets[i]
-        if (filter_cat.is_empty() || sn.category == filter_cat) && !is_pinned(cfg, "snippet", sn.title) {
+        if (filter_cat.is_empty() || ascii_lower(sn.category) == key) && !is_pinned(cfg, "snippet", sn.title) {
             out.push(i)
         }
     }
@@ -1405,7 +1508,8 @@ pub fn step_text_snippet(mut cfg: Config, title: str, filter_cat: str, dir: i64)
     if title.is_empty() || dir == 0 {
         return false
     }
-    let clean_filter = if filter_cat == "All" || filter_cat == "Trash" { "" } else { filter_cat }
+    if filter_cat == "Pinned" && !is_pinned(cfg, "snippet", title) { return false }
+    let clean_filter = if filter_cat == "All" || filter_cat == "Pinned" { "" } else { filter_cat }
     let vis = ordered_snippet_indices(cfg, clean_filter)
     let pos_opt: Option<u64> = .None
     for i in 0..vis.len() {
@@ -1452,14 +1556,13 @@ pub fn move_text_snippet_to_top(mut cfg: Config, title: str) -> bool {
 }
 
 /// Re-assign a snippet's category (used when dragging a card onto a category chip).
-/// Rejects reserved chips (`All`, `Clipboard`, `Trash`). Returns the previous category if changed.
+/// Rejects virtual tabs. Returns the previous category if changed.
 pub fn set_text_snippet_category(mut cfg: Config, title: str, new_cat: str) -> Option<str> {
     let raw = new_cat.trim()
     if title.is_empty() || raw.is_empty() {
         return .None
     }
-    let low = ascii_lower(raw)
-    if low == "all" || low == "clipboard" || low == "trash" {
+    if virtual_snip_tab(raw) || raw.len() >= 128 {
         return .None
     }
     let old_cat: Option<str> = .None
@@ -1490,16 +1593,13 @@ pub fn set_text_snippet_category(mut cfg: Config, title: str, new_cat: str) -> O
     .None
 }
 
-/// Restore a snippet's previous category during Undo/Redo (allows restoring `"Clipboard"` while
-/// still blocking empty / `"All"` / `"Trash"`). When `expected_cur` is non-empty, refuses to
-/// overwrite if the snippet's current category was independently edited in the meantime.
+/// Refuse to overwrite an independently edited category during Undo/Redo.
 pub fn restore_text_snippet_category(mut cfg: Config, title: str, expected_cur: str, target_cat: str) -> bool {
     let raw = target_cat.trim()
     if title.is_empty() || raw.is_empty() {
         return false
     }
-    let low = ascii_lower(raw)
-    if low == "all" || low == "trash" {
+    if virtual_snip_tab(raw) {
         return false
     }
     let found = false
@@ -1546,4 +1646,37 @@ pub fn effective_tone_index(cfg: Config, base_hex: str) -> u64 {
         }
     }
     cfg.tone_index
+}
+
+test "snip_category_migration_and_inline_edits" {
+    let legacy = try { std.json.decode<Config>("{}")? } catch { std.json.Bad { .. } => { assert false; return } }
+    assert legacy.clipboard_limit == 50 && legacy.clipboard_max_bytes == DEFAULT_CLIP_CACHE_BYTES
+    assert legacy.clipboard_archive_days == 7 && legacy.clipboard_archive_delete_days == 30
+    assert legacy.private_copy_hotkey_enabled && !legacy.private_copy_hotkey_synced
+    assert legacy.snips_default_tab == "last" && legacy.snips_last_cat == "All"
+    assert !legacy.snips_tabs_migrated
+    let invalid = sanitize_config(Config { clipboard_limit: 999, clipboard_max_bytes: 0, clipboard_archive_days: 2, clipboard_archive_delete_days: 1 })
+    assert invalid.clipboard_limit == 50 && invalid.clipboard_max_bytes == DEFAULT_CLIP_CACHE_BYTES
+    assert invalid.clipboard_archive_days == 7 && invalid.clipboard_archive_delete_days == 30
+    let cfg = sanitize_config(Config {
+        text_snippets: [TextSnippet { title: "A", text: "body", category: "Prompts" }],
+        snippet_trash: [TextSnippet { title: "B", text: "body", category: "Saved" }],
+        custom_snip_categories: [" notes ", " All ", " Test ", "test", "Prompts", "Saved"],
+        clipboard_limit: 0,
+    })
+    assert cfg.clipboard_limit == 0 && cfg.snips_tabs_migrated
+    assert cfg.text_snippets[0].category == "AI Prompts"
+    assert cfg.snippet_trash[0].category == "General"
+    assert cfg.custom_snip_categories.len() == 1
+    assert add_snip_category(mut cfg, " Trash ").is_empty()
+    assert add_snip_category(mut cfg, std.text.repeat("x", 128)).is_empty()
+    assert add_snip_category(mut cfg, " Saved ") == "Saved"
+    assert toggle_pin(mut cfg, "snippet", "A")
+    assert update_text_snippet_inline(mut cfg, "A", "New", "Saved", ["tag"], "updated") == "New"
+    assert is_pinned(cfg, "snippet", "New") && cfg.text_snippets[0].text == "updated"
+    let again = sanitize_config(move cfg)
+    assert again.text_snippets[0].category == "Saved"
+    assert rename_snip_category(mut again, "Saved", "Drafts") == "Drafts"
+    assert delete_snip_category(mut again, "Drafts")
+    assert again.text_snippets[0].category == "General"
 }

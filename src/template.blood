@@ -1,0 +1,174 @@
+namespace emocon
+
+pub struct TemplateInfo {
+    pub has_builtins: bool = false
+    pub needs_clipboard: bool = false
+    pub too_many: bool = false
+    pub custom_vars: Vec<str> = []
+}
+
+@derive(Copy)
+struct TemplateCursor {
+    start: u64 = 0
+    pos: u64 = 0
+}
+
+fn template_name_byte(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+        || c == 95 || c == 45 || c == 32
+}
+
+// Consume even invalid candidates through their closing pair. A nested opener
+// cannot turn a malformed name into a clipboard substitution.
+fn next_template_name(text: str, mut cur: TemplateCursor) -> str {
+    let n = text.len()
+    while cur.pos + 1 < n {
+        if text.byte(cur.pos) != 123 || text.byte(cur.pos + 1) != 123 {
+            cur.pos += 1
+            continue
+        }
+        cur.start = cur.pos
+        cur.pos += 2
+        let first = cur.pos
+        let depth: u64 = 1
+        let nested = false
+        while cur.pos + 1 < n {
+            let c = text.byte(cur.pos)
+            if c == 123 && text.byte(cur.pos + 1) == 123 {
+                depth += 1
+                nested = true
+                cur.pos += 2
+            } else if c == 125 && text.byte(cur.pos + 1) == 125 {
+                depth -= 1
+                let end = cur.pos
+                cur.pos += 2
+                if depth != 0 { continue }
+                if nested || (cur.pos < n && text.byte(cur.pos) == 125) { break }
+                let name = text[first..end].trim()
+                if name.is_empty() || name.len() > 48 { break }
+                let valid = for i in 0..name.len() {
+                    if !template_name_byte(name.byte(i)) { break false }
+                } else { true }
+                if valid { return name.clone() }
+                break
+            } else {
+                cur.pos += 1
+            }
+        }
+    }
+    ""
+}
+
+pub fn inspect_snippet_template(text: str) -> TemplateInfo {
+    let info = TemplateInfo {}
+    let seen: Set<str> = Set.new()
+    let cur = TemplateCursor {}
+    while cur.pos < text.len() {
+        let name = next_template_name(text, mut cur)
+        if name.is_empty() { break }
+        let key = ascii_lower(name)
+        if key == "clipboard" || key == "date" || key == "time" {
+            info.has_builtins = true
+            if key == "clipboard" { info.needs_clipboard = true }
+        } else if !info.too_many && seen.insert(move key) {
+            if info.custom_vars.len() == 12 { info.too_many = true }
+            else { info.custom_vars.push(move name) }
+        }
+    }
+    info
+}
+
+// Keep the whole document together so Markdown can span fields. The cleaner
+// leaves entities intact, so hide emphasis markers and link-target spaces
+// inside valid names. Escape literal ampersands first and restore them last.
+fn clean_snippet_template(raw: str) -> str {
+    let text = raw.replace("&", "&amp;")
+    let masked = std.text.with_capacity(text.len())
+    let cur = TemplateCursor {}
+    let literal: u64 = 0
+    while cur.pos < text.len() {
+        let name = next_template_name(text, mut cur)
+        if name.is_empty() { break }
+        masked.push(text[literal..cur.start])
+        masked.push("{{")
+        masked.push(name.replace("_", "&#95;").replace(" ", "&#32;"))
+        masked.push("}}")
+        literal = cur.pos
+    }
+    if literal == 0 { return strip_markdown_plain_text(raw) }
+    masked.push(text[literal..text.len()])
+    strip_markdown_plain_text(masked).replace("&#95;", "_").replace("&#32;", " ").replace("&amp;", "&")
+}
+
+pub fn expand_snippet_template(text: str, clip_text: str, date_str: str, time_str: str, vars: Map<str, str>, limit: u64 = 1048576) -> Option<str> {
+    if text.len() > limit { return .None }
+    let out = std.text.with_capacity(text.len())
+    let cur = TemplateCursor {}
+    let literal: u64 = 0
+    // Only the original text drives the cursor. Values go straight to output.
+    while cur.pos < text.len() {
+        let name = next_template_name(text, mut cur)
+        if name.is_empty() { break }
+        out.push(text[literal..cur.start])
+        let key = ascii_lower(name)
+        if key == "clipboard" {
+            if out.len() + clip_text.len() > limit { return .None }
+            out.push(clip_text)
+        } else if key == "date" {
+            if out.len() + date_str.len() > limit { return .None }
+            out.push(date_str)
+        } else if key == "time" {
+            if out.len() + time_str.len() > limit { return .None }
+            out.push(time_str)
+        } else if vars.lookup(name) is .Some(value) {
+            if out.len() + value.len() > limit { return .None }
+            out.push(value)
+        } else if key != name {
+            if vars.lookup(key) is .Some(lower_value) {
+                if out.len() + lower_value.len() > limit { return .None }
+                out.push(lower_value)
+            }
+        }
+        literal = cur.pos
+    }
+    out.push(text[literal..text.len()])
+    if out.len() > limit { return .None }
+    .Some(move out)
+}
+
+test "snips_template_literal_and_verbatim_values" {
+    let body = "🙂{{ Name }}{{name}}{{DATE}} {{Time}} {{CLIPBOARD}} {{missing}}"
+    let info = inspect_snippet_template(body)
+    assert info.has_builtins && info.needs_clipboard
+    assert info.custom_vars.len() == 2 && info.custom_vars[0] == "Name"
+    let vars: Map<str, str> = Map.new()
+    vars.insert("Name", "{{date}}")
+    vars.insert("name", "x")
+    assert expand_snippet_template(body, "{{clipboard}}", "D", "T", vars) == .Some("🙂{{date}}xD T {{clipboard}} ")
+    assert expand_snippet_template("{{\tdate \n}}", "", "D", "", vars) == .Some("D")
+    assert expand_snippet_template("{{x}}{{x}}", "", "", "", vars, 10) == .Some("")
+    assert expand_snippet_template("{{name}}{{name}}", "", "", "", vars, 1) is .None
+    assert expand_snippet_template("{{clipboard}}{{clipboard}}", "123456789012345", "", "", vars, 28) is .None
+    let nested = "{{bad {{x}} {{clipboard}} }} {{clipboard}}}"
+    assert expand_snippet_template(nested, "secret", "", "", vars) == .Some(nested)
+    let bad = "{{}} {{   }} {{x\ny}} {{x{{clipboard}}}} {{!}} {{open"
+    assert expand_snippet_template(bad, "secret", "", "", vars) == .Some(bad)
+}
+
+test "snips_template_limits_and_lowercase_lookup" {
+    let info = inspect_snippet_template("{{a}}{{b}}{{c}}{{d}}{{e}}{{f}}{{g}}{{h}}{{i}}{{j}}{{k}}{{l}}{{m}}{{clipboard}}")
+    assert info.custom_vars.len() == 12 && info.custom_vars[11] == "l"
+    assert info.needs_clipboard && info.too_many
+    let vars: Map<str, str> = Map.new()
+    vars.insert("full name", "{{time}}")
+    assert expand_snippet_template("{{ Full Name }}", "", "", "T", vars) == .Some("{{time}}")
+    let name = std.text.repeat("a", 48)
+    let body = "{{  "
+    body.push(name)
+    body.push("  }}")
+    assert expand_snippet_template(body, "", "", "", vars) == .Some("")
+    let long_name = "{{"
+    long_name.push(name)
+    long_name.push("b}}")
+    assert expand_snippet_template(long_name, "", "", "", vars) == .Some(long_name)
+}

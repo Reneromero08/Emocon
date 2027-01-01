@@ -3,6 +3,13 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static inline bool emocon_delivery_disabled_for_test(void) {
+    const char *value = getenv("EMOCON_NO_DELIVER");
+    return value && *value && strcmp(value, "0") != 0;
+}
 
 /* Sentinel target token returned when the window tracker/bridge explicitly confirmed that
  * the user's intended target window disappeared or could not be focused (PROHIBITS fallback
@@ -24,6 +31,7 @@ uint64_t emocon_bridge_capture_target(void);
 uint64_t emocon_bridge_peek_target(void);
 uint64_t emocon_bridge_capture_online_target(void);
 bool emocon_bridge_focus_last(void);
+bool emocon_bridge_copy_selection(void);
 bool emocon_bridge_paste_clipboard(void);
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token);
 bool emocon_bridge_is_legacy(void);

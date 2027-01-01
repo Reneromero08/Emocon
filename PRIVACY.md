@@ -1,40 +1,63 @@
 # Emocon Privacy & Data Flow
 
-Emocon is designed to be **local-first, offline-capable, and zero-telemetry**.
+Emocon runs offline by default. It has no telemetry, analytics or crash reporting. **Clipboard history is on by default** while Emocon runs, including in the background. Turn it off in **Settings → GIFs & Clips** to stop automatic capture across sessions. Existing history stays on disk until cleared or expired.
 
-## Summary
+## Clipboard capture and retention
 
-- **Zero telemetry, analytics, or crash reporting.** Emocon never phones home.
-- **Zero background network requests by default.** Online GIF search is disabled unless you explicitly enter and save a KLIPY or GIPHY API key in **Settings → GIFs & Clips**, and automatic `.gif` URL downloading from the clipboard defaults to **Off** (`clipboard_auto_gif_url = false`).
-- **Per-provider API key isolation.** KLIPY and GIPHY keys are stored separately; switching providers never sends one provider's API key to another provider, and unsaved drafts in Settings are discarded on Back or `Esc`.
-- **Local-only clipboard history is enabled by default (`clipboard_enabled = true`).** While Emocon is running, copied text and images are cached locally under `$XDG_CACHE_HOME/emocon/clip/` (capped at 50 MB for unpinned items), and raw animated `.gif` files copied to the clipboard are saved permanently into your local GIF Vault (`gifs/`). You can disable clipboard monitoring with one click, dismiss or act on the first-visit Clipboard notice, or enable **Clear clipboard on startup** in **Settings → GIFs & Clips**.
-- **Sensitive-content hints.** Clipboard capture checks two standard desktop password-manager MIME hints (`x-kde-passwordManagerHint` and `application/x-nspasteboard-concealed`) and skips copies carrying them. Because desktop environments do not provide a universal sensitive-content flag for every application, pause clipboard history or use **Clear unpinned history** if you copy secrets from apps that do not set those hints.
-- **100% local storage.** All settings, snippets, clipboard history, and saved GIFs live on your machine under standard XDG / OS user directories.
+Emocon stores copied text and images locally. It skips clipboard offers marked `x-kde-passwordManagerHint` or `application/x-nspasteboard-concealed`. Some applications omit these hints. Use **Pause** before copying sensitive information if you want to avoid capturing any of several clipboard changes.
+
+- **Pause** in the Snips bar stops new capture, including automatic GIF capture. The first click pauses for ten minutes, the second pauses for the rest of the session and the third resumes.
+- **Private Copy** on Linux requires a running Emocon instance. Press `Super+Shift+C` on GNOME or run `emocon --private-copy`. The GNOME Wayland bridge’s `CopySelection()` waits up to 350 ms for held modifiers to clear, checks the original window still has focus and sends `Ctrl+Shift+C` in recognized terminals or `Ctrl+C` elsewhere. If you see *Private copy armed*, use the app’s own Copy command within the five-second window.
+- **What gets skipped** — The first clipboard offer with content within five seconds consumes the skip. Empty notifications and Emocon’s own suppressed clipboard writes or restores leave it armed. For the next 500 ms Emocon ignores all follow-up offers to cover repeated notifications. An unrelated clipboard change can consume the skip or fall inside that interval. The system clipboard, destination app and other clipboard managers can still access a private copy.
+- **Raw GIFs** offered as `image/gif` go into the [GIF Vault](GIF_DESIGN.md) when capture is active. They survive clipboard clearing and Archive expiry. Automatic downloading of copied GIF URLs is a separate opt-in.
+
+### History limits
+
+| Control in Settings → GIFs & Clips | Default | Other choices |
+|---|---|---|
+| Active clipboard limit | 50 unpinned items | 25, 100, 250 or unlimited (`∞`) |
+| Auto-archive after | 7 days from capture | 1, 3, 14 or 30 days, or Off |
+| Delete archive after | 30 days from archiving | 7, 14 or 90 days, or Off |
+| Clipboard cache limit | 250 MiB | 50, 100 or 500 MiB, or 1 GiB |
+
+Unpinned items move to Archive when they reach the age or count limit. Restoring from Archive or Trash, editing a clip or copying it again restarts its active age. Manually archiving a pinned clip removes its pin.
+
+Active and archived payloads share the byte budget. Active clips take priority. The budget can evict items early even with unlimited count or timers off. Pins and Trash are outside the budget. Expiry and budget eviction bypass Trash.
+
+**Settings → System → Clear unpinned history** and **Clear clipboard on startup** (off by default) clear unpinned active history. Both preserve pins, Archive and Trash. Deleting one archived clip moves it to Trash. **Empty archive** bypasses Trash. Clipboard, snippet and GIF Trash each hold up to 25 entries. A damaged index or failed file operation can delay removal. Check **Settings → System** for recovery options.
+
+## Templates and delivery
+
+`{{clipboard}}` reads current clipboard text when a template is used, even with history paused or disabled. Expansion happens locally. Clean paste (`SNIP_EXPAND_CLEAN`) protects placeholder names such as `{{first_name}}` while removing surrounding Markdown. Answers and clipboard text are inserted verbatim, without evaluating nested placeholders. No template service receives them.
+
+The expanded text goes to the destination app or the system clipboard. Multiline text, tabbed text and text over 2,048 bytes use clipboard paste. Other clipboard managers may retain that text even if Emocon restores your previous clipboard.
 
 ## Where Data Is Stored
 
-| Data | Linux Path | Windows Path | Retention / Control |
-|---|---|---|---|
-| Settings, pins, text snippets & Trash | `$XDG_CONFIG_HOME/emocon/config.json` *(default `~/.config/emocon/`)* | `%APPDATA%\emocon\config.json` | Kept locally; JSON backup export/import strips all API keys and backs up settings, pins, text snippets, and metadata *(raw saved image snippets in `snippets/` and GIF files in `gifs/` remain separate local files and are not embedded inside the JSON backup)* |
-| Integration ownership manifest | `$XDG_CONFIG_HOME/emocon/integration.json` | N/A | Tracks only shortcuts/launchers/bridge Emocon created so `--uninstall-user` preserves customized user files |
-| Ephemeral clipboard history (text & images) | `$XDG_CACHE_HOME/emocon/clip/` *(default `~/.cache/emocon/clip/`)* | `%LOCALAPPDATA%\emocon\clip\` | Unpinned cache capped at 50 MB; **Clear unpinned history** removes unpinned active entries while retaining pinned items and Trash (until **Empty** Trash) |
-| Permanent saved image snippets | `$XDG_DATA_HOME/emocon/snippets/` *(default `~/.local/share/emocon/snippets/`)* | `%LOCALAPPDATA%\emocon\snippets\` | Durable user data (survives cache cleanup) |
-| Local GIF Vault | `$XDG_DATA_HOME/emocon/gifs/` *(default `~/.local/share/emocon/gifs/`)* | `%LOCALAPPDATA%\emocon\gifs\` | Permanent local `.gif` library (never auto-evicted; raw copied `.gif` files are also saved here while clipboard history is on) |
-| Binary catalog cache & online GIF thumb cache | `$XDG_CACHE_HOME/emocon/catalog-v2.bin` & `$XDG_CACHE_HOME/emocon/gif-cache/` | `%LOCALAPPDATA%\emocon\catalog-v2.bin` & `%LOCALAPPDATA%\emocon\gif-cache\` | Safe to delete; automatically rebuilt/pruned *(on Windows, do **not** delete the parent `%LOCALAPPDATA%\emocon\` folder — it also holds permanent `gifs\` and `snippets\`)* |
+These are the usual paths. Linux uses `~/.config`, `~/.cache` and `~/.local/share` when their respective XDG variables are unset. Existing profiles can retain legacy locations.
+
+| Data | Linux | Windows |
+|---|---|---|
+| Settings, pins, tags, text snips, snippet Trash and provider keys | `$XDG_CONFIG_HOME/emocon/config.json` | `%APPDATA%\emocon\config.json` |
+| Per-user launcher, shortcut and bridge ownership records | `$XDG_CONFIG_HOME/emocon/integration.json` | N/A |
+| Clipboard history, Archive, clipboard Trash and editor files | `$XDG_CACHE_HOME/emocon/clip/` | `%LOCALAPPDATA%\emocon\clip\` |
+| Saved image snips | `$XDG_DATA_HOME/emocon/snippets/` | `%LOCALAPPDATA%\emocon\snippets\` |
+| GIF Vault, metadata and source URLs | `$XDG_DATA_HOME/emocon/gifs/` | `%LOCALAPPDATA%\emocon\gifs\` |
+| Catalog and online GIF caches | `$XDG_CACHE_HOME/emocon/catalog-v2.bin` and `gif-cache/` alongside it | `%LOCALAPPDATA%\emocon\catalog-v2.bin` and `gif-cache\` alongside it |
+
+**Backups** include configuration, text snips and metadata. JSON export strips GIF API keys and disables login startup in the export. Import ignores keys in the backup and preserves keys and startup preferences from a valid local config. Clipboard history, saved image files and GIF files are separate from the JSON backup. On Windows, the local data directory contains both caches and permanent files.
 
 ## When Emocon Makes Network Requests
 
-Emocon only opens an outbound network connection when you explicitly opt in:
-
-1. **You paste a `.gif` URL into `+ Add GIF`** in the GIFs tab (bounded streaming download <= 25 MB).
-2. **You save a KLIPY or GIPHY API key** in **Settings → GIFs & Clips** (via explicit **Save & enable**). While a key is active for the selected provider, Emocon sends search queries (or trending requests when your GIF Vault is empty, on the **Online** chip, or during **All** searches) to that provider only. Removing the key returns immediately to 100% offline local Vault mode.
-3. **You explicitly enable "Auto-download copied .gif URLs"** in **Settings → GIFs & Clips** (off by default).
+- **Direct GIF import** contacts the host of a URL you submit in **+ Add**. GIF downloads have a 25 MiB limit.
+- **Auto-download copied .gif URLs** is off by default. Enabling it allows Emocon to contact the host of a copied GIF link or a GIF source found in browser clipboard HTML, including while Emocon is in the background.
+- **Online GIF search** requires **Save & enable** with a provider key in **Settings → GIFs & Clips**. KLIPY and GIPHY keys are stored separately. Back or `Esc` discards unsaved drafts. With an active key, searches in the GIFs tab’s **All** or **Online** view can send query text to that provider. **Online** or an empty Vault in **All** can request featured or trending results. Loading thumbnails or files contacts the media hosts. Saved GIF metadata can include source URLs and search terms used as tags. Removing the active key disables that provider’s search.
 
 ## Uninstalling & Purging Data
 
-- **Keep your Snips & GIFs:**
-  - **Portable installer:** `~/.local/share/emocon-app/install.sh --uninstall`
-  - **`.deb` package:** `/usr/bin/emocon --quit && /usr/bin/emocon --uninstall-user && sudo apt remove emocon`
-- **Remove Emocon-owned user data too (`--purge`):**
-  - `~/.local/share/emocon-app/install.sh --uninstall --purge`
-  - `--purge` deletes Emocon-owned config, clipboard cache, snippets, and GIF Vault files conservatively and **preserves unrecognized user files** rather than blindly wiping directories. Any preserved paths are printed in the summary so you remain in full control.
+To uninstall while keeping personal data, use the command for your installation.
+
+- Portable Linux installer — `~/.local/share/emocon-app/install.sh --uninstall`
+- Debian package — `/usr/bin/emocon --quit && /usr/bin/emocon --uninstall-user && sudo apt remove emocon`
+
+Adding `--purge` to the portable uninstall command also removes verified Emocon configuration, cache, snippet and Vault files. Review the installer’s warnings for unrecognized files and recovery backups left behind. Recovery backups can contain settings, keys or history.

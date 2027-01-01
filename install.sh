@@ -298,9 +298,9 @@ Usage:
   ./install.sh [OPTIONS]
 
 Options:
-  --version <tag>       Install a specific release tag (e.g. v2.1.2; default: latest)
+  --version <tag>       Install a specific release tag (e.g. v2.2.0, default: latest)
   --local               Install from the local checkout/tarball directory (required for offline installs)
-  --no-shortcuts        Skip desktop launcher, GNOME Super+./Super+V, and Shell bridge setup
+  --no-shortcuts        Skip desktop launcher, GNOME shortcuts and Shell bridge setup
   --no-snips-shortcut   Keep GNOME's default Super+V notification-tray binding during setup
   --uninstall           Stop Emocon and remove app, launcher, shortcuts & GNOME bridge (keeps Snips/GIFs)
   --purge               With --uninstall, also delete Emocon config, cache, and GIF/snippet data
@@ -311,7 +311,7 @@ EOF
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --version)
-                [ "$#" -ge 2 ] || die "--version requires a tag (e.g. v2.1.2)"
+                [ "$#" -ge 2 ] || die "--version requires a tag (e.g. v2.2.0)"
                 VERSION="$2"
                 shift 2
                 ;;
@@ -737,6 +737,7 @@ EOF
         sha256sum "$p" 2>/dev/null | awk '{print $1}'
     }
 
+    # Stock legacy payloads through v2.1.2. CI checks the bridge files against Git tags.
     is_known_shipped_legacy_sha256() {
         local kind="$1" h="$2"
         case "${kind}:${h}" in
@@ -753,10 +754,13 @@ EOF
             cldr:6e892103b3cdb02404e4b55e67a4e1442287b91eeff4b552233dd87cfaa801b8|\
             ejson:938220dbe65fa4be9ff6150d6a57587f883b76e71f39a7593475aa2b9ac33f4e|\
             meta:31b8df4f6dbabdb977293e44829c34cb19185ee35048f277a5bc4fb87da0285e|\
+            meta:6593dab61a40ee68d32c0ef23a71b83c25e52dc0bfd41ea1020b5f1f5eddb276|\
             ext:2d07903871664810d50ee86da9b3950ee50032d7e50e4e5ae6176a3d3bb5e48f|\
             ext:a12846bf64d7c4c55320267c21e38e4e917208dac1b83daa831fa82184e5a5b8|\
+            ext:b5c2ded27d754ac7a463c36b66c01b04604d80a12a36b75abc5ee27550a4cf47|\
             impl:584e1f27a9b34106a3f35f87b5ee67af2e9b18887f76c57ea7eaa2debd268f83|\
-            impl:7d826c62895b2454e3c3e972f21d020ecd035ad8dd88f705f08667be9ef11316)
+            impl:7d826c62895b2454e3c3e972f21d020ecd035ad8dd88f705f08667be9ef11316|\
+            impl:381eac3aae0539cc9610cf43e976e194c406eed455f155c81bbf9c18c66d1fec)
                 return 0 ;;
         esac
         return 1
@@ -1978,7 +1982,7 @@ EOF
         cp -R "$SRC_ROOT/gnome-extension" "$CAND_DIR/gnome-extension"
     fi
     local doc
-    for doc in README.md DESIGN.md PRIVACY.md LICENSE; do
+    for doc in README.md DESIGN.md GIF_DESIGN.md UI_GOVERNANCE.md PRIVACY.md LICENSE; do
         if [ -f "$SRC_ROOT/$doc" ]; then
             cp "$SRC_ROOT/$doc" "$CAND_DIR/$doc"
         fi

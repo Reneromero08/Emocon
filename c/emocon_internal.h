@@ -141,6 +141,48 @@ typedef struct {
     char *sheet_chars;
     char *sheet_hover;
     char *sheet_gif_url;
+    /* Only a displayed preview owns quicklook_*. Pending reads are separate. */
+    char pending_body_kind[32];
+    bool pending_body_preview;
+    char *snip_read_cmd; /* borrowed until the synchronous Blood dispatcher takes it */
+    GCancellable *template_cancel;
+    GCancellable *file_dialog_cancel;
+    bool sheet_is_quicklook;
+    bool sheet_is_template;
+    char *template_pending_title;
+    bool template_pending_should_close;
+    bool template_pending_strip_md;
+    bool template_pending_needs_clip;
+    GPtrArray *template_var_names;
+    GPtrArray *template_var_entries;
+    char *quicklook_kind;
+    char *quicklook_val_id;
+    char *quicklook_body;
+
+    /* Snips editor in the main stack */
+    bool in_editor;
+    bool editor_dirty;
+    char *editor_initial_title;
+    char *editor_initial_tags;
+    char *editor_initial_cat;
+    char *editor_initial_body;
+    bool editor_mono;
+    bool editor_confirm_discard;
+    char *editor_orig_title; /* NULL or empty for a new note */
+    char *editor_cat;
+    GtkWidget *editor_box;
+    GtkWidget *editor_title_lbl;
+    GtkWidget *editor_title_entry;
+    GtkWidget *editor_cat_box;
+    GtkWidget *editor_cat_new_entry;
+    GtkWidget *editor_tags_entry;
+    GtkWidget *editor_body_view;
+    GtkWidget *editor_stats_lbl;
+    GtkWidget *editor_mono_btn;
+    GtkWidget *editor_save_btn;
+    GtkWidget *editor_back_btn;
+    GtkWidget *editor_discard_bar;
+    GPtrArray *snips_categories; /* char * from Snips CHIPS, excluding virtual tabs */
 
     /* GIF runtime & async HTTP state */
     GtkWidget *gif_online_box;
@@ -206,6 +248,12 @@ typedef struct {
     GtkWidget *sw_always_on_top;
     GtkWidget *sw_hotkey;
     GtkWidget *sw_snips_hotkey;
+    GtkWidget *sw_private_copy_hotkey;
+    GtkWidget *clip_limit_btns[5];
+    GtkWidget *clip_budget_btns[5];
+    GtkWidget *clip_arch_days_btns[6];
+    GtkWidget *clip_arch_del_btns[5];
+    GtkWidget *snips_tab_btns[3];
     GtkWidget *sw_bg;
     GtkWidget *sw_autostart;
     GtkWidget *sw_clipboard;
@@ -251,7 +299,7 @@ typedef struct {
     GQueue cmd_queue;
     guint search_debounce_id;
     char page[32];
-    char active_cat[64];
+    char active_cat[128];
     char query[256];
     char theme[16];
     char density[16];
@@ -272,6 +320,22 @@ typedef struct {
     bool start_hidden;
     bool gnome_session;
     bool snips_hotkey_enabled;
+    bool private_copy_hotkey_enabled;
+    uint64_t clipboard_limit; /* 50, 0 = unlimited */
+    uint64_t clipboard_max_bytes; /* 262144000 */
+    uint64_t clipboard_archive_days; /* 7, 0 = never */
+    uint64_t clipboard_archive_delete_days; /* 30, 0 = never */
+    char snips_default_tab[16]; /* last, all, clipboard */
+    char snips_last_cat[128];
+    bool clip_paused;
+    gint64 clip_pause_until_us; /* monotonic, 0 = indefinite while paused */
+    GCancellable *clip_read_cancel;
+    GCancellable *store_cancel;
+    guint quit_ibus_id;
+    gint64 private_burst_until_us;
+    gint64 skip_next_clip_until_us; /* monotonic, one write before deadline, 0 = inactive */
+    guint clip_pause_tick_id;
+    GtkWidget *clip_pause_btn;
     bool clipboard_enabled;
     bool clipboard_clear_on_startup;
     bool clipboard_auto_gif_url;
@@ -340,6 +404,19 @@ void emocon_apply_theme(AppCtx *ctx);
 void emocon_parse_config_kv(AppCtx *ctx, const char *kv_in);
 void emocon_sync_cols_for_width(AppCtx *ctx, int w);
 void emocon_deliver_text(AppCtx *ctx, const char *chars, bool should_close);
+void emocon_update_pause_ui(AppCtx *ctx);
+void emocon_toggle_clip_pause(AppCtx *ctx);
+void emocon_request_snip_expand_and_deliver(AppCtx *ctx, const char *title, bool needs_clip, const char *vars_tsv, bool should_close, bool strip_md);
+GCancellable *emocon_begin_file_dialog(AppCtx *ctx);
+void emocon_cancel_file_dialog(AppCtx *ctx);
+AppCtx *emocon_finish_file_dialog(GCancellable *cancel);
+void emocon_cancel_snip_request(AppCtx *ctx);
+void emocon_request_card_body(AppCtx *ctx, const char *kind, const char *id, bool preview, bool clean);
+void emocon_pick_snip(AppCtx *ctx, const char *title, const char *body, bool should_close, bool strip_md);
+bool emocon_skip_clipboard_change(AppCtx *ctx, bool local, bool has_formats, gint64 now);
+void emocon_cancel_clip_reads(AppCtx *ctx);
+bool emocon_is_snip_category(const char *name);
+void emocon_remember_snips_tab(AppCtx *ctx, const char *cat);
 void emocon_deliver_text_for_target(AppCtx *ctx, const char *chars, bool should_close, bool has_preset_token, uint64_t preset_token);
 void emocon_save_clipboard_texture(AppCtx *ctx, GdkTexture *tex);
 uint64_t emocon_stash_clip_fallback(AppCtx *ctx, GdkTexture *tex);
@@ -358,6 +435,7 @@ void emocon_clear_nav_cells(AppCtx *ctx);
 void emocon_rebuild_nav_cells(AppCtx *ctx, int preferred_idx);
 void emocon_on_tone_clicked(GtkButton *btn, gpointer data);
 void emocon_quit(AppCtx *ctx);
+bool emocon_skip_delivery_for_test(AppCtx *ctx, bool should_close);
 void emocon_hide_or_quit(AppCtx *ctx);
 unsigned long emocon_get_window_xid(AppCtx *ctx);
 uint64_t emocon_host_next_cmd_len(uint64_t handle);
@@ -380,6 +458,10 @@ void emocon_draw_resize_grip(GtkDrawingArea *area, cairo_t *cr, int w, int h, gp
 void emocon_draw_icon_pin(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_icon_edit(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_icon_view(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_card_eye(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_card_archive(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_card_note(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
+void emocon_draw_card_restore(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_icon_save(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_icon_trash(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
 void emocon_draw_icon_undo(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data);
@@ -391,6 +473,16 @@ void emocon_redraw_tone_swatches(AppCtx *ctx);
 GtkWidget *emocon_wrap_with_thin_scrollbar(AppCtx *ctx, GtkWidget *sw);
 
 /* Right-click Action Sheet (emocon_sheet.c) */
+void emocon_open_snip_editor(AppCtx *ctx, const char *orig_title, const char *title, const char *cat, const char *tags, const char *body);
+void emocon_close_snip_editor(AppCtx *ctx, bool force);
+bool emocon_editor_handle_key(AppCtx *ctx, guint keyval, GdkModifierType state);
+void emocon_on_editor_saved(AppCtx *ctx, const char *final_title, const char *cat);
+void emocon_on_editor_error(AppCtx *ctx, const char *msg);
+void emocon_open_quicklook_sheet(AppCtx *ctx, const char *kind, const char *val_id, const char *title, const char *body_or_path, bool is_image);
+void emocon_open_template_sheet(AppCtx *ctx, const char *title, bool needs_clip, char **var_names, int n_vars, bool should_close, bool strip_md);
+/* NULL creates a category, otherwise rename or delete the existing category. */
+void emocon_open_cat_manage_sheet(AppCtx *ctx, const char *existing_cat);
+void emocon_refresh_editor_cat_pills(AppCtx *ctx);
 void emocon_dismiss_action_sheet(AppCtx *ctx);
 void emocon_request_item_sheet(AppCtx *ctx, const char *kind, const char *val_id, const char *chars, const char *hover);
 void emocon_populate_item_sheet(AppCtx *ctx, char *info_buf);
@@ -415,6 +507,7 @@ void emocon_gif_clear_slots(AppCtx *ctx);
 void emocon_gif_sync_playback(AppCtx *ctx);
 void emocon_gif_pause_all(AppCtx *ctx, bool unload_animations);
 void emocon_gif_cancel_pending_restore(AppCtx *ctx);
+void emocon_gif_invalidate_snapshot(AppCtx *ctx);
 void emocon_gif_discard_pending_restore(AppCtx *ctx);
 void emocon_gif_attach_drag_source(GtkWidget *w, const char *gif_path);
 void emocon_gif_attach_drop_target(AppCtx *ctx, GtkWidget *target);
@@ -438,6 +531,8 @@ void emocon_gif_cleanup(AppCtx *ctx);
 
 /* Settings view (4 top tabs, lazy-built) (emocon_settings.c) */
 void emocon_sync_settings_ui(AppCtx *ctx);
+void emocon_settings_sync_ui(AppCtx *ctx);
+void emocon_settings_sync_private_copy_hotkey(AppCtx *ctx, bool bound);
 void emocon_apply_hotkey_state(AppCtx *ctx, bool main_bound, bool snips_bound, const char *status_msg);
 void emocon_apply_autostart_state(AppCtx *ctx, bool enabled, int keep_bg_opt, const char *status_msg);
 void emocon_show_settings(AppCtx *ctx);

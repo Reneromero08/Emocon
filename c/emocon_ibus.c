@@ -126,6 +126,7 @@ static void on_set_global_engine_done(GObject *source, GAsyncResult *res, gpoint
 }
 
 static GDBusConnection *get_session_bus(void) {
+    if (emocon_delivery_disabled_for_test()) return NULL;
     if (g_session_bus && !g_dbus_connection_is_closed(g_session_bus)) {
         return g_session_bus;
     }
@@ -381,6 +382,191 @@ bool emocon_ibus_extract_engine_name_from_reply(GVariant *res, char *out, size_t
     return captured;
 }
 
+bool emocon_ibus_resolve_xkb_engine_from_list(
+    GVariant *res, const char *layout, const char *variant, char *out, size_t out_cap)
+{
+    if (!out || !out_cap) return false;
+    out[0] = '\0';
+    if (!res || !layout || !*layout) return false;
+    const char *want_var = variant ? variant : "";
+    g_autofree char *prefix = g_strdup_printf("xkb:%s:%s:", layout, want_var);
+
+    GVariant *arr = NULL;
+    if (g_variant_is_of_type(res, G_VARIANT_TYPE("(v)"))) {
+        g_variant_get(res, "(v)", &arr);
+    } else {
+        arr = g_variant_ref(res);
+    }
+    int depth = 0;
+    while (arr && g_variant_is_of_type(arr, G_VARIANT_TYPE_VARIANT) && depth < 4) {
+        GVariant *next = g_variant_get_variant(arr);
+        g_variant_unref(arr);
+        arr = next;
+        depth++;
+    }
+    if (!arr || !g_variant_is_of_type(arr, G_VARIANT_TYPE("av"))) {
+        if (arr) g_variant_unref(arr);
+        return false;
+    }
+
+    bool found = false;
+    guint32 best_rank = 0;
+    gsize n = g_variant_n_children(arr);
+    for (gsize i = 0; i < n; i++) {
+        GVariant *cur = g_variant_get_child_value(arr, i);
+        int edepth = 0;
+        while (cur && g_variant_is_of_type(cur, G_VARIANT_TYPE_VARIANT) && edepth < 4) {
+            GVariant *next = g_variant_get_variant(cur);
+            g_variant_unref(cur);
+            cur = next;
+            edepth++;
+        }
+        if (cur && g_variant_is_of_type(cur, G_VARIANT_TYPE_TUPLE) && g_variant_n_children(cur) >= 15) {
+            GVariant *type_v = g_variant_get_child_value(cur, 0);
+            GVariant *name_v = g_variant_get_child_value(cur, 2);
+            GVariant *lay_v = g_variant_get_child_value(cur, 9);
+            GVariant *rank_v = g_variant_get_child_value(cur, 10);
+            GVariant *var_v = g_variant_get_child_value(cur, 14);
+            if (type_v && g_variant_is_of_type(type_v, G_VARIANT_TYPE_STRING)
+                && strcmp(g_variant_get_string(type_v, NULL), "IBusEngineDesc") == 0
+                && name_v && g_variant_is_of_type(name_v, G_VARIANT_TYPE_STRING)
+                && lay_v && g_variant_is_of_type(lay_v, G_VARIANT_TYPE_STRING)
+                && var_v && g_variant_is_of_type(var_v, G_VARIANT_TYPE_STRING)
+                && rank_v && g_variant_is_of_type(rank_v, G_VARIANT_TYPE_UINT32)) {
+                const char *nm = g_variant_get_string(name_v, NULL);
+                const char *lay = g_variant_get_string(lay_v, NULL);
+                const char *var = g_variant_get_string(var_v, NULL);
+                guint32 rank = g_variant_get_uint32(rank_v);
+                if (g_str_has_prefix(nm, prefix) && nm[strlen(prefix)]
+                    && strlen(nm) < out_cap
+                    && strcmp(lay, layout) == 0
+                    && strcmp(var, want_var) == 0
+                    && (!found || rank > best_rank)) {
+                    snprintf(out, out_cap, "%s", nm);
+                    best_rank = rank;
+                    found = true;
+                }
+            }
+            if (type_v) g_variant_unref(type_v);
+            if (name_v) g_variant_unref(name_v);
+            if (lay_v) g_variant_unref(lay_v);
+            if (rank_v) g_variant_unref(rank_v);
+            if (var_v) g_variant_unref(var_v);
+        }
+        if (cur) g_variant_unref(cur);
+    }
+    g_variant_unref(arr);
+    return found;
+}
+
+/* Only absent settings permit an environment fallback. An ambiguous or
+ * malformed configured source must never trigger a switch to another layout. */
+typedef enum { SOURCE_ABSENT, SOURCE_INVALID, SOURCE_FOUND } SourceState;
+
+static SourceState extract_active_gnome_input_source(char *out_type, size_t type_cap, char *out_id, size_t id_cap) {
+    if (!out_type || !type_cap || !out_id || !id_cap) return SOURCE_INVALID;
+    out_type[0] = out_id[0] = '\0';
+    g_autofree char *desktop = g_ascii_strdown(g_getenv("XDG_CURRENT_DESKTOP") ? g_getenv("XDG_CURRENT_DESKTOP") : "", -1);
+    if (*desktop && !strstr(desktop, "gnome") && !strstr(desktop, "ubuntu")) return SOURCE_ABSENT;
+    GSettingsSchemaSource *ssrc = g_settings_schema_source_get_default();
+    if (!ssrc) return SOURCE_ABSENT;
+    g_autoptr(GSettingsSchema) schema = g_settings_schema_source_lookup(ssrc, "org.gnome.desktop.input-sources", TRUE);
+    if (!schema || !g_settings_schema_has_key(schema, "sources")) return SOURCE_ABSENT;
+    g_autoptr(GSettings) gs = g_settings_new_full(schema, NULL, NULL);
+    g_autoptr(GVariant) sources = g_settings_get_value(gs, "sources");
+    if (!g_variant_is_of_type(sources, G_VARIANT_TYPE("a(ss)"))) return SOURCE_INVALID;
+    gsize count = g_variant_n_children(sources);
+    if (!count) return SOURCE_ABSENT;
+    gsize index = count == 1 ? 0 : count;
+    if (count > 1 && g_settings_schema_has_key(schema, "mru-sources")) {
+        g_autoptr(GVariant) mru = g_settings_get_value(gs, "mru-sources");
+        if (g_variant_is_of_type(mru, G_VARIANT_TYPE("a(ss)")) && g_variant_n_children(mru)) {
+            g_autoptr(GVariant) active = g_variant_get_child_value(mru, 0);
+            for (gsize i = 0; i < count; ++i) {
+                g_autoptr(GVariant) source = g_variant_get_child_value(sources, i);
+                if (g_variant_equal(active, source)) { index = i; break; }
+            }
+        }
+    }
+    if (index == count && g_settings_schema_has_key(schema, "current")) {
+        g_autoptr(GVariant) current = g_settings_get_user_value(gs, "current");
+        if (current && g_variant_is_of_type(current, G_VARIANT_TYPE_UINT32))
+            index = g_variant_get_uint32(current);
+    }
+    if (index >= count) return SOURCE_INVALID;
+    const char *type, *id;
+    g_variant_get_child(sources, index, "(&s&s)", &type, &id);
+    if (!*type || !*id || strlen(type) >= type_cap || strlen(id) >= id_cap) return SOURCE_INVALID;
+    g_strlcpy(out_type, type, type_cap);
+    g_strlcpy(out_id, id, id_cap);
+    return SOURCE_FOUND;
+}
+
+/* On GNOME Wayland with a single XKB layout (default Ubuntu/Fedora/Arch install), Mutter
+ * manages the keyboard layout directly and IBus reports "No global engine." until an engine
+ * is switched. Resolve the user's real active layout from GNOME GSettings (or XKB_DEFAULT_LAYOUT)
+ * and match it against IBus's registered Engines so XWayland apps work for ALL layouts without
+ * ever hardcoding or guessing the wrong layout on restore! */
+static bool resolve_no_global_engine_fallback(GDBusConnection *conn, char *out, size_t out_cap) {
+    if (!conn || !out || out_cap == 0) return false;
+    char layout[64] = {0};
+    char variant[64] = {0};
+
+    char src_type[32] = {0};
+    char src_id[128] = {0};
+    SourceState source = extract_active_gnome_input_source(src_type, sizeof(src_type), src_id, sizeof(src_id));
+    if (source == SOURCE_INVALID) return false;
+    if (source == SOURCE_FOUND) {
+        if (strcmp(src_type, "ibus") == 0) {
+            if (src_id[0] && strcmp(src_id, EMOCON_ENGINE_NAME) != 0 && strlen(src_id) < out_cap) {
+                snprintf(out, out_cap, "%s", src_id);
+                return true;
+            }
+            return false;
+        }
+        if (strcmp(src_type, "xkb") != 0) return false;
+        char *plus = strchr(src_id, '+');
+        if (plus) {
+            *plus++ = '\0';
+            if (!*plus || strchr(plus, '+') || g_strlcpy(variant, plus, sizeof(variant)) >= sizeof(variant))
+                return false;
+        }
+        if (g_strlcpy(layout, src_id, sizeof(layout)) >= sizeof(layout)) return false;
+    } else {
+        const char *env_l = getenv("XKB_DEFAULT_LAYOUT");
+        const char *env_v = getenv("XKB_DEFAULT_VARIANT");
+        if (!env_l || strchr(env_l, ',') || g_strlcpy(layout, env_l, sizeof(layout)) >= sizeof(layout))
+            return false;
+        if (env_v && (strchr(env_v, ',') || g_strlcpy(variant, env_v, sizeof(variant)) >= sizeof(variant)))
+            return false;
+    }
+    if (!layout[0]) return false;
+
+    GError *err = NULL;
+    GVariant *res = g_dbus_connection_call_sync(
+        conn,
+        "org.freedesktop.IBus",
+        "/org/freedesktop/IBus",
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        g_variant_new("(ss)", "org.freedesktop.IBus", "Engines"),
+        G_VARIANT_TYPE("(v)"),
+        G_DBUS_CALL_FLAGS_NONE,
+        300,
+        NULL,
+        &err);
+    if (err) {
+        g_error_free(err);
+        return false;
+    }
+    bool ok = false;
+    if (res) {
+        ok = emocon_ibus_resolve_xkb_engine_from_list(res, layout, variant, out, out_cap);
+        g_variant_unref(res);
+    }
+    return ok;
+}
+
 static bool read_prev_engine_silent(void) {
     g_prev_engine_valid = false;
     g_prev_engine[0] = '\0';
@@ -401,7 +587,14 @@ static bool read_prev_engine_silent(void) {
         NULL,
         &err);
     if (err) {
+        g_dbus_error_strip_remote_error(err);
+        bool no_global = g_error_matches(err, G_DBUS_ERROR, G_DBUS_ERROR_FAILED)
+            && (!strcmp(err->message, "No global engine.") || !strcmp(err->message, "No global engine"));
         g_error_free(err);
+        if (no_global && resolve_no_global_engine_fallback(conn, g_prev_engine, sizeof(g_prev_engine))) {
+            g_prev_engine_valid = true;
+            return true;
+        }
         return false;
     }
     bool captured = false;
@@ -529,6 +722,7 @@ static bool probe_ibus_glob(const char *pattern) {
 
 /* 100% side-effect-free IBus connectivity probe: never calls ibus_bus_new() (which creates/chmods socket dirs). */
 bool emocon_ibus_probe_readonly(void) {
+    if (emocon_delivery_disabled_for_test()) return false;
     if (g_bus && ibus_bus_is_connected(g_bus)) return true;
     const char *env_addr = getenv("IBUS_ADDRESS");
     if (env_addr && *env_addr && probe_dbus_addr_readonly(env_addr)) return true;
@@ -577,6 +771,7 @@ bool emocon_ibus_probe_readonly(void) {
 }
 
 bool emocon_ibus_init(void) {
+    if (emocon_delivery_disabled_for_test()) return false;
     if (g_bus && ibus_bus_is_connected(g_bus)) return true;
     ensure_wayland_ibus_address(false);
     ibus_init();
@@ -657,6 +852,7 @@ static bool wayland_vk_direct_enabled(void) {
 int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
     if (!utf8_text || !*utf8_text) return 0;
     if (target_token == EMOCON_TARGET_INVALID) return -1;
+    if (emocon_delivery_disabled_for_test()) return 1;
     /* Fast path on GNOME Wayland: Mutter Clutter.InputMethod.commit (< 3ms, target-verified).
      * If bridge explicitly reports mismatch/timeout/ambiguous legacy false (-1), DO NOT fall through to IBus! */
     int br = bridge_insert_text_for_target(utf8_text, target_token);
@@ -681,6 +877,7 @@ bool emocon_ibus_has_pending(void) {
 }
 
 void emocon_ibus_restore_sync(void) {
+    if (emocon_delivery_disabled_for_test()) return;
     if (g_restore_id) {
         g_source_remove(g_restore_id);
         g_restore_id = 0;
@@ -706,6 +903,7 @@ void emocon_ibus_restore_sync(void) {
 }
 
 static uint64_t bridge_capture_method(const char *method_name) {
+    if (emocon_delivery_disabled_for_test()) return 0;
     if (!getenv("WAYLAND_DISPLAY")) return 0;
     GDBusConnection *conn = get_session_bus();
     if (!conn) return EMOCON_TARGET_INVALID;
@@ -746,6 +944,7 @@ uint64_t emocon_bridge_capture_online_target(void) {
 }
 
 bool emocon_bridge_focus_last(void) {
+    if (emocon_delivery_disabled_for_test()) return false;
     if (!getenv("WAYLAND_DISPLAY")) return false;
     GDBusConnection *conn = get_session_bus();
     if (!conn) return false;
@@ -766,6 +965,7 @@ bool emocon_bridge_focus_last(void) {
 }
 
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
+    if (emocon_delivery_disabled_for_test()) return false;
     if (target_token == EMOCON_TARGET_INVALID) return false;
     if (!getenv("WAYLAND_DISPLAY")) return false;
     if (target_token == 0) {
@@ -797,14 +997,33 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
 }
 
 bool emocon_bridge_wayland_vk_ready(void) {
+    if (emocon_delivery_disabled_for_test()) return false;
     return emocon_wayland_vk_probe();
 }
 
 bool emocon_bridge_wayland_vk_direct_active(void) {
+    if (emocon_delivery_disabled_for_test()) return false;
     return wayland_vk_direct_enabled() && emocon_wayland_vk_probe();
 }
 
+bool emocon_bridge_copy_selection(void) {
+    if (emocon_delivery_disabled_for_test()) return false;
+    if (!getenv("WAYLAND_DISPLAY")) return false;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return false;
+    // Optional even on target-aware bridges. Failure arms manual copy.
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, BRIDGE_BUS, BRIDGE_PATH, BRIDGE_IFACE, "CopySelection",
+        NULL, G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 500, NULL, NULL);
+    if (!res) return false;
+    gboolean ok = FALSE;
+    g_variant_get(res, "(b)", &ok);
+    g_variant_unref(res);
+    return ok != FALSE;
+}
+
 bool emocon_bridge_paste_clipboard(void) {
+    if (emocon_delivery_disabled_for_test()) return false;
     if (!getenv("WAYLAND_DISPLAY")) return false;
     GDBusConnection *conn = get_session_bus();
     if (!conn) return false;

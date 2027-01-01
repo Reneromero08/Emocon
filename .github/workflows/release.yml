@@ -88,7 +88,7 @@ jobs:
       - name: Package Linux archive & .deb
         run: |
           mkdir -p dist/emocon
-          cp emocon-blood install.sh README.md DESIGN.md PRIVACY.md LICENSE Makefile dist/emocon/
+          cp emocon-blood install.sh README.md DESIGN.md GIF_DESIGN.md UI_GOVERNANCE.md PRIVACY.md LICENSE Makefile dist/emocon/
           chmod 0755 dist/emocon/emocon-blood dist/emocon/install.sh
           cp -r assets data gnome-extension dist/emocon/
           find dist/emocon/assets dist/emocon/data dist/emocon/gnome-extension -type d -exec chmod 0755 {} +
@@ -143,7 +143,7 @@ jobs:
       - name: Package macOS archive
         run: |
           mkdir -p dist/emocon
-          cp emocon-blood README.md DESIGN.md PRIVACY.md LICENSE dist/emocon/
+          cp emocon-blood README.md DESIGN.md GIF_DESIGN.md UI_GOVERNANCE.md PRIVACY.md LICENSE dist/emocon/
           cp -r assets data dist/emocon/
           tar -czf emocon-macos-arm64.tar.gz -C dist emocon
 
@@ -210,7 +210,7 @@ jobs:
       - name: Package pruned self-contained Windows zip
         run: |
           mkdir -p dist/emocon/share/glib-2.0/schemas
-          cp emocon-blood.exe README.md DESIGN.md PRIVACY.md LICENSE dist/emocon/
+          cp emocon-blood.exe README.md DESIGN.md GIF_DESIGN.md UI_GOVERNANCE.md PRIVACY.md LICENSE dist/emocon/
           cp -r assets data dist/emocon/
           test -f /ucrt64/share/glib-2.0/schemas/gschemas.compiled
           cp /ucrt64/share/glib-2.0/schemas/gschemas.compiled dist/emocon/share/glib-2.0/schemas/

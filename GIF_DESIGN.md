@@ -1,45 +1,46 @@
-# Emocon GIF Menu — Architecture & Design
+# Emocon GIF Vault
 
-## 1. Local-First Personal GIF Database (Zero API Signup Required)
+## Storage and import
 
-Google shut down the public Tenor API v2 on **June 30, 2026**, and both **KLIPY** and **GIPHY** require developer API keys. Emocon therefore treats GIFs as a **first-class, permanent local-first database** that works 100% out of the box with **zero API keys and zero network at cold start**:
+The GIFs tab searches the local Vault without an account, API key or network connection. On Linux the Vault defaults to `~/.local/share/emocon/gifs/`. It holds `index.json` and content-addressed `<id>.gif` files. The [privacy guide](PRIVACY.md#where-data-is-stored) lists the other storage locations.
 
-| Storage / Source | Role | Location / Format | Auth & Limits |
-|---|---|---|---|
-| **Local GIF Vault** *(Primary)* | Permanent personal GIF library (never auto-evicted) | `~/.local/share/emocon/gifs/` (`index.json` + content-addressed FNV-1a `<id>.gif` files) | Zero signup, zero network, instant `< 1ms` offline search |
-| **Multi-File Import & Drag-and-Drop** | Import any `.gif` from disk | `+ Add` sheet file picker or drop `.gif` files directly onto Emocon (`GtkDropTarget`) | Validates `GIF87a`/`GIF89a` header + <= 25 MB |
-| **Direct `.gif` URL Download** | Save any web `.gif` into your vault | `+ Add` sheet -> paste `http(s)://...` URL (streaming `libsoup-3.0`, 25 MB cap) | Saves locally + remembers `source_url` for optional URL embeds |
-| **Smart Browser & Clipboard Auto-Capture** | Auto-save copied GIFs from browsers & apps | Raw `image/gif` stream; optional browser `text/html` `<img src="...gif">` or direct `.gif` URLs (**off by default**, opt-in via `clipboard_auto_gif_url`) -> vault under `Clipboard` category | Streams <= 25 MB to disk; preserves animation (never flattened to static PNG) & auto-tags with active search query |
-| **Optional Online Search (KLIPY v2 / GIPHY v1)** | Optional discovery tab | Enabled *only* if a user enters an API key in Settings → **GIFs & Clips** | **Online** chip is hidden and zero HTTP calls occur when blank |
+| Source | Behavior |
+|---|---|
+| Local files | Choose one or more files in **+ Add** or drop a file list onto the picker. |
+| Direct URL | Paste a direct HTTP or HTTPS GIF URL in **+ Add**. Emocon downloads it with libsoup and records the source URL for later insertion. |
+| Raw clipboard GIF | With clipboard history enabled, an `image/gif` offer takes priority over a flattened image. Emocon imports the animation into the Vault under **Clipboard**. |
+| Browser image or copied link | **Auto-download copied .gif URLs** is off by default. Enabling it allows downloads from direct links or image sources in clipboard HTML. A browser image can fall back to a static clipboard entry if the GIF cannot be imported. |
+| Online results | **Save** and **Save & Pin** import the file. **Copy Link** and **Insert URL** use the link. |
 
-## 2. Animated File Placement Without Clobbering Your Clipboard
+Vault ingestion in `src/gif.blood` checks the `GIF87a` or `GIF89a` signature, nonzero dimensions and a 25 MiB file limit. A duplicate can update metadata and merge tags. A damaged index blocks destructive pruning. Unlisted payloads trigger reconciliation so the rebuild can retain existing metadata.
 
-Naive `gdk_clipboard_set_texture()` flattens animated GIFs into a static first-frame PNG, and Wayland/X11/Win32/macOS have no OS-level "insert animated file at cursor" text protocol. Emocon solves this with three complementary delivery modes:
+### Relationship to Snips
 
-1. **Animated File Paste + Auto-Restore Clipboard *(Default)*:**
-   - Places a **`GdkContentProvider` union** carrying BOTH `G_TYPE_FILE` (`text/uri-list` -> `file:///.../<id>.gif`) and raw `"image/gif"` bytes (`GBytes`) onto the clipboard.
-   - Snapshots the user's prior text or image clipboard asynchronously beforehand (tagged with a monotonic `gif_snap_seq` generation so superseded or non-restoring deliveries can never restore a stale snapshot), triggers target-verified native paste (`PasteClipboardForTarget()` via GNOME Wayland bridge, Win32 `SendInput`, or opt-in macOS `CGEvent`), and **automatically restores the prior clipboard after 450ms** only when target-verified automated paste succeeded (`target_token != 0`; deferring quit until restore completes, preserving the original snapshot across consecutive picks, and cancelling restore if the user copies something new externally; on plain X11 or unverified targets, leaves the GIF ready for manual `Ctrl+V`).
-2. **Zero-Clipboard Drag-and-Drop (`GtkDragSource`):**
-   - Drag any GIF tile directly into Discord, Slack, Chrome, Telegram, Signal, Gmail, or GitHub — 100% pure file placement without touching the clipboard at all.
-3. **Optional Direct URL Insert (`InsertTextV2`):**
-   - For GIFs downloaded from a URL (`source_url` recorded), users can switch default click action to **Insert URL** in Settings or click **Insert URL** in the right-click Action Sheet for zero-clipboard link embeds.
+- **Pause** and **Private Copy** apply before automatic GIF capture. Private Copy skips the next offer with content within five seconds and suppresses follow-ups for 500 ms. Empty notifications and Emocon’s own suppressed writes leave the skip armed.
+- Saved GIFs, including those captured from the clipboard, stay in the Vault independently of the active clipboard limit, Archive timers and shared clipboard byte budget. Clearing unpinned clipboard history leaves them in place.
+- GIF Trash holds up to 25 entries and supports restore and empty actions. The Vault guards against removing active payloads when Trash overflows.
 
-## 3. UI & Playback (360×400 Governance-Compliant, 0.0% Idle CPU)
+## Delivery
 
-- **5 Top Tabs:** `Emoji | Kaomoji | Symbols | GIFs | Snips` (`Ctrl+1..5` / `Ctrl+Tab`), verified `<= 360×400` across Compact/Normal/Large densities and Dark/Light themes.
-- **Category Chips:** `All | Favorites | [Trash] | [Online] | Reactions | Hype | Memes | Code | Custom` + any user-created categories (`Ctrl+Shift+←/→`).
-- **2-Column Aspect-Preserving Masonry Grid:**
-  - `src/layout.blood` computes responsive columns (2 at `360px`, 3–4 when wider) and clamps tile heights to `[64, 152]px` (`can-shrink = TRUE` so wide GIFs never stretch the window).
-  - **Full-bleed GIF tiles** (no permanent title bar overlay) with compact hover/footer action icons (**Pin/Favorite** star and **Move to Trash**; 25-item Trash with Restore, Empty, and `Ctrl+Z`/`Ctrl+Y` Undo/Redo); full title, dimensions, and file size appear in Emocon's bottom status bar on hover or keyboard focus.
-  - Right-click Action Sheet: **Paste file**, **Insert URL** (when available), **Open** (Flatpak-safe XDG `OpenURI.OpenFile`), **★ Pin/Unpin**, **Trash**, plus editable **Title / Category / Search tags** (online GIFs support **Save**, **Save & Pin**, **Copy URL**, and **Insert URL**).
-- **`EmoconGifPaintable` (`c/emocon_gif.c`):**
-  - Custom `GdkPaintable` wrapping `GdkPixbufAnimationIter` — decodes only the active frame on demand, with monotonic-vs-wall-clock timer slack (`+2ms` + bounded 15ms short retry) to prevent double-frame stutter on early timer wakeups.
-  - **True Lazy Load & Idle Unload:** Stores only file path & cached dimensions at view-build time; opens/decodes `GdkPixbufAnimation` only when entering the viewport and releases textures, iterator, and animation completely when scrolled offscreen, switching tabs, opening Settings/Shortcuts, or hiding Emocon in background mode (`SIGUSR1`) → **0.0% idle CPU & minimal RAM**.
-  - Optional Settings switch: **Tile animation** (`Visible` vs `Hover only`).
+**Paste file** is the default. The GTK host in `c/emocon_gif.c` offers a `GFile` and, when readable, raw `image/gif` bytes through a `GdkContentProvider` union. The receiving app decides which format it accepts. The **Copy** action leaves the file on the clipboard for manual paste.
 
-## 4. Module Layout
+**Preserve clipboard on GIF paste** defaults to on. Emocon can snapshot prior text or an image texture before automated paste. After a successful paste to a verified target it schedules restoration after 450 ms. The timer checks that Emocon still owns the clipboard. A new external copy or Private Copy cancels pending restoration. Consecutive picks can reuse the original snapshot, and request and picker generations prevent stale callbacks from delivering an old selection. When automatic paste fails, the GIF remains available for manual paste.
 
-- `src/gif.blood` — Permanent vault index (`index.json`, preserving saved files if missing/corrupt and detecting unlisted on-disk payloads as `needs_reconcile` for metadata-preserving reconciliation), pure-Blood `GIF87a`/`GIF89a` header & LE dimension parser (exported via `emocon_blood_valid_gif_header`), content-addressed dedup/tag merge, smart browser HTML/URL GIF extraction, 25-item Trash with active-file overflow guard, orphan pruning, ranked/fuzzy/frecency offline search, 15-minute 64-entry bounded FIFO online search TTL cache (with `gif_cache_gen` generation guard), and optional KLIPY v2 / GIPHY v1 paginated URL builders & JSON parsers.
-- `c/emocon_gif.c` — Lazy `EmoconGifPaintable`, bounded async streaming I/O, viewport/hover playback culling, `GdkContentProvider` union paste + safe async clipboard snapshot/restore, `GtkDragSource`/`GtkDropTarget`, keyboard-navigable paginated online results ("Load more GIFs"), and lazy `libsoup-3.0` URL downloader.
-- `src/bridge.blood`, `src/config.blood`, `src/layout.blood` — `GIF_*` & smart clipboard HTML/URL host protocol commands, pre-formatted GIF footer text (`format_gif_footer_text`), unified Emoji-tab search including top 6 saved GIFs, GIF settings sanitization, masonry math.
-- `src/tests.blood` & `src/verify_ui.blood` — Offline GIF parser/header-words/vault/online-TTL-cache/recovery/browser-capture/trash/protocol/mock-JSON tests + Xvfb live multi-frame animated GIF pixel-diff verification (240ms half-period sampling), sheet, trash & Light+Large `360×400` geometry verification.
+**Drag out** uses a GTK drag source to offer a saved file to applications that accept file drops, leaving the clipboard unchanged. **Insert URL** in Settings or **URL** on a saved GIF with a source link uses the [text delivery path](DESIGN.md#focus-and-delivery), including its manual fallback.
+
+## Browsing and playback
+
+- **All** and **Favorites** precede the category chips. **Trash** appears for trashed files or pending evictions. **Online** appears with an active provider key. Built-in categories are Reactions, Hype, Memes, Code and Custom.
+- The layout code in `src/layout.blood` allocates two masonry columns at 360 px and more at larger widths. It derives tile height from the aspect ratio and clamps it to 64–152 px. Shrinkable pictures keep wide files inside the panel.
+- Tiles offer pin and Trash controls. The footer shows details on hover or keyboard focus. Right-click a saved GIF to paste, copy, open, edit its title, category or tags, or use its source URL.
+- `EmoconGifPaintable` loads animation data on demand. Playback follows **Tile animation** (**Visible** or **Hover only**). Offscreen tiles can release their textures, iterators and animations. Hiding the picker, switching tabs or opening Settings stops grid playback.
+
+## Optional online search
+
+Choose KLIPY or GIPHY in **Settings → GIFs & Clips**, enter the provider’s key and select **Save & enable**. Unsaved drafts are discarded when leaving the tab. Only the active provider supplies results. Searches in **All** and **Online** can include online matches. An empty query can request featured or trending results on **Online** or in an empty **All** view. Unified Emoji search uses saved GIFs.
+
+`src/bridge.blood` and `src/gif.blood` build paginated KLIPY v2 or GIPHY v1 requests. The in-memory result cache holds up to 64 entries for 15 minutes. Generation checks reject stale results. The separate disk thumbnail cache has pruning limits of 120 files and 64 MiB. Neither limit applies to saved GIFs.
+
+## Verification
+
+`make test` covers GIF parsing, deduplication, recovery, Trash, browser URL extraction, provider response fixtures and cache expiry. [The isolated UI checks](UI_GOVERNANCE.md#isolated-xvfb-checks) use local animated fixtures, compare pixels across frames and check the grid, action sheet, Trash and Light + Large layout. `EMOCON_NO_DELIVER=1` disables real paste during these checks.

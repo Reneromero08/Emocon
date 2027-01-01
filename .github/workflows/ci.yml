@@ -153,7 +153,7 @@ jobs:
           HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 XDG_CURRENT_DESKTOP=GNOME bash ./install.sh --local
           # Extracted release tarball works from an unrelated working directory
           mkdir -p "$T_RUN/tarball_stage/emocon"
-          cp emocon-blood install.sh README.md DESIGN.md PRIVACY.md LICENSE Makefile "$T_RUN/tarball_stage/emocon/"
+          cp emocon-blood install.sh README.md DESIGN.md GIF_DESIGN.md UI_GOVERNANCE.md PRIVACY.md LICENSE Makefile "$T_RUN/tarball_stage/emocon/"
           cp -r assets data gnome-extension "$T_RUN/tarball_stage/emocon/"
           tar -czf "$T_RUN/emocon-linux-x86_64.tar.gz" -C "$T_RUN/tarball_stage" emocon
           mkdir -p "$T_RUN/extracted"
@@ -185,7 +185,7 @@ jobs:
           done
           case "$url" in
             */releases/latest)
-              printf 'https://github.com/Reneromero08/Emocon/releases/tag/v2.1.2'
+              printf 'https://github.com/Reneromero08/Emocon/releases/tag/v2.2.0'
               ;;
             */emocon-linux-x86_64.tar.gz)
               cp "$MOCK_TAR" "$out"
@@ -219,6 +219,10 @@ jobs:
               MOCK_CURL_MODE=good MOCK_CURL_LOG="$MOCK_LOG" MOCK_TAR="$T_RUN/emocon-linux-x86_64.tar.gz" \
               MOCK_SUMS_GOOD="$T_RUN/SHA256SUMS.good.txt" bash ./install.sh --no-shortcuts)
           HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 "$T_FRESH_HOME/.local/bin/emocon" --doctor --json | grep -q '"catalog_ok":true'
+          # All guides linked by the README must survive both packaging and portable installation.
+          for doc in README.md DESIGN.md GIF_DESIGN.md UI_GOVERNANCE.md PRIVACY.md data/README.md; do
+            cmp "$doc" "$T_FRESH_HOME/.local/share/emocon-app/current/$doc"
+          done
           # (d) --doctor --fix on a --no-shortcuts install MUST NOT recreate launchers; malformed/symlink integration.json MUST exit 75!
           HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 "$T_FRESH_HOME/.local/bin/emocon" --doctor --fix
           test ! -e "$T_FRESH_HOME/.local/bin/emocon-toggle"
@@ -437,10 +441,12 @@ jobs:
           #include <string.h>
           #include "emocon_ibus.h"
           extern bool emocon_ibus_extract_engine_name_from_reply(GVariant *res, char *out, size_t out_cap);
+          extern bool emocon_ibus_resolve_xkb_engine_from_list(GVariant *res, const char *layout, const char *variant, char *out, size_t out_cap);
           static int g_set_async = 0, g_set_sync = 0, g_commits = 0, g_fails = 0;
           static char g_last_async[128] = {0}, g_last_sync[128] = {0}, g_last_commit[256] = {0}, g_last_fail[256] = {0};
           static GAsyncReadyCallback g_cb = NULL; static gpointer g_ud = NULL; static gboolean g_ok = TRUE;
           static const char *g_eng_name = "xkb:us::eng";
+          static int g_global_eng_mode = 0; /* 0=normal, 1=No global engine, 2=timeout error */
           static IBusBus *g_bus_obj = NULL;
           static GObject *g_conn_obj = NULL;
           static IBusEngine *(*g_create_cb)(IBusFactory *, const gchar *, gpointer) = NULL;
@@ -477,6 +483,7 @@ jobs:
           gboolean __wrap_ibus_bus_set_global_engine_async_finish(IBusBus *b, GAsyncResult *r, GError **e) { (void)b;(void)r;(void)e; return g_ok; }
           gboolean __wrap_ibus_bus_set_global_engine(IBusBus *b, const gchar *e) { (void)b; g_set_sync++; snprintf(g_last_sync, sizeof(g_last_sync), "%s", e ? e : ""); return TRUE; }
           void __wrap_ibus_engine_commit_text(IBusEngine *e, IBusText *t) { (void)e; g_commits++; snprintf(g_last_commit, sizeof(g_last_commit), "%s", ibus_text_get_text(t)); }
+          static int copy_calls = 0;
           static int g_bridge_rc = 0;
           static int g_bridge_mode = 0; /* 0=normal, 1=timeout, 2=legacy_true, 3=absent */
           static gboolean g_verify_active = TRUE;
@@ -487,6 +494,11 @@ jobs:
           bool __wrap_emocon_wayland_vk_paste_ctrl_v(void) { g_vk_pastes++; return true; }
           GVariant *__wrap_g_dbus_connection_call_sync(GDBusConnection *c, const gchar *b, const gchar *p, const gchar *i, const gchar *m, GVariant *pa, const GVariantType *rt, GDBusCallFlags f, gint t, GCancellable *ca, GError **e) {
             (void)c;(void)b;(void)p;(void)i;(void)pa;(void)rt;(void)f;(void)t;(void)ca;
+            if (m && !strcmp(m, "CopySelection")) {
+              assert(!strcmp(b, "io.github.reneromero08.Emocon.Bridge"));
+              ++copy_calls;
+              return g_variant_new("(b)", TRUE);
+            }
             if (m && strcmp(m, "InsertTextForTarget") == 0) {
               if (g_bridge_mode == 1) { g_set_error(e, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "timeout"); return NULL; }
               if (g_bridge_mode == 2) { g_set_error(e, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD, "legacy"); return NULL; }
@@ -516,11 +528,46 @@ jobs:
             if (m && strcmp(m, "VerifyTargetActive") == 0) {
               return g_variant_new("(b)", g_verify_active);
             }
-            if (m && strcmp(m, "Get") == 0 && g_eng_name) {
-              IBusEngineDesc *d = ibus_engine_desc_new(g_eng_name, "US", "US", "en", "MIT", "A", "", "us");
-              GVariant *ser = ibus_serializable_serialize(IBUS_SERIALIZABLE(d));
-              g_object_unref(d);
-              return g_variant_new("(v)", g_variant_new_variant(ser));
+            if (m && strcmp(m, "Get") == 0) {
+              const gchar *prop_iface = NULL, *prop_name = NULL;
+              if (pa && g_variant_is_of_type(pa, G_VARIANT_TYPE("(ss)"))) {
+                g_variant_get(pa, "(&s&s)", &prop_iface, &prop_name);
+              }
+              if (prop_name && strcmp(prop_name, "Engines") == 0) {
+                IBusEngineDesc *d1 = ibus_engine_desc_new_varargs(
+                    "name", "xkb:us:colemak:eng", "longname", "US Colemak", "description", "US Colemak",
+                    "language", "en", "license", "GPL", "author", "A", "icon", "ibus-keyboard",
+                    "layout", "us", "layout-variant", "colemak", "rank", (guint)1, NULL);
+                IBusEngineDesc *d2 = ibus_engine_desc_new_varargs(
+                    "name", "xkb:us::eng", "longname", "US", "description", "US",
+                    "language", "en", "license", "GPL", "author", "A", "icon", "ibus-keyboard",
+                    "layout", "us", "layout-variant", "", "rank", (guint)50, NULL);
+                IBusEngineDesc *d3 = ibus_engine_desc_new_varargs(
+                    "name", "xkb:de::deu", "longname", "German", "description", "German",
+                    "language", "de", "license", "GPL", "author", "A", "icon", "ibus-keyboard",
+                    "layout", "de", "layout-variant", "", "rank", (guint)50, NULL);
+                GVariantBuilder b;
+                g_variant_builder_init(&b, G_VARIANT_TYPE("av"));
+                g_variant_builder_add(&b, "v", ibus_serializable_serialize(IBUS_SERIALIZABLE(d1)));
+                g_variant_builder_add(&b, "v", ibus_serializable_serialize(IBUS_SERIALIZABLE(d2)));
+                g_variant_builder_add(&b, "v", ibus_serializable_serialize(IBUS_SERIALIZABLE(d3)));
+                g_object_unref(d1); g_object_unref(d2); g_object_unref(d3);
+                return g_variant_new("(v)", g_variant_builder_end(&b));
+              }
+              if (g_global_eng_mode == 1) {
+                g_set_error(e, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, "No global engine.");
+                return NULL;
+              }
+              if (g_global_eng_mode == 2) {
+                g_set_error(e, G_IO_ERROR, G_IO_ERROR_TIMED_OUT, "global engine timeout");
+                return NULL;
+              }
+              if (g_eng_name) {
+                IBusEngineDesc *d = ibus_engine_desc_new(g_eng_name, "US", "US", "en", "MIT", "A", "", "us");
+                GVariant *ser = ibus_serializable_serialize(IBUS_SERIALIZABLE(d));
+                g_object_unref(d);
+                return g_variant_new("(v)", g_variant_new_variant(ser));
+              }
             }
             return NULL;
           }
@@ -535,6 +582,17 @@ jobs:
           }
           gboolean __wrap_g_dbus_connection_is_closed(GDBusConnection *c) { (void)c; return g_bus_fail; }
           int main(void) {
+            unsetenv("WAYLAND_DISPLAY");
+            setenv("GSETTINGS_BACKEND", "memory", 1);
+            setenv("XDG_CURRENT_DESKTOP", "GNOME", 1);
+            setenv("EMOCON_NO_DELIVER", "1", 1);
+            setenv("WAYLAND_DISPLAY", "test-only", 1);
+            assert(!emocon_bridge_copy_selection() && !emocon_bridge_paste_clipboard());
+            assert(emocon_bridge_capture_target() == 0 && !emocon_ibus_probe_readonly());
+            assert(emocon_ibus_commit_for_target("test", EMOCON_TARGET_INVALID) == -1);
+            assert(emocon_ibus_commit("dry run") && !g_set_async && !copy_calls && !g_commits);
+            unsetenv("EMOCON_NO_DELIVER");
+            assert(emocon_bridge_copy_selection() && copy_calls == 1);
             unsetenv("WAYLAND_DISPLAY");
             emocon_ibus_set_fail_cb(on_fail, NULL);
             /* 1. Nested GlobalEngine happy path + overlapping commit during in-flight async restore that fails! */
@@ -644,7 +702,60 @@ jobs:
             assert(x11_online_tok == EMOCON_TARGET_INVALID);
             assert(emocon_ibus_commit_for_target("https://example.invalid/x11-gif.gif", x11_online_tok) == -1);
             assert(g_commits == prev_commits);
-            printf("ok: IBus nested GlobalEngine + bus-fail + legacy-fail-closed + wlroots-VK + X11-online-invalid + overlapping restore + async target check verified\n");
+            /* 9. GNOME Wayland "No global engine." fallback resolves user's real XKB layout via IBus Engines! */
+            if (g_restore_cb) { g_cb = NULL; g_restore_cb(NULL); }
+            if (g_cb && emocon_ibus_has_pending()) { g_ok = TRUE; g_cb(G_OBJECT(g_bus_obj), NULL, g_ud); }
+            assert(!emocon_ibus_has_pending());
+            {
+              /* Direct unit check of emocon_ibus_resolve_xkb_engine_from_list rank & variant matching */
+              GVariant *engs = __wrap_g_dbus_connection_call_sync(
+                  NULL, "org.freedesktop.IBus", "/org/freedesktop/IBus", "org.freedesktop.DBus.Properties",
+                  "Get", g_variant_new("(ss)", "org.freedesktop.IBus", "Engines"),
+                  G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 200, NULL, NULL);
+              assert(engs != NULL);
+              char resolved[128] = {0};
+              assert(emocon_ibus_resolve_xkb_engine_from_list(engs, "us", "", resolved, sizeof(resolved)));
+              assert(strcmp(resolved, "xkb:us::eng") == 0);
+              assert(emocon_ibus_resolve_xkb_engine_from_list(engs, "us", "colemak", resolved, sizeof(resolved)));
+              assert(strcmp(resolved, "xkb:us:colemak:eng") == 0);
+              assert(emocon_ibus_resolve_xkb_engine_from_list(engs, "de", "", resolved, sizeof(resolved)));
+              assert(strcmp(resolved, "xkb:de::deu") == 0);
+              assert(!emocon_ibus_resolve_xkb_engine_from_list(engs, "zz", "", resolved, sizeof(resolved)));
+              assert(!emocon_ibus_resolve_xkb_engine_from_list(engs, "us", "", resolved, 4));
+              assert(!resolved[0]);
+              assert(!emocon_ibus_resolve_xkb_engine_from_list(engs, "de", "missing", resolved, sizeof(resolved)));
+              g_variant_unref(engs);
+            }
+            g_global_eng_mode = 1;
+            setenv("XKB_DEFAULT_LAYOUT", "de", 1);
+            GSettingsSchemaSource *src = g_settings_schema_source_get_default();
+            GSettingsSchema *schema = src ? g_settings_schema_source_lookup(src, "org.gnome.desktop.input-sources", TRUE) : NULL;
+            GSettings *inputs = schema ? g_settings_new_full(schema, NULL, NULL) : NULL;
+            if (inputs) {
+              assert(g_settings_set_value(inputs, "sources", g_variant_new_parsed("[('xkb', 'us+colemak')]")) == TRUE);
+              if (g_settings_schema_has_key(schema, "mru-sources"))
+                assert(g_settings_set_value(inputs, "mru-sources", g_variant_new_parsed("[('xkb', 'de')]")) == TRUE);
+            }
+            unsetenv("XKB_DEFAULT_VARIANT");
+            assert(emocon_ibus_commit("no-global-xwayland"));
+            assert(strcmp(g_last_async, "emocon-commit") == 0);
+            g_enable_cb(eng);
+            assert(g_commits == prev_commits + 1 && strcmp(g_last_commit, "no-global-xwayland") == 0);
+            assert(g_restore_cb != NULL);
+            g_cb = NULL;
+            g_restore_cb(NULL);
+            assert(!strcmp(g_last_async, inputs ? "xkb:us:colemak:eng" : "xkb:de::deu"));
+            if (inputs) { g_object_unref(inputs); g_settings_schema_unref(schema); }
+            g_ok = TRUE; g_cb(G_OBJECT(g_bus_obj), NULL, g_ud);
+            assert(!emocon_ibus_has_pending());
+            /* Real GlobalEngine D-Bus timeout error MUST STILL fail closed (0 commits)! */
+            g_global_eng_mode = 2;
+            int commits_before_timeout = g_commits;
+            assert(!emocon_ibus_commit("timeout-must-fail-closed"));
+            assert(g_commits == commits_before_timeout);
+            g_global_eng_mode = 0;
+            unsetenv("XKB_DEFAULT_LAYOUT");
+            printf("ok: IBus nested GlobalEngine + No-global-engine XKB fallback + bus-fail + legacy-fail-closed + wlroots-VK + X11-online-invalid + overlapping restore + async target check verified\n");
             return 0;
           }
           EOF
@@ -653,7 +764,7 @@ jobs:
             $(pkg-config --libs ibus-1.0 gio-2.0 wayland-client) \
             -Wl,--wrap=ibus_init,--wrap=ibus_bus_new,--wrap=ibus_bus_is_connected,--wrap=ibus_bus_get_connection,--wrap=ibus_factory_new,--wrap=ibus_engine_new,--wrap=ibus_bus_register_component,--wrap=ibus_bus_request_name,--wrap=g_signal_connect_data,--wrap=g_timeout_add,--wrap=g_source_remove,--wrap=ibus_bus_set_global_engine_async,--wrap=ibus_bus_set_global_engine_async_finish,--wrap=ibus_bus_set_global_engine,--wrap=ibus_engine_commit_text,--wrap=g_dbus_connection_call_sync,--wrap=g_bus_get_sync,--wrap=g_dbus_connection_is_closed,--wrap=emocon_wayland_vk_type_utf8,--wrap=emocon_wayland_vk_paste_ctrl_v
           G_DEBUG=fatal-warnings "$T_ACC/test_ibus"
-          # Production-C 16-case tracked-response + lossless command transport + KV dir + INDEX_HEALTH + libpng suite (G_DEBUG=fatal-warnings)
+          # Production-C tracked-response + lossless command transport + KV dir + INDEX_HEALTH + libpng suite (G_DEBUG=fatal-warnings)
           clang -DG_DISABLE_CAST_CHECKS -Wall -Wextra -Wno-unused-parameter -I c \
             $(pkg-config --cflags gtk4 libadwaita-1 ibus-1.0 libsoup-3.0 libpng wayland-client) \
             tests/test_c_protocol.c c/emocon_host.c c/emocon_gif.c c/emocon_draw.c c/emocon_sheet.c \
@@ -680,7 +791,8 @@ jobs:
           }
           const sysSrc = fs.readFileSync('src/system.blood', 'utf8');
           const instSrc = fs.readFileSync('install.sh', 'utf8');
-          for (const tag of ['v2.0.0', 'v2.1.0', 'v2.1.1']) {
+          const historicalTags = ['v2.0.0', 'v2.1.0', 'v2.1.1', 'v2.1.2'];
+          for (const tag of historicalTags) {
             const m = execFileSync('git', ['show', `${tag}:gnome-extension/emocon-bridge@emocon/metadata.json`]);
             const e = execFileSync('git', ['show', `${tag}:gnome-extension/emocon-bridge@emocon/extension.js`]);
             const i = execFileSync('git', ['show', `${tag}:gnome-extension/emocon-bridge@emocon/bridge_impl.js`]);
@@ -697,7 +809,7 @@ jobs:
               assert.ok(!instSrc.includes(`${kind}:${sha(mut)}`), `1-byte mutation matched in install.sh for ${tag}:${p}`);
             }
           }
-          console.log('ok: historical Git tags (v2.0.0, v2.1.0, v2.1.1) bridge & legacy SHA-256 fixtures verified');
+          console.log('ok: historical Git tags (' + historicalTags.join(', ') + ') bridge & legacy SHA-256 fixtures verified');
           EOF
           # GNOME extension.js async reload / disable / re-enable race regression test
           node --input-type=module - <<'EOF'
@@ -742,10 +854,11 @@ jobs:
               get_input_method: () => ({ commit: (t) => commits.push({ w: focusWin?.n, t }) }),
               get_default_seat: () => ({ create_virtual_device: () => ({ notify_key: (_t, k, s) => keys.push({ w: focusWin?.n, k, s }) }) }),
             };
-            const Clutter = { InputDeviceType: { KEYBOARD_DEVICE: 1 }, KeyState: { PRESSED: 1, RELEASED: 0 }, get_default_backend: gnome51 ? undefined : () => backend };
+            let mods = 0;
+            const Clutter = { ModifierType: { SUPER_MASK: 64, SHIFT_MASK: 1 }, InputDeviceType: { KEYBOARD_DEVICE: 1 }, KeyState: { PRESSED: 1, RELEASED: 0 }, get_default_backend: gnome51 ? undefined : () => backend };
             const Meta = { WindowClientType: { WAYLAND: 0 }, TabList: { NORMAL: 0 } };
             const GLib = { PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, Variant: class { constructor(s, v) { this.val = v; } }, get_monotonic_time: () => 1000, idle_add: (_p, f) => { const i = tid++; timers.set(i, f); return i; }, timeout_add: (_p, _m, f) => { const i = tid++; timers.set(i, f); return i; }, source_remove: (i) => timers.delete(i) };
-            const globalObj = { get_current_time: () => 1, stage: gnome51 ? { context: { get_backend: () => backend } } : {}, display: { connect: (s, f) => { listeners[s] = f; return 1; }, disconnect: () => {}, get_focus_window: () => focusWin, get_tab_list: () => tabWins } };
+            const globalObj = { get_pointer: () => [0, 0, mods], get_current_time: () => 1, stage: gnome51 ? { context: { get_backend: () => backend } } : {}, display: { connect: (s, f) => { listeners[s] = f; return 1; }, disconnect: () => {}, get_focus_window: () => focusWin, get_tab_list: () => tabWins } };
             const Cls = new Function('Clutter', 'Gio', 'GLib', 'Meta', 'Main', 'global', src.replace('export class EmoconBridgeImpl', 'class EmoconBridgeImpl') + '\nreturn EmoconBridgeImpl;')(Clutter, {}, GLib, Meta, { layoutManager: { monitors: [] } }, globalObj);
             const impl = new Cls();
             const mkW = (n, e = false) => { const w = { n, destroyed: false, get_title: () => e ? 'Emocon' : n, get_gtk_application_id: () => e ? 'io.github.reneromero08.Emocon' : n, get_client_type: () => 0, get_compositor_private: () => w.destroyed ? null : {}, activate: () => { if (w.destroyed) throw new Error('gone'); focusWin = w; } }; return w; };
@@ -845,6 +958,19 @@ jobs:
             // 8. Terminal windows emit Ctrl+Shift+V (6 key events with KEY_LEFTSHIFT=42) instead of Ctrl+V!
             const termW = { n: 'Terminal', destroyed: false, get_title: () => 'bash', get_gtk_application_id: () => 'org.gnome.Terminal', get_wm_class: () => 'gnome-terminal-server', get_wm_class_instance: () => 'gnome-terminal-server', get_client_type: () => 0, get_compositor_private: () => ({}), activate: () => { focusWin = termW; } };
             setF(termW, true);
+            const beforeCopy = keys.length;
+            mods = 65;
+            assert.equal(impl2.CopySelection(), false);
+            res = null; impl2.CopySelectionAsync(ok => { res = ok; });
+            setF(b); mods = 0; flush();
+            assert.equal(res, false); assert.equal(keys.length, beforeCopy);
+            assert.equal(impl2.CopySelection(), true);
+            assert.deepEqual(keys.slice(beforeCopy).map(e => e.k), [29, 46, 46, 29]);
+            setF(termW); mods = 65;
+            res = null; impl2.CopySelectionAsync(ok => { res = ok; });
+            assert.equal(res, null); mods = 0; flush();
+            assert.equal(res, true);
+            assert.deepEqual(keys.slice(-6).map(e => e.k), [29, 42, 46, 46, 42, 29]);
             const tokTerm = impl2.CaptureTarget();
             const keysBeforeTerm = keys.length;
             res = null; impl2.PasteClipboardForTargetAsync(tokTerm, { return_value: (v) => { res = v.val[0]; } });
@@ -859,13 +985,7 @@ jobs:
           EOF
 
       - name: Run Xvfb UI & geometry governance suite (Blood)
-        run: |
-          F="$(mktemp)"
-          Xvfb -displayfd 3 -screen 0 1920x2160x24 -nolisten tcp 3>"$F" >/dev/null 2>&1 &
-          XPID=$!
-          trap 'kill "$XPID" 2>/dev/null || true; rm -f "$F"' EXIT
-          for _ in $(seq 1 60); do [ -s "$F" ] && break; sleep 0.05; done
-          DISPLAY=":$(cat "$F")" ./emocon-blood --verify-ui
+        run: make test-ui
 
       - uses: actions/upload-artifact@v4
         with:
@@ -1004,7 +1124,7 @@ jobs:
       - name: Package self-contained Windows ZIP
         run: |
           mkdir -p dist/emocon/share/glib-2.0/schemas
-          cp emocon-blood.exe README.md DESIGN.md PRIVACY.md LICENSE dist/emocon/
+          cp emocon-blood.exe README.md DESIGN.md GIF_DESIGN.md UI_GOVERNANCE.md PRIVACY.md LICENSE dist/emocon/
           cp -r assets data dist/emocon/
           test -f /ucrt64/share/glib-2.0/schemas/gschemas.compiled
           cp /ucrt64/share/glib-2.0/schemas/gschemas.compiled dist/emocon/share/glib-2.0/schemas/
