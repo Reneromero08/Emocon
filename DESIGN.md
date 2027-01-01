@@ -41,33 +41,38 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 
 ### Majority-Blood Core + Thin C11 GTK4/OS Host
 
-- **In-memory Blood core (`src/`):**
-  - `main.blood`, `bridge.blood`: Loads catalog via checksummed binary cache (`~/.cache/emocon/catalog-v2.bin`, auto-invalidated against `data/emoji.json` & `data/windows_panels.json`), `~/.config/emocon/config.json`, `~/.cache/emocon/clip/index.json`, and `~/.local/share/emocon/gifs/index.json` **once** at startup; pumps GTK via `emocon_host_pump()` (`0.00 wakeups/sec` when hidden) and dispatches queued TSV commands directly against RAM state in < 0.2ms.
-  - `catalog.blood`, `search.blood`: FE0F-aware skin-tone maps, pure-Blood binary catalog cache (`catalog-v2.bin`, 8-byte word FNV-1a checksum), 32-bit ASCII bitmask Bloom filter + zero-allocation fuzzy / multi-word / frecency ranked search.
-  - `gif.blood`, `clipboard.blood`: Local-first animated GIF Vault (`GIF87a`/`89a` header validation, categories, tags, 25-item Trash, 15-min bounded FIFO online search cache with generation guards, KLIPY/GIPHY parsers) and disk-backed text/image clipboard history (shared active and archive budget, <= 122-byte RAM previews, 25-item Trash, orphan recovery, live editor re-ID).
-  - `config.blood`, `layout.blood`, `markdown.blood`, `system.blood`: Config sanitization & backup export/import, `next_pos.json` handoff, density-aware column & masonry math, multi-monitor window placement policy (`cursor`/`remember`/`center`), pure-Blood bounded O(n) Markdown-to-plain-text cleaner, and direct-argv Linux launcher / GNOME / KDE / Hyprland / Sway shortcut & Shell bridge installation.
-  - `build_data.blood`, `repo_check.blood`, `verify_ui.blood`, `tests.blood`: Pure Blood catalog generator (`--build-data`), static C safety / hygiene / cross-OS symbol parity checker (`--check-repo`), isolated Xvfb UI/geometry/animation/reorder/shortcut verifier (`--verify-ui`), and the unit, protocol and font test suites.
-- **Modular C11 GTK4 host & platform backends (`c/`):**
+- **In-memory Blood core (`src/`)**
+  - `main.blood` and `bridge.blood` load the catalog, configuration, clipboard index and GIF Vault index. The main loop pumps GTK through `emocon_host_pump()` and dispatches queued TSV commands against in-memory state. Index recovery and mutations can recheck disk state.
+  - `catalog.blood` and `search.blood` build skin-tone maps with and without FE0F, cache the catalog with an eight-byte checksum and rank results with ASCII bitmasks, fuzzy matching, multiword search and frecency.
+  - `gif.blood` and `clipboard.blood` manage the [GIF Vault](GIF_DESIGN.md) and disk-backed text and image clips. They keep separate indexes and separate Trash lists of up to 25 entries each. Snippet Trash lives in the config and also holds up to 25 entries.
+  - `config.blood` handles config sanitization and backups. `layout.blood` computes density-aware columns, masonry and placement. `markdown.blood` cleans plain text. `system.blood` manages launchers, desktop shortcuts and the GNOME Shell bridge.
+  - `build_data.blood` generates the catalog. `repo_check.blood` checks C safety, repository hygiene and cross-platform symbol parity. `make test-ui` runs `verify_ui.blood` on isolated Xvfb with a private `XDG_RUNTIME_DIR` and `EMOCON_NO_DELIVER=1`. `tests.blood` covers unit, protocol and font behavior.
+- **Modular C11 GTK4 host & platform backends (`c/`)**
   - `emocon_host.c`: Progressive chunked grid, GIF masonry, snippet/clipboard/image/trash cards, scaled & cached PNG thumbnails, clipboard monitor (skipping password-manager concealed MIME types), debounced editor monitor, 2s deferred background idle trim (`malloc_trim`), 3-step `Esc`, keyboard navigation, and Blood FFI loop.
-  - `emocon_gif.c`: `EmoconGifPaintable` (0% idle CPU, early-wakeup timer slack), clipboard-preserving animated GIF paste, drag-out / drop-in, and bounded streaming `libsoup-3.0` fetches.
+  - `emocon_gif.c` handles viewport-based animation, animated file paste, asynchronous clipboard snapshots and restores, drag and drop and bounded streaming downloads with `libsoup-3.0`.
   - `emocon_placement.c`: GDK/X11 monitor/pointer queries, window positioning, and geometry persistence (delegating placement policy & `next_pos.json` to Blood).
   - `emocon_draw.c`: All Cairo vector icons, hover-expanding overlay scrollbar, and Pango no-fallback unknown-glyph probe.
-  - `emocon_sheet.c`: Docked slide-up right-click Action Sheet (Pin/Unpin, 6 one-off skin tones, custom search tags, snippet/GIF creators, metadata editors, online GIF actions).
-  - `emocon_settings.c`: Lazy-built 4-tab Settings view (**General · GIFs & Clips · System · Shortcuts** with 0 `gsettings` forks on normal interactions).
+  - `emocon_sheet.c` owns the docked action, Quick Look and template sheets and the full-pane note editor. The editor is a separate page of the main stack.
+  - `emocon_settings.c` builds four Settings tabs on demand. **General**, **GIFs & Clips**, **System** and **Shortcuts** share the picker’s size constraints.
   - `emocon_ibus.c`, `emocon_x11.c` & `emocon_wayland_vk.c` (Linux), `emocon_platform_win32.c` (Windows), `emocon_platform_macos.c` (macOS): Cross-OS insertion, paste, focus handoff, and window hint backends.
 
 ## Snips, Clipboard & Host Protocol
 
-`src/snips_meta.blood` separates free text, tags and `is:` filters and formats card metadata using URL and code heuristics, line counts, image dimensions and relative ages. `src/template.blood` scans the original snippet for built-ins and up to 12 distinct prompt names. Expansion copies values verbatim without rescanning them.
+`src/snips_meta.blood` separates free text and `#tag` terms from `is:img`, `is:pinned`, `is:archived`, `is:url` and `is:code`. Cards use URL and code heuristics, line counts, image dimensions and relative ages. New and rebuilt text clips cache a classification from the complete payload. Legacy entries can fall back to the preview.
 
 ### Configuration and lifecycle
 
-- `Config.custom_snip_categories` stores user tabs. When `snips_tabs_migrated` is false, sanitization maps `Prompts` to `AI Prompts` and `Saved` to `General` in active snips, snippet Trash and `snips_last_cat`, then sets the flag. Later custom tabs can reuse those names. The five virtual tab names are reserved case-insensitively. New category names must fit in the host’s 128-byte buffer including the terminator. `snips_default_tab` accepts `last` (default), `all` and `clipboard`. The host remembers the last non-Trash choice, initially `All`.
-- `src/clipboard.blood` keeps `ClipIndex.items`, `ClipIndex.archive` and `ClipIndex.trash` in the same local index. Capture, edits and restores from both Archive and Trash set `created_at` to the current time in seconds and clear `archived_at`. Archiving stamps `archived_at`. Maintenance initializes missing timestamps on legacy entries.
-- Startup, ingestion and policy changes apply the archive rules. Unpinned clips move to Archive after `clipboard_archive_days` (7) or on overflow beyond `clipboard_limit` (50). They expire after `clipboard_archive_delete_days` (30) in Archive. Zero disables the corresponding timer or count limit. `clipboard_max_bytes` (262144000 by default) applies across unpinned active and archived payloads, newest first within each list, active first. Expiry and budget eviction bypass Trash. The staged index records pending evictions before files are removed. If directory sync fails, keep both generations until the next durable write. Maintenance retries pending deletions. Fresh and rebuilt text clips cache a classification from the complete payload. Older records fall back to their previews.
-- `private_copy_hotkey_enabled` defaults to true and `private_copy_hotkey_synced` to false. GNOME setup supports `--no-private-copy-shortcut`. On Linux, `src/main.blood` routes `--private-copy` to the running instance via D-Bus `Activate("private_copy")` and fails if none is available. The host arms a five-second skip for the next clipboard change before calling the GNOME bridge’s `CopySelection()`. The bridge waits up to 350 ms for held modifiers to clear, checks focus and sends `Ctrl+Shift+C` in recognized terminals or `Ctrl+C` elsewhere. The first content offer starts a 500 ms suppression window for duplicate offers. If dispatch fails, the skip remains armed for manual copy. Pause is independent session state.
+- `Config.custom_snip_categories` stores user tabs. The first sanitization maps `Prompts` to `AI Prompts` and `Saved` to `General` in active snips, snippet Trash and `snips_last_cat`. It removes those old names from the custom list and sets `snips_tabs_migrated` so users can reuse the names later. Category commands reserve All, Pinned, Clipboard, Archive and Trash case-insensitively. Trimmed names must fit into 128 bytes including the terminator. `snips_default_tab` accepts `last` (default), `all` and `clipboard`. Last skips Trash and starts at All.
+- `src/clipboard.blood` keeps `ClipIndex.items`, `archive`, `trash` and `pending_evictions` in `clip/index.json`. Copying a duplicate, even from Archive or Trash, promotes it to active history. Captures, edits and restores reset `created_at` and clear `archived_at`. Archiving sets `archived_at`. Maintenance initializes missing timestamps. A clock reading before the timestamp cannot age an item out.
+- Startup, ingestion and policy changes apply retention. Unpinned items move to Archive after `clipboard_archive_days` (7) or on overflow beyond `clipboard_limit` (50). Expiry runs from archiving for `clipboard_archive_delete_days` (30). Zero disables the corresponding count or timer. `clipboard_max_bytes` defaults to 262,144,000 bytes (250 MiB). It covers unpinned active payloads first, then archived payloads in list order. Pins and Trash sit outside the budget. Expiry and budget eviction bypass Trash.
+- `write_clip_index_staged` records pending evictions before payload removal. A failed directory sync leaves the files in place. A later durable write can retry the pending removals. Missing or damaged indexes and unexpected payloads require reconciliation before destructive pruning. Clearing active history preserves pins, Archive and Trash.
+- On Linux, `--private-copy` requires a running instance. D-Bus `Activate("private_copy")` cancels pending capture reads and GIF clipboard restoration, then arms a five-second skip before calling `CopySelection()`. GNOME Shell waits up to 350 ms for the modifiers to clear, rechecks the original window and sends `Ctrl+Shift+C` in recognized terminals or `Ctrl+C` elsewhere. Failed dispatch leaves time for a manual copy. Empty offers and suppressed local writes leave the skip armed. The first offer with content consumes it and starts a fixed 500 ms window that also suppresses independent copies. Pause is separate session state.
+- GNOME setup enables Private Copy by default unless configured otherwise or given `--no-private-copy-shortcut`. The dedicated slot records the command in `integration.json`. Setup and removal verify the name, binding and command to preserve customized shortcuts.
+- Bridge upgrades compare `metadata.json`, `extension.js` and `bridge_impl.js` with recorded, current or known shipped digests. Blood checks the complete `length:fnv1a64` tuple. The portable installer checks per-file SHA-256 values for legacy bundles. Linux CI derives both from release tags through `v2.1.2` and checks one-byte mutations.
 
 ### TSV commands in `src/bridge.blood`
+
+Escape tabs, carriage returns, newlines and backslashes within each text field. Split on TSV boundaries before unescaping. For template answers, split the decoded `name=value` at the first `=` so subsequent equals signs remain in the value.
 
 | Command | Contract |
 |---|---|
@@ -77,19 +82,28 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 | `SNIPS_SET_LAST_CAT`, `HOTKEY_SET_PRIVATE_COPY` | Persist the selected Snips tab or update the GNOME Private Copy binding. |
 | `CLIP_ARCHIVE`, `ARCHIVE_RESTORE` | Move an active clip to Archive, clearing its pin, or return it to active history under the current limits. |
 | `ARCHIVE_DELETE`, `ARCHIVE_EMPTY`, `CLIP_MAINTAIN` | Move one archived clip to Trash, purge the archive directly, or run retention checks. |
-| `SNIP_TEMPLATE_CHECK`, `SNIP_EXPAND`, `SNIP_EXPAND_CLEAN` | Report built-ins, clipboard need and prompt names. Expand by title using host-supplied clipboard text, local date (`YYYY-MM-DD`), time (`HH:MM`) and `name=value` fields. The clean form strips Markdown before substitution. Split fields at the first equals sign. Reject over 12 distinct prompts or 1 MiB of output. |
+| `SNIP_TEMPLATE_CHECK` | Return `TEMPLATE_INFO` with built-in and clipboard flags and distinct custom names in first-use order. Return `TEMPLATE_ERR` before opening a form if there are more than 12 distinct custom fields. |
+| `SNIP_EXPAND`, `SNIP_EXPAND_CLEAN` | Expand by title with host-supplied clipboard text, local date (`YYYY-MM-DD`), time (`HH:MM`) and answers. Return `SNIP_EXPANDED` with escaped text. If the body passed to the expander or the result exceeds 1 MiB, return `SNIP_EXPAND_ERR`. |
 
-## Focus, Positioning & Delivery Pipeline
+### Templates and asynchronous picks
 
-1. **Non-focus-stealing clicking:** Runs on X11/XWayland (`GDK_BACKEND=x11`) with `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY`, `WM_HINTS.input=0`, `WM_TAKE_FOCUS` stripped, and `_NET_WM_USER_TIME=0`.
-2. **Zero-clipboard atomic insertion (`c/emocon_ibus.c`):**
-   - **Primary (GNOME Wayland, < 3ms):** Calls `Emocon.Bridge.InsertTextV2(text)` over a cached `GDBusConnection` → Mutter's `Clutter.InputMethod.commit(text)` inserts the full UTF-8 string atomically with zero engine switch.
-   - **Fallback (XWayland / non-bridge):** In-process `IBusEngine` (`emocon-commit`) with `IBUS_ADDRESS` auto-discovered from `~/.config/ibus/bus/*-unix-$WAYLAND_DISPLAY`, cached previous engine, 200ms engine restore / 1.5s stale-queue expiry, and `emocon_ibus_has_pending()` drain guard so `Enter`-close hides Emocon before committing and never aborts pending async commits.
-   - **GNOME Wayland with no global IBus engine:** For XWayland clients, `resolve_no_global_engine_fallback()` uses the active GNOME IBus source or matches the XKB layout and variant against registered engines for restoration. When GNOME sources are absent, it checks for a single `XKB_DEFAULT_LAYOUT` and corresponding `XKB_DEFAULT_VARIANT`.
-3. **Native clipboard paste for images, multiline text & large (>2 KB) blobs:**
-   - Copies the payload into `GdkClipboard` (suppressing self-reingest; optionally stripped to clean plain text via `src/markdown.blood` on `Alt+Enter`/`Alt+Click` or when enabled in Settings) and calls the dedicated D-Bus method `Emocon.Bridge.PasteClipboardForTarget()` on GNOME Wayland (Mutter virtual keyboard `Ctrl+V`, or `Ctrl+Shift+V` when a terminal window is focused), `SendInput` `Ctrl+V` on Windows, or `CGEvent` `Cmd+V` on macOS (experimental opt-in). On non-bridge desktops, briefly withdraws and remaps Emocon with `input=false` so keyboard focus returns directly to the target app for manual `Ctrl+V`.
-4. **Authoritative multi-monitor placement (`c/emocon_placement.c` + `bridge_impl.js`):**
-   - Computes target `(x, y)` for `Near cursor`, `Last position`, or `Always center`, writes `~/.config/emocon/next_pos.json`, and lets Mutter's `window.move_frame(false, x, y)` place the window across monitors without XWayland override.
+The scanner in `src/template.blood` trims names and accepts 1–48 ASCII letters, digits, spaces, hyphens or underscores. Lookup ignores ASCII case. `{{date}}`, `{{time}}` and `{{clipboard}}` are built in and do not consume prompt slots. Invalid or nested candidates remain literal during expansion.
+
+`SNIP_EXPAND_CLEAN` protects underscores and spaces in valid names, escaping literal ampersands first. It cleans the Markdown as one document so formatting can span fields, restores the names and then substitutes once. Both `Hi {{_name_}}` and `# **Hello** {{first_name}} {{last_name}}` use the original prompt names. Answers and clipboard text bypass Markdown cleaning and placeholder scanning.
+
+The host caps the escaped expansion command at 1 MiB, including the title and field names. It reads clipboard text asynchronously only for templates that request it. A replacement pick, dismissal or hide invalidates the pending request. The callback finishes the read, checks cancellation before using the owner, then checks the picker generation and visible view. This prevents a late answer from reaching a reopened picker. See the [GTK sizing and interaction checks](UI_GOVERNANCE.md).
+
+## Focus and delivery
+
+1. **Focus on Linux** — When running under X11 or XWayland, the host uses window manager hints to support picking without taking keyboard focus. Search and editable fields can request typing focus.
+2. **Direct text insertion**
+   - On GNOME Wayland, `InsertTextForTarget(text, targetToken)` verifies the intended window. A native Wayland client can receive a single Mutter input-method commit. A verified XWayland client can fall back to IBus. Emocon stops automatic insertion if it loses the target, encounters a legacy bridge or gets an ambiguous reply.
+   - The in-process `emocon-commit` IBus engine schedules restoration after 200 ms. Queued work expires after 1.5 s. `emocon_ibus_has_pending()` prevents Enter-close from interrupting the handoff, and an overlapping restore can force manual paste.
+   - Only a “No global engine” response invokes `resolve_no_global_engine_fallback()`. A single GNOME source takes precedence over stale selection data. For multiple sources the most recent configured source or an explicit current index must identify the active one. An IBus source supplies the engine ID directly. An XKB source must match a registered layout and variant. Only absent sources permit a single `XKB_DEFAULT_LAYOUT` and optional `XKB_DEFAULT_VARIANT`. An unresolved restore engine blocks the switch.
+3. **Clipboard paste**
+   - Images, GIF files and text containing CR, LF or a tab, or exceeding 2,048 bytes, use the clipboard. The host suppresses capture of its own writes. `PasteClipboardForTarget()` sends `Ctrl+V` on GNOME or `Ctrl+Shift+V` in recognized terminals. Windows uses `SendInput`. Supported Wayland virtual keyboards and macOS CoreGraphics are opt-in. Manual paste remains available when automatic delivery fails.
+4. **Multi-monitor placement**
+   - Computes target `(x, y)` for `Near cursor`, `Last position`, or `Always center`, writes `$XDG_CONFIG_HOME/emocon/next_pos.json`, and lets Mutter's `window.move_frame(false, x, y)` place the window across monitors without XWayland override.
 
 ## Planned for a Future Release
 
@@ -100,10 +114,11 @@ Emocon uses a compact, resizable **360×400 px** (minimum `320×340 px`) undecor
 | Property | Value |
 |---|---|
 | Display name | Emocon |
-| Application / D-Bus ID | `io.github.reneromero08.Emocon` / `io.github.reneromero08.Emocon.Bridge` |
+| Application ID | `io.github.reneromero08.Emocon` |
+| Session D-Bus names | `io.github.reneromero08.Emocon.Instance` and `io.github.reneromero08.Emocon.Bridge` |
 | GNOME extension UUID | `emocon-bridge@emocon` |
 | Config / cache directories | `~/.config/emocon/`, `~/.cache/emocon/clip/` |
 | Native binary | `./emocon-blood` |
 | Assets | `assets/emocon.svg`, `assets/emocon-symbolic.svg`, `assets/style.css` |
 
-- Emoji dataset built via `./emocon-blood --build-data` from Unicode `data/emoji-test.txt` (Emoji 17.0) enriched with system CLDR English annotations (`/usr/share/ibus/dicts/emoji-en.dict`) and filtered with Pango no-fallback glyph verification for 0 tofu.
+- [Catalog generation](data/README.md) uses the bundled Unicode Emoji 18.0 input and English CLDR annotations. Release builds pin Noto Color Emoji v2.051 and use Pango to filter unsupported glyphs, yielding 3,944 entries.

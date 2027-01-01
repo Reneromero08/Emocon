@@ -1370,7 +1370,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     g_signal_connect(ctx->recovery_reset_btn, "clicked", G_CALLBACK(on_reset_recovery_config), ctx);
     gtk_box_append(GTK_BOX(sys_root), ctx->recovery_reset_btn);
 
-    GtkWidget *powered = gtk_label_new("Emocon 2.1.2 · Powered by Blood 🩸");
+    GtkWidget *powered = gtk_label_new("Emocon 2.2.0 · Powered by Blood 🩸");
     gtk_widget_add_css_class(powered, "emocon-setting-desc");
     gtk_widget_set_halign(powered, GTK_ALIGN_CENTER);
     gtk_widget_set_margin_top(powered, 4);

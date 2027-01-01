@@ -153,7 +153,7 @@ jobs:
           HOME="$T_HOME" EMOCON_NO_GSETTINGS=1 XDG_CURRENT_DESKTOP=GNOME bash ./install.sh --local
           # Extracted release tarball works from an unrelated working directory
           mkdir -p "$T_RUN/tarball_stage/emocon"
-          cp emocon-blood install.sh README.md DESIGN.md PRIVACY.md LICENSE Makefile "$T_RUN/tarball_stage/emocon/"
+          cp emocon-blood install.sh README.md DESIGN.md GIF_DESIGN.md UI_GOVERNANCE.md PRIVACY.md LICENSE Makefile "$T_RUN/tarball_stage/emocon/"
           cp -r assets data gnome-extension "$T_RUN/tarball_stage/emocon/"
           tar -czf "$T_RUN/emocon-linux-x86_64.tar.gz" -C "$T_RUN/tarball_stage" emocon
           mkdir -p "$T_RUN/extracted"
@@ -185,7 +185,7 @@ jobs:
           done
           case "$url" in
             */releases/latest)
-              printf 'https://github.com/Reneromero08/Emocon/releases/tag/v2.1.2'
+              printf 'https://github.com/Reneromero08/Emocon/releases/tag/v2.2.0'
               ;;
             */emocon-linux-x86_64.tar.gz)
               cp "$MOCK_TAR" "$out"
@@ -219,6 +219,10 @@ jobs:
               MOCK_CURL_MODE=good MOCK_CURL_LOG="$MOCK_LOG" MOCK_TAR="$T_RUN/emocon-linux-x86_64.tar.gz" \
               MOCK_SUMS_GOOD="$T_RUN/SHA256SUMS.good.txt" bash ./install.sh --no-shortcuts)
           HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 "$T_FRESH_HOME/.local/bin/emocon" --doctor --json | grep -q '"catalog_ok":true'
+          # All guides linked by the README must survive both packaging and portable installation.
+          for doc in README.md DESIGN.md GIF_DESIGN.md UI_GOVERNANCE.md PRIVACY.md data/README.md; do
+            cmp "$doc" "$T_FRESH_HOME/.local/share/emocon-app/current/$doc"
+          done
           # (d) --doctor --fix on a --no-shortcuts install MUST NOT recreate launchers; malformed/symlink integration.json MUST exit 75!
           HOME="$T_FRESH_HOME" EMOCON_NO_GSETTINGS=1 "$T_FRESH_HOME/.local/bin/emocon" --doctor --fix
           test ! -e "$T_FRESH_HOME/.local/bin/emocon-toggle"
@@ -787,7 +791,8 @@ jobs:
           }
           const sysSrc = fs.readFileSync('src/system.blood', 'utf8');
           const instSrc = fs.readFileSync('install.sh', 'utf8');
-          for (const tag of ['v2.0.0', 'v2.1.0', 'v2.1.1']) {
+          const historicalTags = ['v2.0.0', 'v2.1.0', 'v2.1.1', 'v2.1.2'];
+          for (const tag of historicalTags) {
             const m = execFileSync('git', ['show', `${tag}:gnome-extension/emocon-bridge@emocon/metadata.json`]);
             const e = execFileSync('git', ['show', `${tag}:gnome-extension/emocon-bridge@emocon/extension.js`]);
             const i = execFileSync('git', ['show', `${tag}:gnome-extension/emocon-bridge@emocon/bridge_impl.js`]);
@@ -804,7 +809,7 @@ jobs:
               assert.ok(!instSrc.includes(`${kind}:${sha(mut)}`), `1-byte mutation matched in install.sh for ${tag}:${p}`);
             }
           }
-          console.log('ok: historical Git tags (v2.0.0, v2.1.0, v2.1.1) bridge & legacy SHA-256 fixtures verified');
+          console.log('ok: historical Git tags (' + historicalTags.join(', ') + ') bridge & legacy SHA-256 fixtures verified');
           EOF
           # GNOME extension.js async reload / disable / re-enable race regression test
           node --input-type=module - <<'EOF'
@@ -1119,7 +1124,7 @@ jobs:
       - name: Package self-contained Windows ZIP
         run: |
           mkdir -p dist/emocon/share/glib-2.0/schemas
-          cp emocon-blood.exe README.md DESIGN.md PRIVACY.md LICENSE dist/emocon/
+          cp emocon-blood.exe README.md DESIGN.md GIF_DESIGN.md UI_GOVERNANCE.md PRIVACY.md LICENSE dist/emocon/
           cp -r assets data dist/emocon/
           test -f /ucrt64/share/glib-2.0/schemas/gschemas.compiled
           cp /ucrt64/share/glib-2.0/schemas/gschemas.compiled dist/emocon/share/glib-2.0/schemas/

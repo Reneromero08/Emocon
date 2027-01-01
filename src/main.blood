@@ -1,6 +1,6 @@
 namespace emocon
 
-pub const VERSION: str = "Emocon 2.1.2-blood"
+pub const VERSION: str = "Emocon 2.2.0-blood"
 
 @derive(std.Json)
 struct SelftestOut {

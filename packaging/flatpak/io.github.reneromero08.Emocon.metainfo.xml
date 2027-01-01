@@ -10,7 +10,7 @@
   </developer>
   <description>
     <p>
-      Emocon brings 3,944 Unicode 17.0 emojis, 470 kaomojis, 1,273 symbols, a local-first animated GIF Vault,
+      Emocon brings 3,944 emoji, 470 kaomoji, 1,274 symbols, a local-first animated GIF Vault,
       reusable text and image snippets, and local clipboard history together behind one keyboard shortcut.
     </p>
     <p>
@@ -21,7 +21,7 @@
       <li>Fuzzy search across Emoji, Kaomoji, Symbols, Snips, and Saved GIFs with frecency ranking</li>
       <li>Direct text insertion on supported desktops (GNOME Wayland bridge, wlroots virtual-keyboard, IBus)</li>
       <li>Local-first animated GIF Vault with drag-and-drop and optional KLIPY/GIPHY search</li>
-      <li>Full skin-tone support, custom tags, drag-to-reorder snippets, and 25-item Trash with Undo/Redo</li>
+      <li>Skin tones, custom tags, drag-and-drop organization and separate Trash lists for snips, clips and GIFs</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.reneromero08.Emocon.desktop</launchable>
@@ -41,6 +41,15 @@
     <keyword>clipboard</keyword>
   </keywords>
   <releases>
+    <release version="2.2.0" date="2027-01-01">
+      <description>
+        <ul>
+          <li>Write and preview notes in Snips, organize them with custom tabs and tags, and fill in reusable templates.</li>
+          <li>Manage clipboard history with a configurable Archive, pause capture, or skip a single copy with Private Copy on Linux.</li>
+          <li>Fix text insertion in XWayland apps when GNOME uses a single keyboard layout and IBus reports no global engine.</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.1.2" date="2026-12-30">
       <description>
         <p>First-run onboarding polish, 1-line Linux/Windows installers, .deb/AUR/Winget/Flatpak packaging, login autostart toggle, KDE/Hyprland/Sway setup helpers, GNOME 50 symbolic notification icon, multiline plain-text paste with terminal-aware Ctrl+Shift+V, and optional Markdown-to-plain-text cleaning.</p>
