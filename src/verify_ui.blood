@@ -608,17 +608,15 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Clock, std.sys.Fs, s
 }
 
 pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, EmoconHost } {
-    let my_pid = u64_str(std.sys.Process.pid().to_u64())
-    let tmp = "/tmp/emocon-ui-test-"
-    tmp.push(my_pid)
-    let _ = try { std.sys.Fs.make_dir_all(tmp)? } catch { std.sys.IoError { .. } => () }
-    if !seed_rich_fixture(tmp) {
-        let rcmd = "rm -rf \""; rcmd.push(tmp); rcmd.push("\"")
-        let _ = run_sh(rcmd)
+    // Refuse to aim xdotool at an inherited desktop display on a direct invocation.
+    if run_sh("test \"$$EMOCON_NO_DELIVER\" = 1 && test -s \"$$XDG_RUNTIME_DIR/display\" && test \"$$DISPLAY\" = \":$$(cat \"$$XDG_RUNTIME_DIR/display\")\" && echo ok") != "ok" {
+        print_err("FAIL: --verify-ui requires the isolated Xvfb display from make test-ui")
         return 1
     }
+    let tmp = run_sh("mktemp -d")
+    if tmp.is_empty() || !seed_rich_fixture(tmp) { return 1 }
 
-    let xdg_env = "HOME=\""
+    let xdg_env = "env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u IBUS_ADDRESS -u XMODIFIERS -u GTK_IM_MODULE -u QT_IM_MODULE EMOCON_NO_DELIVER=1 HOME=\""
     xdg_env.push(tmp)
     xdg_env.push("\" XDG_CONFIG_HOME=\"")
     xdg_env.push(tmp)
@@ -1101,7 +1099,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         }
     }
 
-    // Cleanup first process (which had EMOCON_SELFTEST=1 to avoid live IBus commits)
+    // Stop the first self-test instance
     let kcmd = "kill -TERM "
     kcmd.push(child_pid)
     kcmd.push(" 2>/dev/null || true")
@@ -1358,11 +1356,6 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
             sleep_ms(120)
         }
     }
-
-    let rcmd = "rm -rf \""
-    rcmd.push(tmp)
-    rcmd.push("\"")
-    let _ = run_sh(rcmd)
 
     if ok { 0 } else { 1 }
 }

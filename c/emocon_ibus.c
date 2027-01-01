@@ -31,6 +31,11 @@ static guint g_restore_gen = 0;
 static EmoconIbusFailFn g_fail_cb = NULL;
 static void *g_fail_user_data = NULL;
 
+static bool delivery_disabled_for_test(void) {
+    const char *v = getenv("EMOCON_NO_DELIVER");
+    return v && v[0] && strcmp(v, "0") != 0;
+}
+
 static void on_restore_engine_done(GObject *src, GAsyncResult *res, gpointer user_data) {
     guint gen = GPOINTER_TO_UINT(user_data);
     GError *err = NULL;
@@ -126,6 +131,7 @@ static void on_set_global_engine_done(GObject *source, GAsyncResult *res, gpoint
 }
 
 static GDBusConnection *get_session_bus(void) {
+    if (delivery_disabled_for_test()) return NULL;
     if (g_session_bus && !g_dbus_connection_is_closed(g_session_bus)) {
         return g_session_bus;
     }
@@ -737,6 +743,7 @@ static bool probe_ibus_glob(const char *pattern) {
 
 /* 100% side-effect-free IBus connectivity probe: never calls ibus_bus_new() (which creates/chmods socket dirs). */
 bool emocon_ibus_probe_readonly(void) {
+    if (delivery_disabled_for_test()) return false;
     if (g_bus && ibus_bus_is_connected(g_bus)) return true;
     const char *env_addr = getenv("IBUS_ADDRESS");
     if (env_addr && *env_addr && probe_dbus_addr_readonly(env_addr)) return true;
@@ -785,6 +792,7 @@ bool emocon_ibus_probe_readonly(void) {
 }
 
 bool emocon_ibus_init(void) {
+    if (delivery_disabled_for_test()) return false;
     if (g_bus && ibus_bus_is_connected(g_bus)) return true;
     ensure_wayland_ibus_address(false);
     ibus_init();
@@ -863,6 +871,8 @@ static bool wayland_vk_direct_enabled(void) {
 }
 
 int emocon_ibus_commit_for_target(const char *utf8_text, uint64_t target_token) {
+    /* Simulate success so the host skips clipboard and notification fallback. */
+    if (delivery_disabled_for_test()) return 1;
     if (!utf8_text || !*utf8_text) return 0;
     if (target_token == EMOCON_TARGET_INVALID) return -1;
     /* Fast path on GNOME Wayland: Mutter Clutter.InputMethod.commit (< 3ms, target-verified).
@@ -914,6 +924,7 @@ void emocon_ibus_restore_sync(void) {
 }
 
 static uint64_t bridge_capture_method(const char *method_name) {
+    if (delivery_disabled_for_test()) return 0;
     if (!getenv("WAYLAND_DISPLAY")) return 0;
     GDBusConnection *conn = get_session_bus();
     if (!conn) return EMOCON_TARGET_INVALID;
@@ -954,6 +965,7 @@ uint64_t emocon_bridge_capture_online_target(void) {
 }
 
 bool emocon_bridge_focus_last(void) {
+    if (delivery_disabled_for_test()) return false;
     if (!getenv("WAYLAND_DISPLAY")) return false;
     GDBusConnection *conn = get_session_bus();
     if (!conn) return false;
@@ -974,6 +986,7 @@ bool emocon_bridge_focus_last(void) {
 }
 
 bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
+    if (delivery_disabled_for_test()) return false;
     if (target_token == EMOCON_TARGET_INVALID) return false;
     if (!getenv("WAYLAND_DISPLAY")) return false;
     if (target_token == 0) {
@@ -1005,14 +1018,17 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
 }
 
 bool emocon_bridge_wayland_vk_ready(void) {
+    if (delivery_disabled_for_test()) return false;
     return emocon_wayland_vk_probe();
 }
 
 bool emocon_bridge_wayland_vk_direct_active(void) {
+    if (delivery_disabled_for_test()) return false;
     return wayland_vk_direct_enabled() && emocon_wayland_vk_probe();
 }
 
 bool emocon_bridge_copy_selection(void) {
+    if (delivery_disabled_for_test()) return false;
     if (!getenv("WAYLAND_DISPLAY")) return false;
     GDBusConnection *conn = get_session_bus();
     if (!conn) return false;
@@ -1028,6 +1044,7 @@ bool emocon_bridge_copy_selection(void) {
 }
 
 bool emocon_bridge_paste_clipboard(void) {
+    if (delivery_disabled_for_test()) return false;
     if (!getenv("WAYLAND_DISPLAY")) return false;
     GDBusConnection *conn = get_session_bus();
     if (!conn) return false;
