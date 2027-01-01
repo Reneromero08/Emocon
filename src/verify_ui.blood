@@ -299,33 +299,41 @@ fn verify_emoji_tab_active_ppm(ppm_path: str, label: str) -> bool needs { std.sy
     true
 }
 
-fn scroll_snips_chips(wid: str, x: i64) needs { std.sys.Process, std.sys.Clock } {
-    let cmd = std.text.join(["xdotool mousemove --window", wid.clone(), i64_str(x), "84 click --repeat 12 --delay 55 1"], " ")
+fn scroll_snips_chips(wid: str, x: i64, clicks: i64) needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.text.join(["xdotool mousemove --window", wid.clone(), i64_str(x), "84 click --repeat",
+        i64_str(clicks), "--delay 55 1 mousemove --window", wid.clone(), "5 260"], " ")
     let _ = run_sh(cmd)
     sleep_ms(200)
 }
 
-// Only inspect the category row. The red Snips page label and search focus
-// ring must never count as evidence that a category is visible.
-fn verify_snips_chip_ppm(path: str, chip: str, width: i64) -> bool needs { std.sys.Fs, std.sys.Stdio } {
-    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return false }
+// Return the label strip's red channel for scroll comparisons, or an empty
+// vector on failure. Exclude the page tabs, search caret and fixed controls.
+fn checked_snips_strip_pixels(path: str, chip: str, width: i64) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } {
+    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
+        print_err("FAIL: could not read Snips chip screenshot")
+        return []
+    } }
     let (w, h, pos) = parse_ppm_header(raw)
     if w != width || h != 400 || raw.len() < pos + (w * h * 3).to_u64() {
         print_err(std.text.join(["FAIL: wrong chip screenshot size for", chip.clone(), i64_str(w), "x", i64_str(h)], " "))
-        return false
+        return []
     }
-    // Border + margin + 28px chevron. Active text has 7px padding, with
-    // a little tolerance for font bearings on different GTK versions.
+    if !verify_snips_plus(raw, w, pos) { return [] }
+    // Border + margin + 28px chevron on each side, plus a fixed 28px
+    // button slot on the right. Allow 2px for font bearings in the padding.
     let edge: i64 = 39
+    let right_edge = w - edge - 28
+    let pixels: Vec<u8> = []
     let first = w
     let last: i64 = -1
     let ink: i64 = 0
     let split = false
     let x = edge
-    while x < w - edge {
+    while x < right_edge {
         let y: i64 = 73
         while y < 96 {
             let off = pos + ((y * w + x) * 3).to_u64()
+            pixels.push(raw[off])
             let r = raw[off].to_i64()
             if r > 130 && r > raw[off + 1].to_i64() + 45 && r > raw[off + 2].to_i64() + 35 {
                 if last >= 0 && x - last > 10 { split = true }
@@ -340,43 +348,55 @@ fn verify_snips_chip_ppm(path: str, chip: str, width: i64) -> bool needs { std.s
     let min_span: i64 = if chip == "AI Prompts" { 48 } else if chip == "Clipboard" { 42 }
         else if chip == "Images" { 31 } else { 22 }
     let details = std.text.join([chip.clone(), i64_str(w), "px, accent bounds", i64_str(first), "..", i64_str(last), "pixels", i64_str(ink)], " ")
-    if split || ink < 40 || last - first + 1 < min_span || first < edge + 5 || last >= w - edge - 5
+    if split || ink < 40 || last - first + 1 < min_span || first < edge + 5 || last >= right_edge - 5
         || (chip == "Inbox" && first > edge + 12) || (chip == "Trash" && first < w / 2) {
         print_err(std.text.join(["FAIL: expected one fully visible active chip", details], " "))
-        return false
+        return []
     }
-    print_out(std.text.join(["ok: active chip", details], " "))
-    true
+    print_out(std.text.join(["ok: active chip", details, "fixed 22x22 + at x", i64_str(w - 36)], " "))
+    pixels
 }
 
-// In the dark fixture the add button is the only filled control between
-// the chevrons on Inbox. Scan above the text, then through the button center.
-fn verify_snips_plus_ppm(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
-    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return false }
-    let (w, h, pos) = parse_ppm_header(raw)
-    if w < 320 || h < 100 || pos + (w * 100 * 3).to_u64() > raw.len() { return false }
+fn verify_snips_chip_ppm(path: str, chip: str, width: i64) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    !checked_snips_strip_pixels(path, chip, width).is_empty()
+}
 
-    let left: i64 = 40
-    while left < w - 40 && raw[pos + ((76 * w + left) * 3).to_u64()] < 8 { left += 1 }
-    // Measure full width through the middle, clear of the rounded corners.
-    while left > 40 && raw[pos + ((84 * w + left - 1) * 3).to_u64()] >= 8 { left -= 1 }
-    let right = left
-    while right < w - 40 && raw[pos + ((84 * w + right) * 3).to_u64()] >= 8 { right += 1 }
-    if right - left != 22 {
-        print_err("FAIL: Snips add button missing or wrong width")
+// Scan the entire dark category row, including both ends. Measure filled
+// controls through their centers so rounded corners don't shorten the span.
+fn find_snips_plus(raw: Vec<u8>, w: i64, pos: u64) -> (i64, i64) {
+    let row = pos + (84 * w * 3).to_u64()
+    let found: i64 = -1
+    let top: i64 = -1
+    let x: i64 = 10
+    while x < w - 10 {
+        if raw[row + (x * 3).to_u64()] < 8 { x += 1; continue }
+        let start = x
+        while x < w - 10 && raw[row + (x * 3).to_u64()] >= 8 { x += 1 }
+        if x - start != 22 { continue }
+        let mid = start + 11
+        let y: i64 = 84
+        while y > 70 && raw[pos + (((y - 1) * w + mid) * 3).to_u64()] >= 8 { y -= 1 }
+        let bottom: i64 = 84
+        while bottom < 98 && raw[pos + ((bottom * w + mid) * 3).to_u64()] >= 8 { bottom += 1 }
+        if bottom - y != 22 { continue }
+        if found >= 0 { return (-2, -2) }
+        found = start
+        top = y
+    }
+    (found, top)
+}
+
+fn verify_snips_plus(raw: Vec<u8>, w: i64, pos: u64) -> bool needs { std.sys.Stdio } {
+    let (left, top) = find_snips_plus(raw, w, pos)
+    // Every capture must have the identical x at its width. From the right:
+    // 1px border, 10px bar margin, 3px button margin, 22px button.
+    if left != w - 36 {
+        print_err(std.text.join(["FAIL: expected one 22x22 Snips + at x", i64_str(w - 36), "got", i64_str(left)], " "))
         return false
     }
-    let mid = (left + right) / 2
-    let top: i64 = 70
-    while top < 98 && raw[pos + ((top * w + mid) * 3).to_u64()] < 8 { top += 1 }
-    let bottom = top
-    while bottom < 98 && raw[pos + ((bottom * w + mid) * 3).to_u64()] >= 8 { bottom += 1 }
-    let height = bottom - top
-    if height != 22 {
-        print_err("FAIL: Snips add button is not compact and square")
-        return false
-    }
-
+    let right = left + 22
+    let bottom = top + 22
+    let arrow = w - 53
     let count: i64 = 0
     let dx: i64 = 0
     let dy: i64 = 0
@@ -387,9 +407,10 @@ fn verify_snips_plus_ppm(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } 
         let row = pos + (y * w * 3).to_u64()
         // Twice the signed offset from the center, including half-pixel centers.
         let offset = 2 * y + 1 - top - bottom
-        let x: i64 = 16
-        while x < 34 {
-            if raw[row + (x * 3).to_u64()] > 80 {
+        // Look for the right chevron immediately to the left of the button.
+        let x = arrow - 7
+        while x < arrow + 7 {
+            if raw[row + (x * 3).to_u64()] > 50 {
                 arrow_count += 1
                 arrow_dy += offset
             }
@@ -406,15 +427,14 @@ fn verify_snips_plus_ppm(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } 
         }
         y += 1
     }
-    if arrow_count == 0 || arrow_dy < -3 * arrow_count || arrow_dy > 3 * arrow_count {
-        print_err("FAIL: Snips add button is misaligned with the scroll arrow")
+    if arrow_count < 6 || arrow_count > 40 || arrow_dy < -3 * arrow_count || arrow_dy > 3 * arrow_count {
+        print_err("FAIL: missing or misaligned right chevron before Snips +")
         return false
     }
     if count < 20 || count > 48 || dx * dx + dy * dy > 9 * count * count {
         print_err("FAIL: Snips plus missing or more than 1.5px off center")
         return false
     }
-    print_err("PASS: Snips add button compact, square and centered")
     true
 }
 
@@ -591,11 +611,60 @@ fn capture_ppm(wid: str, path: str) needs { std.sys.Process } {
     capture_window(wid, path, true)
 }
 
+fn verify_snips_arrows(wid: str, base: str, chip: str, width: i64, start: Vec<u8>) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    // Trash starts at the far end. Move away from the initial layout first.
+    let right = width - 53
+    let arrows: Vec<i64> = if chip == "Trash" { [25, right] } else { [right, 25] }
+    for x in arrows {
+        scroll_snips_chips(wid, x, if chip == "Inbox" { 12 } else { 1 })
+        let path = base.clone()
+        path.push(if x == right { "_right.ppm" } else { "_left.ppm" })
+        capture_ppm(wid, path)
+        let frame = checked_snips_strip_pixels(path, chip, width)
+        if frame.is_empty() { return false }
+        let returned = frame == start
+        if returned != (x == arrows[1]) {
+            print_err("FAIL: Snips chevrons must move the labels and then restore them")
+            return false
+        }
+    }
+    true
+}
+
+fn verify_plus_hidden(wid: str, tmp: str, width: i64) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let pages: Vec<(str, str)> = [("Emoji", "ctrl+1"), ("Kaomoji", "ctrl+2"), ("Symbols", "ctrl+3"), ("GIFs", "ctrl+4")]
+    for page in pages {
+        let cmd = "xdotool key "
+        cmd.push(page.1)
+        let _ = run_sh(cmd)
+        sleep_ms(240)
+        let path = std.path.join(tmp, page.0)
+        path.push(i64_str(width)); path.push(".ppm")
+        capture_ppm(wid, path)
+        let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return false }
+        let (w, h, pos) = parse_ppm_header(raw)
+        if w != width || h != 400 || raw.len() < pos + (w * h * 3).to_u64() {
+            print_err("FAIL: wrong screenshot size while checking non-Snips pages")
+            return false
+        }
+        if find_snips_plus(raw, w, pos).0 != -1 {
+            let msg = "FAIL: unexpected Snips + on "
+            msg.push(page.0)
+            print_err(msg)
+            return false
+        }
+    }
+    let _ = run_sh("xdotool key ctrl+5")
+    sleep_ms(260)
+    print_out(std.text.join(["ok: Snips + hidden on all other pages at", i64_str(width)], " "))
+    true
+}
+
 // Exercise the same live strip at both widths. Shrinking after selecting a
 // late tab at 630 catches the old one-shot reveal even if cold start works.
 fn verify_snips_strip(wid: str, tmp: str, snap_dir: str) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let cfg_path = std.path.join(tmp, ".config/emocon/config.json")
-    let clipboard = std.text.join(["mousemove --window", wid.clone(), "170 84 click 1"], " ")
+    let clipboard = std.text.join(["mousemove --window", wid.clone(), "170 84 click 1 mousemove --window", wid.clone(), "5 260"], " ")
     let wheel = std.text.join(["xdotool mousemove --window", wid.clone(), "180 84 click --repeat 12 --delay 55 5 mousemove --window", wid.clone(), "5 260"], " ")
     let cases: Vec<(str, str)> = [
         ("AI Prompts", ""),
@@ -629,28 +698,50 @@ fn verify_snips_strip(wid: str, tmp: str, snap_dir: str) -> bool needs { std.sys
             let ppm = std.path.join(tmp, stem)
             ppm.push(".ppm")
             capture_ppm(wid, ppm)
-            if !verify_snips_chip_ppm(ppm, chip, width) { return false }
+            let start = checked_snips_strip_pixels(ppm, chip, width)
+            if start.is_empty() { return false }
             if !snap_dir.is_empty() {
                 let png = std.path.join(snap_dir, stem)
                 png.push(".png")
                 capture_png(wid, png)
             }
-            if chip == "Inbox" && width == 630 {
+            if !verify_snips_arrows(wid, std.path.join(tmp, stem), chip, width, start) { return false }
+            if chip == "Inbox" {
                 // Browse to the far end with the wheel, then rebuild the row.
                 let _ = run_sh(wheel)
                 sleep_ms(220)
-                let end = std.path.join(tmp, "wide_scrolled_inbox.ppm")
+                let end = std.path.join(tmp, stem)
+                end.push("_wheel.ppm")
                 capture_ppm(wid, end)
-                if !verify_snips_chip_ppm(end, chip, width) || !verify_snips_plus_ppm(end) { return false }
-                let _ = run_sh("xdotool key ctrl+1 ctrl+5")
-                sleep_ms(260)
-                let rebuilt = std.path.join(tmp, "wide_rebuilt_inbox.ppm")
+                let scrolled = checked_snips_strip_pixels(end, chip, width)
+                if scrolled.is_empty() || scrolled == start {
+                    print_err("FAIL: wheel did not move the Snips strip with Inbox visible")
+                    return false
+                }
+                if !verify_plus_hidden(wid, tmp, width) { return false }
+                let rebuilt = std.path.join(tmp, stem)
+                rebuilt.push("_rebuilt.ppm")
                 capture_ppm(wid, rebuilt)
-                if !verify_snips_chip_ppm(rebuilt, chip, width) { return false }
+                if checked_snips_strip_pixels(rebuilt, chip, width) != start {
+                    print_err("FAIL: returning to Inbox did not restore the start of the strip")
+                    return false
+                }
             }
         }
     }
-    true
+    // The last case leaves Trash selected in the 360px fixture. Click the
+    // fixed control and create a tab to exercise its signal and the rebuild.
+    let _ = run_sh(std.text.join(["xdotool mousemove --window", wid.clone(), "335 84 click 1"], " "))
+    sleep_ms(250)
+    let _ = run_sh("xdotool type --delay 20 'Test Tab' && xdotool key Return")
+    sleep_ms(320)
+    if load_config_from(cfg_path).snips_last_cat != "Test Tab" {
+        print_err("FAIL: fixed Snips + did not create and select a new tab")
+        return false
+    }
+    let created = std.path.join(tmp, "snips_created.ppm")
+    capture_ppm(wid, created)
+    verify_snips_chip_ppm(created, "Test Tab", 360)
 }
 
 fn click_at(x: i64, y: i64, button: str) needs { std.sys.Process } {
@@ -986,13 +1077,10 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
     }
 
     if ok {
-        // Expose + before All / Archive / Trash, then restore the Inbox scroll position.
-        let bar = get_win_geom(wid)
-        scroll_snips_chips(wid, bar.w - 25)
+        // The add control must be present before any scrolling.
         let plus_ppm = std.path.join(tmp, "snips_plus.ppm")
         capture_ppm(wid, plus_ppm)
-        if !verify_snips_plus_ppm(plus_ppm) || !verify_snips_chip_ppm(plus_ppm, "Inbox", 360) { ok = false }
-        scroll_snips_chips(wid, 25)
+        if !verify_snips_chip_ppm(plus_ppm, "Inbox", 360) { ok = false }
     }
 
     if ok {
@@ -1485,7 +1573,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
     // 5. Launch normal background-capable instance to verify 3-stage Esc flow + SIGUSR1 toggle!
     if ok {
         // Match a returning Compact user. Extra custom categories force
-        // overflow even at 630px, with Archive and Trash beyond the +.
+        // overflow even at 630px, with Archive and Trash at the far end.
         let path = std.path.join(tmp, ".config/emocon/config.json")
         let cfg = load_config_from(path)
         cfg.theme = "dark"

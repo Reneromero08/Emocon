@@ -3967,8 +3967,6 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
     bool snips = strcmp(ctx->page, "snippets") == 0;
     GtkWidget *row = current_chip_box(ctx);
     if (!row) return;
-    gtk_widget_set_visible(ctx->chip_scroll, !snips);
-    gtk_widget_set_visible(ctx->snips_strip, snips);
     if (snips) {
         snips_strip_clear(row);
         g_ptr_array_set_size(ctx->snips_categories, 0);
@@ -3981,12 +3979,6 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
     for (char *next = strtok_r(buf, "\n", &save); next; next = strtok_r(NULL, "\n", &save)) {
         g_autofree char *decoded = snips ? emocon_unescape_tsv(next) : NULL;
         const char *line = decoded ? decoded : next;
-        if (snips && !strcmp(line, "All")) {
-            GtkWidget *add = emocon_make_vector_btn("emocon-chip-add", 22, 10, emocon_draw_chip_plus, NULL);
-            gtk_widget_set_tooltip_text(add, "Create new Snips tab");
-            g_signal_connect(add, "clicked", G_CALLBACK(on_add_chip), ctx);
-            gtk_widget_set_parent(add, row);
-        }
         GtkWidget *b = gtk_button_new_with_label(line);
         gtk_widget_add_css_class(b, "emocon-chipbtn");
         gtk_widget_set_can_focus(b, FALSE);
@@ -4045,6 +4037,11 @@ static const char *search_placeholder(const char *page) {
 }
 
 void emocon_update_tab_indicators(AppCtx *ctx) {
+    if (ctx->snips_strip) {
+        bool snips = !strcmp(ctx->page, "snippets");
+        gtk_widget_set_visible(ctx->chip_scroll, !snips);
+        gtk_widget_set_visible(ctx->snips_strip, snips);
+    }
     if (ctx->search_entry)
         gtk_entry_set_placeholder_text(GTK_ENTRY(ctx->search_entry), search_placeholder(ctx->page));
     for (int i = 0; i < 5; i++) {
@@ -5975,7 +5972,7 @@ uint64_t emocon_host_open(
     }
     gtk_box_append(GTK_BOX(panel), ctx->cat_bar);
 
-    /* Scrollable category chip bar for Kaomoji & Symbols */
+    /* Fixed controls flank the expanding category strip. */
     ctx->chip_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_add_css_class(ctx->chip_bar, "emocon-toolstrip");
     gtk_widget_set_margin_start(ctx->chip_bar, 10);
@@ -5998,6 +5995,13 @@ uint64_t emocon_host_open(
     GtkWidget *c_right = emocon_make_vector_btn("emocon-scrollbtn", 24, 12, emocon_draw_chevron, GINT_TO_POINTER(1));
     g_signal_connect(c_right, "clicked", G_CALLBACK(on_chip_scroll_right), ctx);
     gtk_box_append(GTK_BOX(ctx->chip_bar), c_right);
+
+    GtkWidget *add = emocon_make_vector_btn("emocon-chip-add", 22, 10, emocon_draw_chip_plus, NULL);
+    gtk_widget_set_tooltip_text(add, "Create new Snips tab");
+    g_signal_connect(add, "clicked", G_CALLBACK(on_add_chip), ctx);
+    g_object_bind_property(ctx->snips_strip, "visible", add, "visible", G_BINDING_SYNC_CREATE);
+    gtk_box_append(GTK_BOX(ctx->chip_bar), add);
+
     GtkEventController *chip_wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
     gtk_event_controller_set_propagation_phase(chip_wheel, GTK_PHASE_CAPTURE);
     g_signal_connect(chip_wheel, "scroll", G_CALLBACK(on_chip_wheel_scroll), ctx);
