@@ -15,11 +15,21 @@ Every UI change—on `main` (GTK4) and on any future native Blood `pkg/ui` front
 ## 3. Keyboard, Clipboard & Platform Invariants
 - Opens with search bar focused and item `0` selected.
 - `Ctrl+Arrows` moves spatially across mixed-span recents and sections; `nav_cells` is rebuilt from live DOM order on every view or recents refresh.
-- `Ctrl+Shift+Left/Right` switches sub-menus and selects the first cell in the target section; chip rebuilds preserve `active_cat`. `Ctrl+Shift+Up/Down` reorders the selected snip within its active category and pin group without mutating pins; snippet card drags use private in-process `EmoconSnipDrag` `GBoxed` values (never leaking titles or accepting spoofed external text drops).
+- `Ctrl+Shift+Left/Right` switches sub-menus and selects the first cell in the target section; chip rebuilds preserve `active_cat`. `Ctrl+Shift+Up/Down` reorders the selected snip within its active category and pin group without mutating pins; snip and clipboard card drags use private in-process `EmoconSnipDrag` `GBoxed` values (never leaking titles or accepting spoofed external text drops).
 - `Enter` / `Shift+Enter` inserts/pastes the selected cell (and safely no-ops on Trash cards); `Esc` unwinds sheet → Shortcuts → Settings → search text → search focus → hide, resetting the search bar and active tab to default **Emoji** on close. `Super+V` (`SIGUSR2` / `--snips`) wakes directly on Snips, switches to Snips if open on another tab, or toggles closed if already on Snips.
 - **Zero-clipboard** for normal emoji/kaomoji/symbol/text-snippet and short clipboard insertion (with `emocon_ibus_has_pending()` guarding IBus engine restore so `Enter`-close never strands queued XWayland commits); native OS paste (Mutter virtual keyboard with terminal-aware `Ctrl+Shift+V` / opt-in wlroots `c/emocon_wayland_vk.c` / Win32 `SendInput` / opt-in macOS `CGEvent`, **zero `xdotool`**) for images, multiline text (`\n`/`\r`/`\t`), and >2 KB blobs.
 - **Zero hardcoded external apps:** File opening uses XDG `OpenURI.OpenFile` portal with FD forwarding (Flatpak-safe) + `GtkFileLauncher` fallback.
 - **Cross-OS C symbol parity:** Every symbol declared in `c/emocon_ibus.h` and `c/emocon_x11.h` must exist in Linux, Win32, and macOS backends.
+
+### Snips interaction checks
+
+Keep these views inside the default `360×400` panel at every density. Check long titles, unbroken text, large images and many categories in both themes.
+
+- **Snips bar** — Keep the **+** chip available to create tabs and the **Pause** pill visible on Snips. Verify the ten-minute countdown, indefinite pause and resume cycle. Right-click a custom tab to rename or delete it. Keep Archive and Trash available even when empty. Both active clips and snips can be pinned, trashed or dropped on categories. Category drops save clips as snips and move existing snips. Only active clips can be dragged to Archive.
+- **Note / Snip Editor** — Use the full-pane `"editor"` child of `ctx->stack`. Keep the title, category pills, tags, scrollable body, Monospace toggle, live line and character counts and Save reachable. Check **Open as Note** and **Clean Note** on clipboard text. Route editor keys before picker shortcuts. `Ctrl+S` saves, and a failed save preserves the draft. With changes, `Esc` reveals **Discard** and **Keep**. A second `Esc` keeps editing.
+- **Quick Look** — Outside search, `Space` previews the selected Snips card in a docked sheet. Wrap read-only text and shrink images to fit. Verify **Paste** and **Paste clean** for text and **Restore** for archived clips. `Space` or `Esc` dismisses the preview.
+- **Fill template** — Show a scrollable sheet with one entry per distinct prompt (up to 12). Focus the first entry. `Enter` advances and inserts on the last field. **Insert** submits directly. Built-ins alone require no form.
+- **Settings** — In **GIFs & Clips**, check **Active clipboard limit**, **Clipboard cache limit**, **Auto-archive after**, **Delete archive after** and **Snips default tab** (Last, All, Clip). Last skips Trash. **System** exposes the GNOME **Private copy (Super+Shift+C)** switch. **Shortcuts** lists Private Copy, Quick Look and editor save.
 
 ## 4. Mandatory Pre-Commit & CI Verification Gate (`.githooks/pre-commit`)
 1. Strict C check: `clang -fsyntax-only -Wall -Wextra -Wshadow -Wformat=2 -Werror=unused-function` across all Linux C host files.

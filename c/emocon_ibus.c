@@ -1012,6 +1012,21 @@ bool emocon_bridge_wayland_vk_direct_active(void) {
     return wayland_vk_direct_enabled() && emocon_wayland_vk_probe();
 }
 
+bool emocon_bridge_copy_selection(void) {
+    if (!getenv("WAYLAND_DISPLAY")) return false;
+    GDBusConnection *conn = get_session_bus();
+    if (!conn) return false;
+    // Optional even on target-aware bridges. Failure arms manual copy.
+    GVariant *res = g_dbus_connection_call_sync(
+        conn, "org.gnome.Shell", BRIDGE_PATH, BRIDGE_IFACE, "CopySelection",
+        NULL, G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, 500, NULL, NULL);
+    if (!res) return false;
+    gboolean ok = FALSE;
+    g_variant_get(res, "(b)", &ok);
+    g_variant_unref(res);
+    return ok != FALSE;
+}
+
 bool emocon_bridge_paste_clipboard(void) {
     if (!getenv("WAYLAND_DISPLAY")) return false;
     GDBusConnection *conn = get_session_bus();

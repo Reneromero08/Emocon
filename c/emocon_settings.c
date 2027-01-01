@@ -57,9 +57,65 @@ void emocon_apply_hotkey_state(AppCtx *ctx, bool main_bound, bool snips_bound, c
     }
 }
 
-void emocon_sync_settings_ui(AppCtx *ctx) {
-    if (!ctx || !ctx->settings_box) return;
+void emocon_settings_sync_private_copy_hotkey(AppCtx *ctx, bool bound) {
+    if (!ctx) return;
+    ctx->private_copy_hotkey_enabled = bound;
+    if (!ctx->sw_private_copy_hotkey) return;
+    bool prev = ctx->syncing_settings;
     ctx->syncing_settings = true;
+    gtk_switch_set_active(GTK_SWITCH(ctx->sw_private_copy_hotkey), bound);
+    gtk_widget_set_sensitive(ctx->sw_private_copy_hotkey, !ctx->config_read_only);
+    ctx->syncing_settings = prev;
+}
+
+typedef struct {
+    const char *label;
+    const char *value;
+} SnipsChoice;
+
+static const SnipsChoice CLIP_LIMITS[] = {
+    {"25", "25"}, {"50", "50"}, {"100", "100"}, {"250", "250"}, {"∞", "0"}
+};
+static const SnipsChoice CLIP_BUDGETS[] = {
+    {"50M", "52428800"}, {"100M", "104857600"}, {"250M", "262144000"},
+    {"500M", "524288000"}, {"1G", "1073741824"}
+};
+static const SnipsChoice ARCHIVE_DAYS[] = {
+    {"1d", "1"}, {"3d", "3"}, {"7d", "7"}, {"14d", "14"}, {"30d", "30"}, {"Off", "0"}
+};
+static const SnipsChoice DELETE_DAYS[] = {
+    {"7d", "7"}, {"14d", "14"}, {"30d", "30"}, {"90d", "90"}, {"Off", "0"}
+};
+static const SnipsChoice SNIPS_TABS[] = {
+    {"Last", "last"}, {"All", "all"}, {"Clip", "clipboard"}
+};
+
+static void sync_snips_choices(AppCtx *ctx, GtkWidget **buttons, const SnipsChoice *choices,
+                               size_t count, uint64_t number, const char *tab) {
+    for (size_t i = 0; i < count; i++) {
+        if (!buttons[i]) continue;
+        bool active = tab ? strcmp(tab, choices[i].value) == 0
+                          : number == g_ascii_strtoull(choices[i].value, NULL, 10);
+        if (active) gtk_widget_add_css_class(buttons[i], "active");
+        else gtk_widget_remove_css_class(buttons[i], "active");
+        gtk_widget_set_sensitive(buttons[i], !ctx->config_read_only);
+    }
+}
+
+void emocon_sync_settings_ui(AppCtx *ctx) {
+    emocon_settings_sync_ui(ctx);
+}
+
+void emocon_settings_sync_ui(AppCtx *ctx) {
+    if (!ctx || !ctx->settings_box) return;
+    bool prev = ctx->syncing_settings;
+    ctx->syncing_settings = true;
+    sync_snips_choices(ctx, ctx->clip_limit_btns, CLIP_LIMITS, G_N_ELEMENTS(CLIP_LIMITS), ctx->clipboard_limit, NULL);
+    sync_snips_choices(ctx, ctx->clip_budget_btns, CLIP_BUDGETS, G_N_ELEMENTS(CLIP_BUDGETS), ctx->clipboard_max_bytes, NULL);
+    sync_snips_choices(ctx, ctx->clip_arch_days_btns, ARCHIVE_DAYS, G_N_ELEMENTS(ARCHIVE_DAYS), ctx->clipboard_archive_days, NULL);
+    sync_snips_choices(ctx, ctx->clip_arch_del_btns, DELETE_DAYS, G_N_ELEMENTS(DELETE_DAYS), ctx->clipboard_archive_delete_days, NULL);
+    sync_snips_choices(ctx, ctx->snips_tab_btns, SNIPS_TABS, G_N_ELEMENTS(SNIPS_TABS), 0, ctx->snips_default_tab);
+    emocon_settings_sync_private_copy_hotkey(ctx, ctx->private_copy_hotkey_enabled);
     const char *themes[3] = { "dark", "light", "system" };
     for (int i = 0; i < 3; i++) {
         if (ctx->theme_btns[i]) {
@@ -224,7 +280,7 @@ void emocon_sync_settings_ui(AppCtx *ctx) {
     if (ctx->clear_recents_btn) gtk_widget_set_sensitive(ctx->clear_recents_btn, rw);
     if (ctx->reset_window_btn) gtk_widget_set_sensitive(ctx->reset_window_btn, rw);
     emocon_redraw_tone_swatches(ctx);
-    ctx->syncing_settings = false;
+    ctx->syncing_settings = prev;
 }
 
 static void on_theme_btn(GtkButton *btn, gpointer data) {
@@ -513,6 +569,14 @@ static void on_sw_snips_hotkey(GObject *obj, GParamSpec *pspec, gpointer data) {
     emocon_queue_cmdf(ctx, "SYS_SET_SNIPS_HOTKEY\t%d", active ? 1 : 0);
 }
 
+static void on_sw_private_copy_hotkey(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    AppCtx *ctx = data;
+    if (ctx->syncing_settings || ctx->config_read_only) return;
+    ctx->private_copy_hotkey_enabled = gtk_switch_get_active(GTK_SWITCH(obj));
+    emocon_queue_cmdf(ctx, "HOTKEY_SET_PRIVATE_COPY\t%d", ctx->private_copy_hotkey_enabled ? 1 : 0);
+}
+
 static void on_reinstall_shortcut(GtkButton *btn, gpointer data) {
     (void)btn;
     AppCtx *ctx = (AppCtx *)data;
@@ -775,6 +839,7 @@ static GtkWidget *add_toggle_row(GtkWidget *card, const char *title, const char 
     gtk_widget_add_css_class(l1, "emocon-setting-name");
     gtk_label_set_xalign(GTK_LABEL(l1), 0.0f);
     GtkWidget *l2 = gtk_label_new(sub);
+    gtk_label_set_wrap(GTK_LABEL(l2), TRUE);
     gtk_widget_add_css_class(l2, "emocon-setting-desc");
     gtk_label_set_xalign(GTK_LABEL(l2), 0.0f);
     gtk_box_append(GTK_BOX(col), l1);
@@ -789,6 +854,49 @@ static GtkWidget *add_toggle_row(GtkWidget *card, const char *title, const char 
     gtk_box_append(GTK_BOX(row), sw);
     gtk_box_append(GTK_BOX(card), row);
     return sw;
+}
+
+static void on_snips_choice(GtkButton *btn, gpointer data) {
+    AppCtx *ctx = data;
+    if (ctx->syncing_settings || ctx->config_read_only) return;
+    const char *key = g_object_get_data(G_OBJECT(btn), "setting-key");
+    const char *value = g_object_get_data(G_OBJECT(btn), "setting-value");
+    uint64_t *number = g_object_get_data(G_OBJECT(btn), "setting-number");
+    if (number) {
+        *number = g_ascii_strtoull(value, NULL, 10);
+        ctx->view_needs_reload = true;
+    } else {
+        g_strlcpy(ctx->snips_default_tab, value, sizeof(ctx->snips_default_tab));
+    }
+    emocon_set_setting(ctx, key, value);
+    emocon_settings_sync_ui(ctx);
+}
+
+static void add_snips_choices(AppCtx *ctx, GtkWidget *card, const char *title, const char *key,
+                              GtkWidget **buttons, const SnipsChoice *choices, size_t count,
+                              uint64_t *number) {
+    GtkWidget *group = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget *label = gtk_label_new(title);
+    gtk_widget_add_css_class(label, "emocon-setting-name");
+    gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+    gtk_box_append(GTK_BOX(group), label);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_add_css_class(row, "emocon-seg-row");
+    gtk_box_set_homogeneous(GTK_BOX(row), TRUE);
+    for (size_t i = 0; i < count; i++) {
+        GtkWidget *btn = gtk_button_new_with_label(choices[i].label);
+        gtk_widget_add_css_class(btn, "emocon-seg-pill");
+        gtk_widget_add_css_class(btn, "emocon-seg-btn");
+        gtk_widget_set_can_focus(btn, FALSE);
+        g_object_set_data(G_OBJECT(btn), "setting-key", (gpointer)key);
+        g_object_set_data(G_OBJECT(btn), "setting-value", (gpointer)choices[i].value);
+        g_object_set_data(G_OBJECT(btn), "setting-number", number);
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_snips_choice), ctx);
+        buttons[i] = btn;
+        gtk_box_append(GTK_BOX(row), btn);
+    }
+    gtk_box_append(GTK_BOX(group), row);
+    gtk_box_append(GTK_BOX(card), group);
 }
 
 static GtkWidget *make_settings_tab_scroll(AppCtx *ctx, GtkWidget **out_root) {
@@ -1121,6 +1229,25 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     ctx->sw_clip_clear_startup = add_toggle_row(ccard, "Clear clipboard on startup", "Wipe unpinned copies on restart", G_CALLBACK(on_sw_clip_clear_startup), ctx);
     ctx->sw_clip_auto_gif_url = add_toggle_row(ccard, "Auto-download copied .gif URLs", "Fetch direct .gif links copied to clipboard", G_CALLBACK(on_sw_clip_auto_gif_url), ctx);
     ctx->sw_strip_markdown_paste = add_toggle_row(ccard, "Strip Markdown on paste", "Clean headings, bold & fences by default · Alt inverts", G_CALLBACK(on_sw_strip_markdown_paste), ctx);
+    /* Before the first config snapshot, zero budget and empty tab are invalid.
+     * Once loaded, zero count and age values are intentional. */
+    if (!ctx->clipboard_max_bytes && !ctx->snips_default_tab[0]) {
+        ctx->clipboard_limit = 50;
+        ctx->clipboard_max_bytes = 262144000;
+        ctx->clipboard_archive_days = 7;
+        ctx->clipboard_archive_delete_days = 30;
+        g_strlcpy(ctx->snips_default_tab, "last", sizeof(ctx->snips_default_tab));
+    }
+    add_snips_choices(ctx, ccard, "Active clipboard limit", "clipboard_limit",
+                      ctx->clip_limit_btns, CLIP_LIMITS, G_N_ELEMENTS(CLIP_LIMITS), &ctx->clipboard_limit);
+    add_snips_choices(ctx, ccard, "Clipboard cache limit", "clipboard_max_bytes",
+                      ctx->clip_budget_btns, CLIP_BUDGETS, G_N_ELEMENTS(CLIP_BUDGETS), &ctx->clipboard_max_bytes);
+    add_snips_choices(ctx, ccard, "Auto-archive after", "clipboard_archive_days",
+                      ctx->clip_arch_days_btns, ARCHIVE_DAYS, G_N_ELEMENTS(ARCHIVE_DAYS), &ctx->clipboard_archive_days);
+    add_snips_choices(ctx, ccard, "Delete archive after", "clipboard_archive_delete_days",
+                      ctx->clip_arch_del_btns, DELETE_DAYS, G_N_ELEMENTS(DELETE_DAYS), &ctx->clipboard_archive_delete_days);
+    add_snips_choices(ctx, ccard, "Snips default tab", "snips_default_tab",
+                      ctx->snips_tab_btns, SNIPS_TABS, G_N_ELEMENTS(SNIPS_TABS), NULL);
     gtk_box_append(GTK_BOX(med_root), ccard);
     gtk_stack_add_named(GTK_STACK(st), med_page, "media");
 
@@ -1137,6 +1264,7 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
     if (ctx->gnome_session) {
         ctx->sw_hotkey = add_toggle_row(sc_card, "Global toggle shortcut", "Super+. and Super+; toggle Emocon", G_CALLBACK(on_sw_hotkey), ctx);
         ctx->sw_snips_hotkey = add_toggle_row(sc_card, "Snips shortcut (Super+V)", "Open Snips & Clipboard directly with Super+V", G_CALLBACK(on_sw_snips_hotkey), ctx);
+        ctx->sw_private_copy_hotkey = add_toggle_row(sc_card, "Private copy (Super+Shift+C)", "Copy without saving to Snips clipboard history", G_CALLBACK(on_sw_private_copy_hotkey), ctx);
     }
 #endif
 #ifndef __APPLE__
@@ -1256,11 +1384,14 @@ static GtkWidget *build_settings_view(AppCtx *ctx) {
 #else
         { "Toggle Emocon",          "Super + . / ;" },
         { "Open Snips & Clipboard", "Super + V" },
+        { "Private copy (no save)", "Super + Shift + C" },
 #endif
         { "Move selection",         "Ctrl + Arrows" },
         { "Insert & close",         "Enter" },
         { "Insert (stay / invert)", "Shift + Enter" },
-        { "Paste clean (toggle MD)", "Alt + Enter / Click" },
+        { "Paste clean (strip Markdown)", "Alt + Enter" },
+        { "Quick Look preview (Snips)", "Space" },
+        { "Save note / snip in Editor", "Ctrl + S" },
         { "Switch main tab",        "Ctrl + 1–5 / Tab" },
         { "Switch sub-menu / tab",  "Ctrl + Shift + ←/→" },
         { "Reorder snip",           "Ctrl + Shift + ↑/↓" },

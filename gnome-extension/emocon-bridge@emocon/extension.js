@@ -48,6 +48,9 @@ const DBUS_IFACE = `
     <method name="PasteClipboard">
       <arg type="b" direction="out" name="ok"/>
     </method>
+    <method name="CopySelection">
+        <arg type="b" direction="out" name="ok"/>
+    </method>
     <method name="PasteClipboardForTarget">
       <arg type="t" direction="in" name="target_token"/>
       <arg type="b" direction="out" name="ok"/>
@@ -181,6 +184,10 @@ export default class EmoconBridgeExtension extends Extension {
             return;
         }
         this._impl.PasteClipboardForTargetAsync(0, invocation);
+    }
+
+    CopySelection() {
+        return this._impl ? this._impl.CopySelection() : false;
     }
 
     PasteClipboardForTargetAsync(params, invocation) {

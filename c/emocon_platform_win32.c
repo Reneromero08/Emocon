@@ -322,6 +322,8 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
     return sent == 4;
 }
 
+bool emocon_bridge_copy_selection(void) { return false; }
+
 bool emocon_bridge_paste_clipboard(void) {
     return emocon_bridge_paste_clipboard_for_target(0);
 }

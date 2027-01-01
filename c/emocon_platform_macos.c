@@ -327,6 +327,8 @@ bool emocon_bridge_paste_clipboard_for_target(uint64_t target_token) {
     return emocon_bridge_paste_clipboard();
 }
 
+bool emocon_bridge_copy_selection(void) { return false; }
+
 bool emocon_bridge_paste_clipboard(void) {
     if (!AXIsProcessTrusted()) return false;
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);

@@ -425,6 +425,53 @@ export class EmoconBridgeImpl {
         return this.InsertTextV2(text);
     }
 
+    _ensureVirtualKeyboard() {
+        if (!this._vkb) {
+            const seat = this._getBackend()?.get_default_seat();
+            this._vkb = seat?.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        }
+        return this._vkb;
+    }
+
+    CopySelection() {
+        try {
+            const target = global.display.get_focus_window();
+            if (!this._isWindowAlive(target))
+                return false;
+            const keyboard = this._ensureVirtualKeyboard();
+            if (!keyboard || global.display.get_focus_window() !== target)
+                return false;
+
+            // Never activate a remembered window. Clear shortcut modifiers before
+            // sending the copy chord to the current selection.
+            const send = (key, state) =>
+                keyboard.notify_keyval(GLib.get_monotonic_time(), key, state);
+            const {PRESSED, RELEASED} = Clutter.KeyState;
+            const [, , mods] = global.get_pointer();
+            const mask = Clutter.ModifierType;
+            if (mods & (mask.SUPER_MASK | mask.MOD4_MASK)) {
+                send(Clutter.KEY_Super_L, RELEASED);
+                send(Clutter.KEY_Super_R, RELEASED);
+            }
+            if (mods & mask.SHIFT_MASK) {
+                send(Clutter.KEY_Shift_L, RELEASED);
+                send(Clutter.KEY_Shift_R, RELEASED);
+            }
+            if (global.display.get_focus_window() !== target)
+                return false;
+            send(Clutter.KEY_Control_L, PRESSED);
+            try {
+                send(Clutter.KEY_c, PRESSED);
+                send(Clutter.KEY_c, RELEASED);
+            } finally {
+                send(Clutter.KEY_Control_L, RELEASED);
+            }
+            return true;
+        } catch (_e) {
+            return false;
+        }
+    }
+
     _scheduleVerifiedPaste(targetToken, onDone) {
         this._cancelPendingPaste();
         try {
@@ -451,15 +498,7 @@ export class EmoconBridgeImpl {
                     return;
                 }
             }
-            const backend = this._getBackend();
-            const seat = backend ? backend.get_default_seat() : null;
-            if (!seat) {
-                onDone(false);
-                return;
-            }
-            if (!this._vkb)
-                this._vkb = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
-            const vkb = this._vkb;
+            const vkb = this._ensureVirtualKeyboard();
             if (!vkb) {
                 onDone(false);
                 return;

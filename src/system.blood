@@ -42,6 +42,8 @@ pub fn format_desktop_exec(path: str) -> str {
     try { b.to_str()? } catch { std.Malformed { .. } => path.clone() }
 }
 
+// Only UI actions enter FAST_IPC or the SIGUSR fallback. In particular,
+// --private-copy goes straight through the final exec with its argv intact.
 pub fn build_toggle_script(cwd: str) -> str {
     let b = std.bytes.Bytes.with_capacity(cwd.len() + 1024)
     b.push_str("#!/usr/bin/env bash\nset -e\n")
@@ -456,6 +458,7 @@ pub const GNOME_KB_BASE: str = "org.gnome.settings-daemon.plugins.media-keys"
 pub const GNOME_KB_SCHEMA: str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding"
 pub const GNOME_KB_PERIOD: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-period/"
 pub const GNOME_KB_SEMICOLON: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emoji-picker-semicolon/"
+pub const GNOME_KB_PRIVATE_COPY: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emocon-private-copy/"
 pub const GNOME_KB_SNIPS: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/emocon-snips/"
 pub const GNOME_SHELL_KB: str = "org.gnome.shell.keybindings"
 pub const GNOME_SHELL_SCHEMA: str = "org.gnome.shell"
@@ -474,6 +477,8 @@ pub struct IntegrationState {
     pub created_symbolic_icon: bool = false
     pub created_autostart: bool = false
     pub bound_main_shortcuts: bool = false
+    pub bound_private_copy_shortcut: bool = false
+    pub installed_private_copy_cmd: str = ""
     pub bound_snips_shortcut: bool = false
     pub bound_kde_main_shortcut: bool = false
     pub bound_kde_snips_shortcut: bool = false
@@ -1384,6 +1389,10 @@ pub fn preflight_gnome_shortcuts_checked(cfg_dir: str, include_snips: bool, run_
 /// True ONLY when a GNOME custom keybinding command belongs to Emocon (exact match against recorded
 /// installed command, or strict single-executable path ending in `/emocon-toggle` with no command prefix).
 pub fn is_emocon_slot_command(cmd_unquoted: str, recorded_cmd: str, is_snips: bool) -> bool {
+    matches_toggle_command(cmd_unquoted, recorded_cmd, if is_snips { " --snips" } else { "" })
+}
+
+fn matches_toggle_command(cmd_unquoted: str, recorded_cmd: str, suffix: str) -> bool {
     let c = cmd_unquoted.trim()
     if c.is_empty() {
         return false
@@ -1391,11 +1400,11 @@ pub fn is_emocon_slot_command(cmd_unquoted: str, recorded_cmd: str, is_snips: bo
     if !recorded_cmd.is_empty() {
         return c == recorded_cmd
     }
-    let body = if is_snips {
-        if !c.ends_with(" --snips") {
+    let body = if !suffix.is_empty() {
+        if !c.ends_with(suffix) {
             return false
         }
-        let n = c.len() - 8
+        let n = c.len() - suffix.len()
         let b = std.bytes.Bytes.with_capacity(n)
         for i in 0..n { b.push_byte(c.byte(i)) }
         try { b.to_str()? } catch { std.Malformed { .. } => return false }
@@ -1468,7 +1477,12 @@ fn reset_gnome_custom_kb_if_owned(kb_path: str, recorded_cmd: str, is_snips: boo
         return false
     }
     let cur_cmd = gsettings_unquote_str(cmd_res.out)
-    if !is_emocon_slot_command(cur_cmd, recorded_cmd, is_snips) {
+    let owned = if kb_path == GNOME_KB_PRIVATE_COPY {
+        matches_toggle_command(cur_cmd, recorded_cmd, " --private-copy")
+    } else {
+        is_emocon_slot_command(cur_cmd, recorded_cmd, is_snips)
+    }
+    if !owned {
         // Empty or reassigned to another command — never clobber a non-Emocon slot!
         return true
     }
@@ -1693,6 +1707,94 @@ pub fn install_launcher_and_shortcut_checked(
     SysResult { ok: ok_all, msg: if ok_all { "Global shortcut disabled" } else { "Failed to disable global shortcut" } }
 }
 
+fn ensure_user_toggle(mut st: IntegrationState, bin_dir: str, user_toggle: str, app_dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if path_exists_or_symlink(user_toggle) && !is_owned_toggle_file(user_toggle, st.toggle_hash) {
+        let m = "Refusing to overwrite customized or non-Emocon launcher at "
+        m.push(user_toggle)
+        return .Some(m)
+    }
+    let mk_ok = try { std.sys.Fs.make_dir_all(bin_dir)?; true } catch { std.sys.IoError { .. } => false }
+    let tog_txt = build_toggle_script(app_dir)
+    let tog_bytes = std.bytes.of_str(tog_txt)
+    if !mk_ok || !write_file_with_mode_staged(user_toggle, tog_bytes, "0755") {
+        return .Some("Failed to write emocon-toggle launcher")
+    }
+    st.created_toggle = true
+    st.toggle_hash = content_digest(tog_bytes.view_of())
+    .None
+}
+
+pub fn check_gnome_private_copy_hotkey_bound() -> bool needs { std.sys.Process } {
+    let list = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+    if !list.ok || !gsettings_list_contains(list.out, GNOME_KB_PRIVATE_COPY, false) { return false }
+    let slot = capture_gnome_slot(GNOME_KB_PRIVATE_COPY)
+    let binding = ascii_lower(gsettings_unquote_str(slot.binding))
+    slot.valid && matches_toggle_command(gsettings_unquote_str(slot.command), "", " --private-copy")
+        && (binding == "<super><shift>c" || binding == "<shift><super>c")
+}
+
+pub fn set_gnome_private_copy_hotkey_enabled(enable: bool) -> SysResult needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("EMOCON_NO_GSETTINGS") is .Some(_) {
+        return SysResult { ok: true, msg: "GNOME shortcut changes disabled by environment" }
+    }
+    let path = integration_state_path(config_dir())
+    let existing = false
+    let st = match inspect_integration_state_from(path) {
+        .Absent => IntegrationState {},
+        .Valid(s) => { existing = true; move s },
+        _ => return SysResult { ok: false, msg: "Cannot read Emocon shortcut ownership records" },
+    }
+    let slot = capture_gnome_slot(GNOME_KB_PRIVATE_COPY)
+    let list = run_prog_checked3("gsettings", "get", GNOME_KB_BASE, "custom-keybindings")
+    if !slot.valid || !list.ok || list.out.is_empty() {
+        return SysResult { ok: false, msg: "Failed to inspect GNOME Private Copy shortcut" }
+    }
+    let current = gsettings_unquote_str(slot.command)
+    let owned = matches_toggle_command(current, st.installed_private_copy_cmd, " --private-copy")
+    let ok = false
+    if enable {
+        if !owned && (!current.is_empty() || !gsettings_unquote_str(slot.binding).is_empty() || !gsettings_unquote_str(slot.name).is_empty()) {
+            return SysResult { ok: false, msg: "Refusing to overwrite a customized GNOME Private Copy slot" }
+        }
+        let exe = try { std.sys.Fs.read_link("/proc/self/exe")? } catch { std.sys.IoError { .. } => "" }
+        let exe_dir = try { std.path.parent(exe)? } catch { std.NotFound { .. } => "" }
+        let toggle = SYSTEM_TOGGLE_BIN.clone()
+        if !is_package_install_in(exe_dir, SYSTEM_TOGGLE_BIN, SYSTEM_SHARE_DIR) {
+            let app = resolve_app_dir_in("", exe_dir)
+            if app.is_empty() { return SysResult { ok: false, msg: "Cannot locate emocon-blood for Private Copy" } }
+            let bin = std.path.join(std.path.join(resolve_home_dir(), ".local"), "bin")
+            toggle = std.path.join(bin, "emocon-toggle")
+            if ensure_user_toggle(mut st, bin, toggle, app) is .Some(err) {
+                return SysResult { ok: false, msg: err }
+            }
+            if !save_integration_state_to(st, path) {
+                return SysResult { ok: false, msg: "Failed to record launcher ownership" }
+            }
+        }
+        let cmd = format_desktop_exec(toggle)
+        cmd.push(" --private-copy")
+        let desired = GnomeSlotSnapshot {
+            path: GNOME_KB_PRIVATE_COPY, valid: true,
+            command: gsettings_quote_str(cmd),
+            name: gsettings_quote_str("Emocon Private Copy"),
+            binding: gsettings_quote_str("<Super><Shift>c"),
+        }
+        let updated = gsettings_list_add(list.out, GNOME_KB_PRIVATE_COPY, false)
+        ok = restore_gnome_slot(desired) && run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", updated).ok
+        st.installed_private_copy_cmd = cmd
+    } else {
+        ok = reset_gnome_custom_kb_if_owned(GNOME_KB_PRIVATE_COPY, st.installed_private_copy_cmd, false)
+        st.installed_private_copy_cmd = ""
+    }
+    st.bound_private_copy_shortcut = enable
+    if ok && (!existing && !enable || save_integration_state_to(st, path)) {
+        return SysResult { ok: true, msg: if enable { "Private Copy shortcut enabled" } else { "Private Copy shortcut disabled" } }
+    }
+    let restored = restore_gnome_slot(slot)
+    let list_ok = run_prog_checked4("gsettings", "set", GNOME_KB_BASE, "custom-keybindings", list.out).ok
+    SysResult { ok: false, msg: if restored && list_ok { "Private Copy shortcut change failed" } else { "Private Copy shortcut change and rollback failed" } }
+}
+
 pub fn install_snips_shortcut_checked(
     home: str,
     cfg_dir: str,
@@ -1719,19 +1821,9 @@ pub fn install_snips_shortcut_checked(
 
     if enable {
         if !pkg_mode {
-            if path_exists_or_symlink(user_toggle) && !is_owned_toggle_file(user_toggle, st.toggle_hash) {
-                let m = "Refusing to overwrite customized or non-Emocon launcher at "
-                m.push(user_toggle)
-                return SysResult { ok: false, msg: m }
+            if ensure_user_toggle(mut st, bin_dir, user_toggle, app_dir) is .Some(err) {
+                return SysResult { ok: false, msg: err }
             }
-            let mk_ok = try { std.sys.Fs.make_dir_all(bin_dir)?; true } catch { std.sys.IoError { .. } => false }
-            let tog_txt = build_toggle_script(app_dir)
-            let tog_bytes = std.bytes.of_str(tog_txt)
-            if !mk_ok || !write_file_with_mode_staged(user_toggle, tog_bytes, "0755") {
-                return SysResult { ok: false, msg: "Failed to write emocon-toggle launcher" }
-            }
-            st.created_toggle = true
-            st.toggle_hash = content_digest(tog_bytes.view_of())
         }
 
         if run_gsettings {
@@ -2232,6 +2324,11 @@ pub fn uninstall_user_setup_checked(home: str, data_root: str, cfg_dir: str, run
             // Note: when !has_state, st.removed_gnome_tray_super_v is false, so <Super>v is NEVER invented!
             let r2 = install_snips_shortcut_checked(home, cfg_dir, "", false, false, true)
             if !r2.ok { ok_all = false }
+        }
+        if st.bound_private_copy_shortcut || !has_state {
+            if !reset_gnome_custom_kb_if_owned(GNOME_KB_PRIVATE_COPY, st.installed_private_copy_cmd, false) {
+                ok_all = false
+            }
         }
         if st.bound_kde_main_shortcut || st.bound_kde_snips_shortcut {
             let rk = uninstall_kde_shortcuts_checked(
@@ -3323,4 +3420,16 @@ pub fn uninstall_kde_shortcuts_checked(
         ok_all = false
     }
     SysResult { ok: ok_all, msg: if ok_all { "KDE Plasma shortcuts removed ✓" } else { "Failed to verify, remove, or reload KDE Plasma shortcuts (ownership records kept)" } }
+}
+
+test "private_copy_slot_ownership" {
+    let suffix = " --private-copy"
+    let cmd = format_desktop_exec("/home/my user/bin/emocon-toggle")
+    cmd.push(suffix)
+    assert matches_toggle_command(cmd, "", suffix)
+    assert !matches_toggle_command("echo /bin/emocon-toggle --private-copy", "", suffix)
+    assert !matches_toggle_command("/bin/emocon-toggle --snips", "", suffix)
+    assert !matches_toggle_command("/bin/emocon-toggle --private-copy", cmd, suffix)
+    assert !is_emocon_slot_command(cmd, "", true)
+    assert !is_emocon_slot_command(cmd, "", false)
 }

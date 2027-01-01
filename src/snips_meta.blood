@@ -1,0 +1,227 @@
+namespace emocon
+
+fn snips_space(c: u8) -> bool {
+    c == 32 || (c >= 9 && c <= 13)
+}
+
+pub fn is_probably_url(text: str) -> bool {
+    let t = text.trim()
+    let url = ascii_lower(t)
+    if !(url.starts_with("https://") && url.len() > 8)
+        && !(url.starts_with("http://") && url.len() > 7) {
+        return false
+    }
+    for i in 0..t.len() {
+        if snips_space(t.byte(i)) { return false }
+    }
+    true
+}
+
+fn snips_token_at(text: str, pos: u64, limit: u64, token: str) -> bool {
+    pos + token.len() <= limit && std.text.matches_at(text, pos, token)
+}
+
+pub fn is_probably_code(text: str) -> bool {
+    let limit: u64 = if text.len() < 2048 { text.len() } else { 2048 }
+    let hits: u64 = 0
+    let open_brace = false
+    let multiline = false
+    let boundary = true
+    for i in 0..limit {
+        let c = text.byte(i)
+        if c == 96 && snips_token_at(text, i, limit, "```") { return true }
+        if c == 123 {
+            open_brace = true
+        } else if c == 10 && open_brace {
+            multiline = true
+        } else if c == 125 && multiline {
+            hits += 1
+            open_brace = false
+            multiline = false
+        } else if (c == 61 && snips_token_at(text, i, limit, "=>"))
+            || (c == 58 && snips_token_at(text, i, limit, "::"))
+            || (c == 35 && snips_token_at(text, i, limit, "#!/")) {
+            hits += 1
+        } else if boundary && (snips_token_at(text, i, limit, "fn ")
+            || snips_token_at(text, i, limit, "def ")
+            || snips_token_at(text, i, limit, "const ")
+            || snips_token_at(text, i, limit, "function ")
+            || snips_token_at(text, i, limit, "import ")
+            || snips_token_at(text, i, limit, "SELECT ")
+            || snips_token_at(text, i, limit, "FROM ")
+            || snips_token_at(text, i, limit, "return ")
+            || snips_token_at(text, i, limit, "let ")) {
+            hits += 1
+        }
+        if hits >= 2 { return true }
+        boundary = snips_space(c) || c == 123 || c == 59
+    }
+    false
+}
+
+pub fn count_text_lines(text: str) -> u64 {
+    if text.is_empty() { return 0 }
+    let lines: u64 = 1
+    for i in 0..text.len() {
+        if text.byte(i) == 10 { lines += 1 }
+    }
+    lines
+}
+
+fn snips_number(value: u64, suffix: str) -> str {
+    let label = std.json.encode(value)
+    label.push(suffix)
+    label
+}
+
+pub fn format_relative_age(now_secs: u64, ts_secs: u64) -> str {
+    if ts_secs == 0 { return "" }
+    if ts_secs > now_secs {
+        return if ts_secs - now_secs > 60 { "" } else { "now" }
+    }
+    let age = now_secs - ts_secs
+    if age < 60 { return "now" }
+    if age < 3600 { return snips_number(age / 60, "m") }
+    if age < 86400 { return snips_number(age / 3600, "h") }
+    if age < 2592000 { return snips_number(age / 86400, "d") }
+    snips_number(age / 2592000, "mo")
+}
+
+pub fn format_bytes_compact(bytes: u64) -> str {
+    if bytes < 1024 { return snips_number(bytes, " B") }
+    let unit: u64 = if bytes < 1048576 { 1024 } else if bytes < 1073741824 { 1048576 } else { 1073741824 }
+    let suffix = if unit == 1024 { " KB" } else if unit == 1048576 { " MB" } else { " GB" }
+    let tenths = (bytes / unit) * 10 + ((bytes % unit) * 10 + unit / 2) / unit
+    let label = std.json.encode(tenths / 10)
+    if tenths % 10 != 0 {
+        label.push(".")
+        label.push(std.json.encode(tenths % 10))
+    }
+    label.push(suffix)
+    label
+}
+
+fn snips_dimensions(width: u64, height: u64) -> str {
+    let dims = snips_number(width, "×")
+    dims.push(std.json.encode(height))
+    dims
+}
+
+pub fn format_clip_smart_meta(preview_or_text: str, bytes: u64, is_image: bool, width: u64, height: u64, now_secs: u64, created_at: u64, archived_at: u64) -> str {
+    let parts: Vec<str> = []
+    if is_image {
+        parts.push("PNG")
+    } else if is_probably_url(preview_or_text) {
+        parts.push("URL")
+    } else if is_probably_code(preview_or_text) {
+        parts.push("Code")
+    }
+    if archived_at > 0 {
+        let archived = "Archived"
+        let age = format_relative_age(now_secs, archived_at)
+        if !age.is_empty() {
+            archived.push(" ")
+            archived.push(age)
+        }
+        parts.push(move archived)
+    } else {
+        if !is_image {
+            parts.push(format_bytes_compact(bytes))
+        } else if width > 0 && height > 0 {
+            parts.push(snips_dimensions(width, height))
+        }
+        let age = format_relative_age(now_secs, created_at)
+        if !age.is_empty() { parts.push(move age) }
+    }
+    std.text.join(parts, " · ")
+}
+
+pub fn format_snip_smart_meta(category: str, text: str, is_image: bool, width: u64, height: u64) -> str {
+    let parts: Vec<str> = []
+    if !category.is_empty() { parts.push(category.clone()) }
+    if is_image {
+        if width > 0 && height > 0 { parts.push(snips_dimensions(width, height)) }
+    } else {
+        let lines = count_text_lines(text)
+        if lines > 1 { parts.push(snips_number(lines, " lines")) }
+        let info = inspect_snippet_template(text)
+        if info.has_builtins || !info.custom_vars.is_empty() { parts.push("Template") }
+    }
+    std.text.join(parts, " · ")
+}
+
+pub struct SnipsQueryFilter {
+    pub free_text: str = ""
+    pub tags: Vec<str> = []
+    pub only_img: bool = false
+    pub only_pinned: bool = false
+    pub only_archived: bool = false
+    pub only_url: bool = false
+    pub only_code: bool = false
+}
+
+pub fn parse_snips_query(raw: str) -> SnipsQueryFilter {
+    let result = SnipsQueryFilter {}
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        if snips_space(raw.byte(i)) {
+            i += 1
+            continue
+        }
+        let tag = raw.byte(i) == 35 && i + 1 < raw.len() && !snips_space(raw.byte(i + 1))
+        if tag { i += 1 }
+        let start = i
+        while i < raw.len() && !snips_space(raw.byte(i)) { i += 1 }
+        let word = raw[start..i].clone()
+        let key = ascii_lower(word)
+        if tag {
+            result.tags.push(move key)
+        } else if key == "is:img" || key == "is:image" {
+            result.only_img = true
+        } else if key == "is:pin" || key == "is:pinned" {
+            result.only_pinned = true
+        } else if key == "is:archive" || key == "is:archived" {
+            result.only_archived = true
+        } else if key == "is:url" || key == "is:link" {
+            result.only_url = true
+        } else if key == "is:code" {
+            result.only_code = true
+        } else {
+            words.push(move word)
+        }
+    }
+    result.free_text = std.text.join(words, " ")
+    result
+}
+
+pub fn snips_query_has_filters(f: SnipsQueryFilter) -> bool {
+    !f.tags.is_empty() || f.only_img || f.only_pinned || f.only_archived || f.only_url || f.only_code
+}
+
+test "snips_smart_cards_and_filters" {
+    let f = parse_snips_query(" Keep\t#Foo IS:image is:pin is:archive is:LINK is:code\n# is:other")
+    assert snips_query_has_filters(f) && f.only_img && f.only_pinned && f.only_archived && f.only_url && f.only_code
+    assert f.tags.len() == 1 && f.tags[0] == "foo" && f.free_text == "Keep # is:other"
+    assert !is_probably_url("https://example.org/foo bar")
+    assert format_clip_smart_meta(" https://example.org ", 128, false, 0, 0, 301, 1, 0) == "URL · 128 B · 5m"
+    assert format_clip_smart_meta("const f = x => x", 1229, false, 0, 0, 3601, 1, 0) == "Code · 1.2 KB · 1h"
+    assert format_clip_smart_meta("", 0, true, 1920, 1080, 7201, 1, 0) == "PNG · 1920×1080 · 2h"
+    assert format_clip_smart_meta("hi", 2, false, 0, 0, 345601, 1, 1) == "Archived 4d"
+    assert format_snip_smart_meta("Notes", "A\n{{who}}", false, 0, 0) == "Notes · 2 lines · Template"
+    assert format_relative_age(100, 160) == "now" && format_relative_age(100, 161) == ""
+}
+
+test "snips_smart_code_bounds_and_age_thresholds" {
+    let sample = std.text.repeat("x", 2046)
+    sample.push("```")
+    assert !is_probably_code(sample)
+    assert is_probably_code("fn foo() {\n}")
+    assert is_probably_code("```")
+    assert !snips_query_has_filters(parse_snips_query("plain # is:unknown"))
+    assert format_relative_age(100, 0) == ""
+    assert format_relative_age(60, 1) == "now"
+    assert format_relative_age(61, 1) == "1m"
+    assert format_relative_age(86401, 1) == "1d"
+    assert format_relative_age(2592001, 1) == "1mo"
+}

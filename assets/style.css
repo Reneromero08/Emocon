@@ -1256,8 +1256,176 @@ window.emocon-root.light .emocon-kbd {
 window.emocon-root.density-compact .emocon-cell { font-size: 20px; }
 window.emocon-root.density-large .emocon-cell { font-size: 28px; }
 
+/* Snips settings share the standard segmented pill palette. */
+.emocon-seg-row .emocon-seg-btn,
+window.emocon-root.light .emocon-seg-row .emocon-seg-btn {
+    min-width: 0;
+    min-height: 26px;
+    padding: 0 3px;
+    font-size: 11px;
+}
+
+/* Snips editor and preview */
+@define-color emocon_accent #C81E32;
+
+.emocon-editor-root {
+    padding: 6px 14px;
+    color: #f5f5f5;
+}
+
+.emocon-editor-hdr,
+.emocon-editor-cat-row,
+.emocon-editor-footer,
+.emocon-template-row {
+    padding: 2px 0;
+    color: #e8e8e8;
+}
+
+.emocon-editor-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: #f5f5f5;
+}
+
+.emocon-editor-stats,
+.emocon-template-lbl {
+    color: #b8b8b8;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.emocon-editor-stats {
+    font-feature-settings: "tnum" 1;
+}
+
+.emocon-editor-textwrap,
+.emocon-quicklook-scroll {
+    padding: 5px;
+    background-color: #111111;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+}
+
+.emocon-editor-textview,
+.emocon-editor-textview text,
+.emocon-quicklook-body,
+.emocon-quicklook-body text {
+    background-color: transparent;
+    color: #f5f5f5;
+    font-size: 12px;
+}
+
+.emocon-editor-textview.mono,
+window.emocon-root.light .emocon-editor-textview.mono {
+    font-family: monospace;
+}
+
+.emocon-quicklook-img {
+    border-radius: 6px;
+    background-color: #0b0b0b;
+}
+
+.emocon-editor-discard-bar {
+    padding: 4px 6px;
+    border-radius: 7px;
+    background-color: rgba(255, 85, 85, 0.12);
+    color: #ffb0b0;
+    font-size: 11px;
+}
+
+.emocon-cat-pill,
+.emocon-pause-pill,
+.emocon-chip-add {
+    min-width: 0;
+    min-height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: none;
+    color: #c4c4c4;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.emocon-chip-add {
+    min-width: 20px;
+    padding: 0;
+}
+
+.emocon-cat-pill:hover,
+.emocon-pause-pill:hover,
+.emocon-chip-add:hover {
+    background-color: rgba(255, 255, 255, 0.13);
+    color: #ffffff;
+}
+
+window.emocon-root.light .emocon-editor-root,
+window.emocon-root.light .emocon-editor-hdr,
+window.emocon-root.light .emocon-editor-title,
+window.emocon-root.light .emocon-editor-cat-row,
+window.emocon-root.light .emocon-editor-footer,
+window.emocon-root.light .emocon-template-row,
+window.emocon-root.light .emocon-editor-textview,
+window.emocon-root.light .emocon-editor-textview text,
+window.emocon-root.light .emocon-quicklook-body,
+window.emocon-root.light .emocon-quicklook-body text {
+    color: #111111;
+}
+
+window.emocon-root.light .emocon-editor-stats,
+window.emocon-root.light .emocon-template-lbl {
+    color: #555555;
+}
+
+window.emocon-root.light .emocon-editor-textwrap,
+window.emocon-root.light .emocon-quicklook-scroll {
+    background-color: #f5f5f5;
+    border-color: rgba(0, 0, 0, 0.14);
+}
+
+window.emocon-root.light .emocon-quicklook-img {
+    background-color: #e8e8e8;
+}
+
+window.emocon-root.light .emocon-editor-discard-bar {
+    background-color: rgba(210, 45, 45, 0.09);
+    color: #a31515;
+}
+
+window.emocon-root.light .emocon-cat-pill,
+window.emocon-root.light .emocon-pause-pill,
+window.emocon-root.light .emocon-chip-add {
+    background-color: #f0f0f0;
+    border-color: rgba(0, 0, 0, 0.08);
+    color: #3a3a3a;
+}
+
+window.emocon-root.light .emocon-cat-pill:hover,
+window.emocon-root.light .emocon-pause-pill:hover,
+window.emocon-root.light .emocon-chip-add:hover {
+    background-color: #e4e4e4;
+    color: #111111;
+}
+
+.emocon-cat-pill.active,
+.emocon-pause-pill.paused,
+window.emocon-root.light .emocon-cat-pill.active,
+window.emocon-root.light .emocon-pause-pill.paused {
+    color: @emocon_accent;
+    border-color: currentColor;
+    font-weight: 700;
+}
+
+.emocon-editor-textwrap:focus-within,
+window.emocon-root.light .emocon-editor-textwrap:focus-within {
+    border-color: @emocon_accent;
+}
+
 /* Accent overrides (default is logo crimson #C81E32) */
 window.emocon-root.accent-blue .emocon-toptab.active,
+window.emocon-root.accent-blue .emocon-cat-pill.active,
+window.emocon-root.accent-blue .emocon-pause-pill.paused,
 window.emocon-root.accent-blue .emocon-tab.active,
 window.emocon-root.accent-blue .emocon-chipbtn.active,
 window.emocon-root.accent-blue .emocon-snippet-cat,
@@ -1267,6 +1435,7 @@ window.emocon-root.accent-blue .emocon-action-pill.pinned,
 window.emocon-root.accent-blue .emocon-seg-pill.active,
 window.emocon-root.accent-blue .emocon-closebtn.active { color: #38bdf8; }
 window.emocon-root.accent-blue .emocon-search:focus-within,
+window.emocon-root.accent-blue .emocon-editor-textwrap:focus-within,
 window.emocon-root.accent-blue .emocon-seg-pill.active,
 window.emocon-root.accent-blue .emocon-action-pill.pinned,
 window.emocon-root.accent-blue .emocon-choice-row.active { border-color: #38bdf8; }
@@ -1286,6 +1455,8 @@ window.emocon-root.accent-blue .emocon-snippet-card.emocon-drop-after { border-b
 window.emocon-root.accent-blue .emocon-chipbtn.emocon-chip-drop { border-color: #38bdf8; background-color: rgba(56, 189, 248, 0.18); }
 
 window.emocon-root.accent-purple .emocon-toptab.active,
+window.emocon-root.accent-purple .emocon-cat-pill.active,
+window.emocon-root.accent-purple .emocon-pause-pill.paused,
 window.emocon-root.accent-purple .emocon-tab.active,
 window.emocon-root.accent-purple .emocon-chipbtn.active,
 window.emocon-root.accent-purple .emocon-snippet-cat,
@@ -1295,6 +1466,7 @@ window.emocon-root.accent-purple .emocon-action-pill.pinned,
 window.emocon-root.accent-purple .emocon-seg-pill.active,
 window.emocon-root.accent-purple .emocon-closebtn.active { color: #a855f7; }
 window.emocon-root.accent-purple .emocon-search:focus-within,
+window.emocon-root.accent-purple .emocon-editor-textwrap:focus-within,
 window.emocon-root.accent-purple .emocon-seg-pill.active,
 window.emocon-root.accent-purple .emocon-action-pill.pinned,
 window.emocon-root.accent-purple .emocon-choice-row.active { border-color: #a855f7; }
@@ -1314,6 +1486,8 @@ window.emocon-root.accent-purple .emocon-snippet-card.emocon-drop-after { border
 window.emocon-root.accent-purple .emocon-chipbtn.emocon-chip-drop { border-color: #a855f7; background-color: rgba(168, 85, 247, 0.18); }
 
 window.emocon-root.accent-green .emocon-toptab.active,
+window.emocon-root.accent-green .emocon-cat-pill.active,
+window.emocon-root.accent-green .emocon-pause-pill.paused,
 window.emocon-root.accent-green .emocon-tab.active,
 window.emocon-root.accent-green .emocon-chipbtn.active,
 window.emocon-root.accent-green .emocon-snippet-cat,
@@ -1323,6 +1497,7 @@ window.emocon-root.accent-green .emocon-action-pill.pinned,
 window.emocon-root.accent-green .emocon-seg-pill.active,
 window.emocon-root.accent-green .emocon-closebtn.active { color: #22c55e; }
 window.emocon-root.accent-green .emocon-search:focus-within,
+window.emocon-root.accent-green .emocon-editor-textwrap:focus-within,
 window.emocon-root.accent-green .emocon-seg-pill.active,
 window.emocon-root.accent-green .emocon-action-pill.pinned,
 window.emocon-root.accent-green .emocon-choice-row.active { border-color: #22c55e; }
@@ -1342,6 +1517,8 @@ window.emocon-root.accent-green .emocon-snippet-card.emocon-drop-after { border-
 window.emocon-root.accent-green .emocon-chipbtn.emocon-chip-drop { border-color: #22c55e; background-color: rgba(34, 197, 94, 0.18); }
 
 window.emocon-root.accent-amber .emocon-toptab.active,
+window.emocon-root.accent-amber .emocon-cat-pill.active,
+window.emocon-root.accent-amber .emocon-pause-pill.paused,
 window.emocon-root.accent-amber .emocon-tab.active,
 window.emocon-root.accent-amber .emocon-chipbtn.active,
 window.emocon-root.accent-amber .emocon-snippet-cat,
@@ -1351,6 +1528,7 @@ window.emocon-root.accent-amber .emocon-action-pill.pinned,
 window.emocon-root.accent-amber .emocon-seg-pill.active,
 window.emocon-root.accent-amber .emocon-closebtn.active { color: #f59e0b; }
 window.emocon-root.accent-amber .emocon-search:focus-within,
+window.emocon-root.accent-amber .emocon-editor-textwrap:focus-within,
 window.emocon-root.accent-amber .emocon-seg-pill.active,
 window.emocon-root.accent-amber .emocon-action-pill.pinned,
 window.emocon-root.accent-amber .emocon-choice-row.active { border-color: #f59e0b; }

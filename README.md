@@ -66,6 +66,8 @@ Downloads the release-matched installer to a private temporary file, verifies th
 
 > **First launch on GNOME Wayland:** Emocon is usable right away — press **`Super+.`** (or **`Super+V`** for Snips & Clipboard), type `laugh`, and press Enter (inserts directly via IBus when available, or copies to clipboard for `Ctrl+V`). Log out and back in **once** so GNOME Shell activates the bundled target-aware bridge extension for direct Wayland typing and automated image/GIF paste. Run **`emocon --doctor`** anytime to inspect setup health (or **`emocon --doctor --fix --dry-run`** to preview safe repairs).
 >
+> **XWayland apps** such as Brave or Chrome in X11 mode can use IBus even when GNOME Wayland reports no global engine. Emocon looks for a registered engine matching the active XKB layout and variant so it can restore your input source after insertion.
+>
 > **Uninstall anytime** *(package removal and personal-data removal are separate)*:
 > - **Portable installer:** `~/.local/share/emocon-app/install.sh --uninstall` *(keeps your Snips & GIF Vault; add `--purge` to remove Emocon-owned user data conservatively while preserving unrecognized files)*
 > - **`.deb` package:** `/usr/bin/emocon --quit && /usr/bin/emocon --uninstall-user && sudo apt remove emocon`
@@ -127,9 +129,19 @@ Experimental builds are attached to [**GitHub Releases**](https://github.com/Ren
   - Add GIFs via **multi-file picker**, **drag-and-drop**, **direct `.gif` URL**, or browser clipboard capture.
   - **Click / `Enter`** pastes true multi-frame animated GIFs on target-verified backends (and restores your prior clipboard when enabled) or copies for `Ctrl+V`; **drag any GIF tile** directly into Discord, Slack, Chrome, or Telegram with zero clipboard use.
   - Optional per-provider **KLIPY / GIPHY** online search in Settings (keys isolated per provider; explicit **Save & enable**; Esc/Back discards unsaved drafts; stripped from backups).
-- **Custom Snips, AI Prompts & Disk-Backed Clipboard History** — Reusable text (up to 1 MB transactional save) & image snippets alongside local plain-text clipboard history (50 MB unpinned cap; strips `text/html`; skips `x-kde-passwordManagerHint` and `application/x-nspasteboard-concealed`; multiline/long text uses clean clipboard paste with terminal-aware `Ctrl+Shift+V` on GNOME Wayland and optional **`Alt+Enter` / `Alt+Click`** Markdown-to-plain-text cleaning; live external-editor sync; drag-to-reorder & category chips; 25-item Trash + Undo/Redo).
+- **Snips & Clipboard** — Save text and image snips, browse local clipboard history, and press **Space** outside the search field for Quick Look. Long or multiline text uses clipboard paste, with terminal-aware `Ctrl+Shift+V` on GNOME Wayland.
 - **Full skin-tone support** — All **330/330** tone-capable emojis (including `FE0F` variants like ✍️, ✌️, ☝️) globally or per-emoji.
 - **Safe by default** — Corrupt `config.json` opens in read-only recovery mode preserving original bytes; damaged GIF Vault or Clipboard indexes block destructive pruning and offer one-click local rebuilds; backups strip all API keys.
+
+### Snips & Clipboard
+
+- **Note / Snip Editor** — Write in a full-pane editor with one-click category pills, tags, a monospace toggle and live line and character counts. Right-click clipboard text and choose **Open as Note** or **Clean Note** to strip Markdown before saving. Press `Ctrl+S` to save or `Esc` to go back. Unsaved changes trigger a **Discard** or **Keep** prompt.
+- **Tabs** — Browse **All**, **Clipboard**, **Trash**, **Pinned**, **Archive**, **AI Prompts**, **Code**, **Work**, **Notes** and **General**. Use **+** to create a custom tab. Right-click it to **Rename** or **Delete tab**. Deleting a tab moves its snips to General. Emocon remembers the last Snips tab except Trash. To always open All or Clipboard, change **Settings → GIFs & Clips → Snips default tab**.
+- **Drag and drop** — Drop a snip on a category to move it, or a clipboard item to save it as a snip. Both accept **Pinned** and **Trash** as destinations. Drop a clipboard item on **Archive** to set it aside. Manual archiving removes its pin.
+- **Search and badges** — Combine words with `#tag`, `is:img`, `is:pinned`, `is:archived`, `is:url` or `is:code`. Cards show details such as **URL**, **Code**, line count, image dimensions and relative age.
+- **Dynamic snippet templates** — Save `Hi {{name}}, here’s the update for {{date}} at {{time}} — {{clipboard}}`. Picking it prompts for the name, then fills in the local date, time and current clipboard text. Use any named field such as `{{var}}` for a prompt.
+- **Private Copy** — With Emocon running, use `Super+Shift+C` on GNOME or `emocon --private-copy` on Linux. Super leaves the usual Linux terminal copy shortcut `Ctrl+Shift+C` free. If Emocon says Private Copy is armed, copy manually within five seconds. For multiple copies, click **Pause** in the Snips bar once for ten minutes, again to pause indefinitely, and a third time to resume.
+- **Clipboard Archive** — By default, unpinned clips move to Archive after 7 days or when the active count exceeds 50. They expire after 30 days in Archive. In **Settings → GIFs & Clips**, change either timer, choose 25, 50, 100, 250 or unlimited (∞) active items, and set a shared cache budget of 50, 100, 250 (default) or 500 MB, or 1 GB. The budget can evict clips earlier. See [clipboard retention](PRIVACY.md#clipboard-capture-and-retention).
 
 ---
 
@@ -142,6 +154,9 @@ Experimental builds are attached to [**GitHub Releases**](https://github.com/Ren
 | `Enter` | Insert selected item and auto-close Emocon *(default via **Close on Enter**)* |
 | `Shift+Click` / `Shift+Enter` | Invert the close behavior on the fly |
 | `Alt+Click` / `Alt+Enter` | Paste Markdown-cleaned plain text on Clipboard items & Snippets *(inverts the Settings default)* |
+| `Space` | Toggle Quick Look for a selected Snips card outside search |
+| `Ctrl+S` / `Esc` in editor | Save / go back with an unsaved-draft guard |
+| `Super+Shift+C` | Private Copy on GNOME while Emocon is running |
 | `Ctrl+Arrows` / `Up` `Down` | Move grid selection while keeping search focused |
 | `Ctrl+1..5` / `Ctrl+Tab` | Switch between **Emoji / Kaomoji / Symbols / GIFs / Snips** |
 | `Ctrl+Shift+←` / `→` | Switch category, sub-menu chip, or Settings tab |
@@ -149,6 +164,7 @@ Experimental builds are attached to [**GitHub Releases**](https://github.com/Ren
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo snippet, clipboard, and GIF changes |
 | `Ctrl+/` | Jump straight to the **Shortcuts** tab in Settings |
 | `Right-click` | Open docked Action Sheet (Pin, skin tone, tags, reorder, metadata, GIF actions) |
+| Drag snip or clip | Move or save to a category, pin, or trash. Only clips can be archived |
 | `Drag GIF / drop .gif` | Drag GIF straight into apps; drop `.gif` files onto Emocon to import |
 | `Esc` | Unwinds Action Sheet → Settings → clear search → exit search → hide |
 | `Super+.` / `Super+;` / `Super+V` | Toggle Emocon or jump to Snips & Clipboard on GNOME *(Windows: `Win+Shift+.`)* |
@@ -156,12 +172,14 @@ Experimental builds are attached to [**GitHub Releases**](https://github.com/Ren
 
 ```bash
 emocon --snips                        # Open directly on Snips & Clipboard
+emocon --private-copy                 # Ask running Linux instance to skip the next copy
 emocon --page gifs                    # Open on emoji|kaomoji|symbols|gifs|snippets
 emocon --query laugh                  # Launch with search prefilled
 emocon --background                   # Start silently in background (for login autostart)
 emocon --doctor [--json]              # Inspect catalog, storage, shortcuts & bridge health
 emocon --doctor --fix [--dry-run]     # Safely repair missing owned launcher or stock GNOME bridge
 emocon --setup [--no-snips-shortcut]  # Configure launcher, .desktop, shortcuts & GNOME bridge
+emocon --setup --no-private-copy-shortcut  # Skip GNOME Super+Shift+C binding
 emocon --uninstall-user               # Remove per-user shortcuts, launcher & GNOME bridge cleanly
 emocon --quit                         # Gracefully stop a running background Emocon instance
 emocon --version                      # Print version
@@ -193,7 +211,7 @@ Measured locally on Linux (Xvfb `1920×2160`, `/proc/<pid>/smaps_rollup`, `/proc
 | `~/.config/emocon/config.json` | Settings, pins, custom tags, per-emoji tones, text snippets, Trash, isolated provider keys |
 | `~/.config/emocon/integration.json` | Ownership digests for safe `--uninstall-user` and upgrades |
 | `~/.cache/emocon/catalog-v2.bin` | Checksummed binary catalog cache (auto-rebuilt if `data/*.json` changes) |
-| `~/.cache/emocon/clip/` | Ephemeral clipboard history (50 MB unpinned cap) & editor working copies |
+| `~/.cache/emocon/clip/` | Clipboard history and Archive (250 MB shared unpinned budget by default) & editor working copies |
 | `~/.local/share/emocon/snippets/` | Durable saved image snippets |
 | `~/.local/share/emocon/gifs/` | Permanent **Local GIF Vault** (`index.json` + `.gif` files) |
 
@@ -202,7 +220,7 @@ See [PRIVACY.md](PRIVACY.md) for full data-flow & zero-telemetry guarantees, [DE
 ```text
 package.blood                  Blood package manifest (-O2 C11 FFI link)
 src/                           Blood core: main, bridge, catalog (3,944 Emoji 17.0), search, layout,
-                               markdown, config, clipboard, gif, system, repo_check, build_data, verify_ui, tests
+                               markdown, config, clipboard, template, snips_meta, gif, system, repo_check, build_data, verify_ui, tests
 c/                             C11 GTK4 / libadwaita host & Linux / Win32 / macOS platform backends
 assets/                        Vector logos (emocon.svg, emocon-symbolic.svg) & Dark/Light CSS themes
 gnome-extension/               Hot-reloadable GNOME Shell Wayland bridge (v2 target-aware)

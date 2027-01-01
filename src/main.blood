@@ -41,6 +41,10 @@ struct DoctorOut {
     shortcut_period_bound: bool
     shortcut_semicolon_bound: bool
     snips_shortcut_bound: bool
+    private_copy_shortcut_bound: bool
+    private_copy_hotkey_enabled: bool
+    private_copy_hotkey_synced: bool
+    shortcut_private_copy_status: str
     shortcut_main_status: str
     shortcut_snips_status: str
     hotkey_registration_status: str
@@ -245,6 +249,8 @@ pub fn main() -> u8 {
         let run_doctor = false
         let doctor_fix = false
         let dry_run = false
+        let private_copy = false
+        let no_private_copy_shortcut = false
         let no_snips_shortcut = false
         let json_out = false
         let send_quit = false
@@ -277,6 +283,10 @@ pub fn main() -> u8 {
                 install_bridge = true
             } else if a == "--setup" {
                 run_setup = true
+            } else if a == "--private-copy" {
+                private_copy = true
+            } else if a == "--no-private-copy-shortcut" {
+                no_private_copy_shortcut = true
             } else if a == "--no-snips-shortcut" {
                 no_snips_shortcut = true
             } else if a == "--doctor" {
@@ -327,6 +337,7 @@ pub fn main() -> u8 {
             let help = VERSION.clone()
             help.push("\nUsage: emocon-blood [OPTIONS]\n\nOptions:\n")
             help.push("  --snips                 Open directly on the Snips & Clipboard tab\n")
+            help.push("  --private-copy          Ask the running daemon to copy without saving to history\n")
             help.push("  --page <tab>            Open on emoji|kaomoji|symbols|gifs|snippets\n")
             help.push("  --query <text>          Prefill search box\n")
             help.push("  --background            Start silently in the background (for login autostart)\n")
@@ -334,7 +345,8 @@ pub fn main() -> u8 {
             help.push("  --doctor --fix [--dry-run] Safely repair missing owned launcher or stock GNOME bridge\n")
             help.push("  --setup                 Install launcher, .desktop entry, shortcuts & GNOME bridge\n")
             help.push("  --no-snips-shortcut     Opt out of Super+V reassignment during --setup\n")
-            help.push("  --install-shortcuts     Install emocon-toggle, .desktop entry, Super+. & Super+V\n")
+            help.push("  --no-private-copy-shortcut  Skip Super+Shift+C during setup or shortcut install\n")
+            help.push("  --install-shortcuts     Install launcher, Super+., Super+V and Super+Shift+C\n")
             help.push("  --uninstall-shortcuts   Remove Emocon GNOME shortcuts and restore Super+V (if owned)\n")
             help.push("  --uninstall-user        Remove per-user launcher, .desktop, shortcuts & GNOME bridge\n")
             help.push("  --install-bridge        Install and enable the GNOME Shell Wayland bridge extension\n")
@@ -349,6 +361,15 @@ pub fn main() -> u8 {
         if show_version {
             write_stdout_line(VERSION)
             return 0
+        }
+
+        if private_copy {
+            let handled = provide { EmoconHost } {
+                EmoconHost.try_activate_existing(std.bytes.of_str("private_copy")) != 0
+            }
+            if handled { return 0 }
+            write_stderr_line("Emocon daemon is not running; start Emocon first to use --private-copy")
+            return 1
         }
 
         if check_repo {
@@ -506,6 +527,12 @@ pub fn main() -> u8 {
             } else {
                 false
             }
+            let private_kb = gnome_s && !no_gs && check_gnome_private_copy_hotkey_bound()
+            let private_sc_st = if !gnome_s { "not_applicable" }
+                else if no_gs { "unknown" }
+                else if private_kb { "bound" }
+                else if !cfg_d.private_copy_hotkey_enabled { "disabled" }
+                else { "unbound" }
             let snips_sc_st = if gnome_s {
                 if no_gs {
                     "unknown"
@@ -669,6 +696,10 @@ pub fn main() -> u8 {
                 shortcut_period_bound: per_kb,
                 shortcut_semicolon_bound: semi_kb,
                 snips_shortcut_bound: snips_kb,
+                private_copy_shortcut_bound: private_kb,
+                private_copy_hotkey_enabled: cfg_d.private_copy_hotkey_enabled,
+                private_copy_hotkey_synced: cfg_d.private_copy_hotkey_synced,
+                shortcut_private_copy_status: private_sc_st.clone(),
                 shortcut_main_status: main_sc_st.clone(),
                 shortcut_snips_status: snips_sc_st.clone(),
                 hotkey_registration_status: hk_reg_st.clone(),
@@ -724,6 +755,15 @@ pub fn main() -> u8 {
                     "  • Snips shortcut        Disabled by preference"
                 } else {
                     "  ! Snips shortcut        Not bound (run `emocon --setup`)"
+                })
+                write_stdout_line(if private_kb {
+                    "  ✓ Private Copy          Super+Shift+C"
+                } else if private_sc_st == "disabled" {
+                    "  • Private Copy          Disabled by preference"
+                } else if no_gs {
+                    "  • Private Copy          Unknown"
+                } else {
+                    "  ! Private Copy          Not bound (run emocon --setup)"
                 })
                 write_stdout_line(if bridge_st == "ready" {
                     "  ✓ GNOME integration     Active (v2 target-aware)"
@@ -1089,7 +1129,20 @@ pub fn main() -> u8 {
                     let r2 = install_snips_shortcut_for_exe_checked(exe_dir, false)
                     write_stdout_line(r1.msg)
                     write_stdout_line(r2.msg)
-                    exit_code = if r1.ok && r2.ok { 0 } else { 1 }
+                    let private = set_gnome_private_copy_hotkey_enabled(false)
+                    write_stdout_line(private.msg)
+                    // Retain the preference for a subsequent --install-shortcuts.
+                    let saved = true
+                    if private.ok && r1.ok && !is_path_symlink(config_path()) {
+                        if inspect_config_from(config_path()) is .Valid(existing) {
+                            if existing.private_copy_hotkey_synced {
+                                existing.private_copy_hotkey_synced = false
+                                saved = try { save_config(existing)?; true } catch { std.sys.IoError { .. } => false }
+                                if !saved { write_stderr_line("Could not save Private Copy sync state") }
+                            }
+                        }
+                    }
+                    exit_code = if r1.ok && r2.ok && private.ok && saved { 0 } else { 1 }
                 }
             } else if install_shortcuts || run_setup {
                 let cfg_p_setup = config_path()
@@ -1271,6 +1324,12 @@ pub fn main() -> u8 {
                     let run_gs_setup = std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None
                     // Capture Super+V / tray snapshot whenever enabling OR disabling Snips shortcut!
                     let sc_snap = snapshot_gnome_shortcuts(run_gs_setup, want_snips_kb || no_snips_shortcut)
+                    let want_private = cfg_sc.private_copy_hotkey_enabled && !no_private_copy_shortcut
+                    if run_gs_setup {
+                        let slot = capture_gnome_slot(GNOME_KB_PRIVATE_COPY)
+                        if !slot.valid { sc_snap.complete = false }
+                        sc_snap.slots.push(move slot)
+                    }
                     if !sc_snap.complete {
                         write_stderr_line("emocon: failed to capture complete GNOME shortcut snapshot; refusing to modify shortcuts")
                         provide { EmoconHost } { EmoconHost.release_instance_lock() }
@@ -1367,6 +1426,18 @@ pub fn main() -> u8 {
                             }
                         } else {
                             ok_all = false
+                        }
+                    }
+                    if ok_all {
+                        let private = set_gnome_private_copy_hotkey_enabled(want_private)
+                        write_stdout_line(private.msg)
+                        ok_all = private.ok
+                        if ok_all {
+                            cfg_sc.private_copy_hotkey_enabled = want_private
+                            cfg_sc.private_copy_hotkey_synced = true
+                            attempted_cfg_save = true
+                            ok_all = try { save_config(cfg_sc)?; true } catch { std.sys.IoError { .. } => false }
+                            if !ok_all { write_stderr_line("Could not save Private Copy preference") }
                         }
                     }
                     if ok_all && run_setup && is_gnome_session() {
@@ -1601,16 +1672,22 @@ pub fn main() -> u8 {
         // One-time default Super+V sync for existing GNOME shortcut users (0ms on subsequent launches;
         // suppressed in read-only config recovery mode so damaged config.json is NEVER overwritten!)
         let allow_sync = !cfg_read_only && (std.sys.Env.var("EMOCON_SELFTEST") is .None) && (std.sys.Env.var("EMOCON_NO_GSETTINGS") is .None)
-        if allow_sync && cfg.snips_hotkey_enabled && !cfg.snips_hotkey_synced {
+        let sync_snips = cfg.snips_hotkey_enabled && !cfg.snips_hotkey_synced
+        let sync_private = !cfg.private_copy_hotkey_synced && is_gnome_session()
+        if allow_sync && (sync_snips || sync_private) {
             let home_env = std.sys.Env.var("HOME") ?? ""
             if !home_env.is_empty() {
                 let tog_p = std.path.join(std.path.join(std.path.join(home_env, ".local"), "bin"), "emocon-toggle")
                 let has_tog = try { std.sys.Fs.exists(tog_p)? } catch { std.sys.IoError { .. } => false }
                 let has_logo = try { std.sys.Fs.exists(logo_path)? } catch { std.sys.IoError { .. } => false }
                 if has_tog && has_logo && check_gnome_hotkey_bound() {
-                    let sync_res = install_snips_shortcut_for_exe_checked(exe_dir, true)
-                    if sync_res.ok {
+                    if sync_snips && install_snips_shortcut_for_exe_checked(exe_dir, true).ok {
                         cfg.snips_hotkey_synced = true
+                    }
+                    if sync_private && set_gnome_private_copy_hotkey_enabled(cfg.private_copy_hotkey_enabled).ok {
+                        cfg.private_copy_hotkey_synced = true
+                    }
+                    if (sync_snips && cfg.snips_hotkey_synced) || (sync_private && cfg.private_copy_hotkey_synced) {
                         let _ = try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => () }
                     }
                 }
@@ -1636,6 +1713,10 @@ pub fn main() -> u8 {
             let wm = "emocon: warning: startup clipboard clear incomplete: "
             wm.push(sc_warn)
             write_stderr_line(wm)
+        }
+        // Clear-on-startup and index trust must be settled before applying retention.
+        if !cfg_read_only && undo_st.clip_index_trusted && clip_load.state is .Valid {
+            let _ = maintain_configured_archive(clip_dir, mut clip_idx, cfg)
         }
         let clip_trusted = undo_st.clip_index_trusted
 

@@ -478,7 +478,42 @@ fn click_at(x: i64, y: i64, button: str) needs { std.sys.Process } {
     let _ = run_sh(cmd)
 }
 
-fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, EmoconHost } {
+// The editor and picker share a window and top bar. Check the editor's
+// selected category and bottom character count so an unchanged picker fails.
+fn verify_snips_editor_ppm(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let raw = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return false }
+    let (w, h, pos) = parse_ppm_header(raw)
+    if w != 360 || h != 400 || raw.len() < pos + 360 * 400 * 3 { return false }
+    let category: u64 = 0
+    let stats: u64 = 0
+    for y in 205..355 {
+        for x in 15..255 {
+            let off = pos + (y * 360 + x) * 3
+            let r = raw[off].to_u64()
+            let g = raw[off + 1].to_u64()
+            let b = raw[off + 2].to_u64()
+            if y < 234 && x >= 180 && r > 130 && r > g + 45 && r > b + 35 { category += 1 }
+            if y >= 336 && x < 110 && r > 100 && g > 100 && b > 100 { stats += 1 }
+        }
+    }
+    if category < 8 || stats < 8 {
+        print_err("FAIL: missing selected editor category or character count")
+        return false
+    }
+    true
+}
+
+fn check_snips_geometry(label: str, g: WinGeom) -> bool needs { std.sys.Stdio } {
+    if g.w != 360 || g.h != 400 {
+        let msg = "FAIL: expected 360x400 on "
+        msg.push(label); msg.push(", got "); msg.push(i64_str(g.w)); msg.push("x"); msg.push(i64_str(g.h))
+        print_err(msg)
+        return false
+    }
+    check_geom_ok(label, g)
+}
+
+fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, EmoconHost } {
     let cfg_path = std.path.join(std.path.join(std.path.join(tmp_home, ".config"), "emocon"), "config.json")
     let clip_dir = std.path.join(std.path.join(std.path.join(tmp_home, ".cache"), "emocon"), "clip")
     let sdir = std.path.join(clip_dir, "snippets")
@@ -521,7 +556,12 @@ fn seed_rich_fixture(tmp_home: str) -> bool needs { std.sys.Fs, std.sys.Process,
     let _ = try { save_config_to(cfg, cfg_path)? } catch { std.sys.IoError { .. } => return false }
 
     let cidx = ClipIndex {}
+    if !ingest_clip_text(clip_dir, mut cidx, "Archived fixture", 25) { return false }
+    let archived_id = cidx.items[0].id.clone()
+    if !archive_clip_item(clip_dir, mut cidx, archived_id, clip_now_unix()) { return false }
     let _ = ingest_clip_text(clip_dir, mut cidx, "Copied multi-line text snippet\nwith tabs\tand UTF-8 🚀🔥 for card overflow testing.", 25)
+    let pinned_id = cidx.items[0].id.clone()
+    if !set_clip_pin_state(clip_dir, mut cidx, pinned_id, .Some(true), 25, MAX_CLIP_CACHE_BYTES) { return false }
     let _ = ingest_clip_image_file(clip_dir, mut cidx, clip_tmp_png, 160, 90, 25, MAX_CLIP_CACHE_BYTES)
     let _ = ingest_clip_text(clip_dir, mut cidx, "Trashed clipboard sample entry", 25)
     let tid = cidx.items[0].id.clone()
@@ -701,6 +741,28 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         sleep_ms(260)
     }
 
+    if ok {
+        // The + Add pill sits at the right edge of the All Snips header.
+        let picker = get_win_geom(wid)
+        click_at(picker.x + 320, picker.y + 168, "1")
+        sleep_ms(300)
+        ok = check_snips_geometry("SnipsEditor", get_win_geom(wid))
+        let editor_ppm = std.path.join(tmp, "snips_editor.ppm")
+        capture_ppm(wid, editor_ppm)
+        if !verify_snips_editor_ppm(editor_ppm) { ok = false }
+        if !snap_dir.is_empty() { capture_png(wid, std.path.join(snap_dir, "ui_snips_editor.png")) }
+        let _ = run_sh("xdotool key Escape")
+        sleep_ms(300)
+        if find_wid_for_pid(child_pid, 5) != wid || !check_snips_geometry("SnipsAfterEditor", get_win_geom(wid)) {
+            print_err("FAIL: Escape did not return to the Snips picker")
+            ok = false
+        } else {
+            let ppm = std.path.join(tmp, "snips_after_editor.ppm")
+            capture_ppm(wid, ppm)
+            if !verify_snips_tab_active_ppm(ppm, "SnipsAfterEditor") { ok = false }
+        }
+    }
+
     // 2. Snippets sub-menus via Ctrl+Shift+Right: Clipboard (text + image cards) & Trash
     if ok {
         let g = get_win_geom(wid)
@@ -786,7 +848,7 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
         }
         // Right-click top Clipboard card -> verify Save-as-snippet sheet fits <= 360x400
         if ok {
-            click_at(gc.x + 120, gc.y + 235, "3")
+            click_at(gc.x + 130, gc.y + 235, "3")
             sleep_ms(300)
             let gcs = get_win_geom(wid)
             if !check_geom_ok("ClipboardSheet", gcs) {
@@ -819,6 +881,30 @@ pub fn run_verify_ui(snap_dir: str) -> u8 needs { std.sys.Process, std.sys.Fs, s
             tp.push("/ui_snippets_trash.png")
             capture_png(wid, tp)
         }
+    }
+
+    if ok {
+        // GTK keeps the two drag targets after All. From Trash, advance to Pinned then Archive.
+        let cfg_path = std.path.join(tmp, ".config/emocon/config.json")
+        let chips: Vec<str> = ["Pinned", "Archive"]
+        for chip in chips {
+            let _ = run_sh("xdotool key ctrl+shift+Right")
+            sleep_ms(300)
+            if load_config_from(cfg_path).snips_last_cat != chip {
+                let msg = "FAIL: expected selected Snips chip "
+                msg.push(chip); print_err(msg)
+                ok = false
+                break
+            }
+            if !check_snips_geometry(chip, get_win_geom(wid)) { ok = false; break }
+            if !snap_dir.is_empty() {
+                let name = "ui_snippets_"; name.push(ascii_lower(chip)); name.push(".png")
+                capture_png(wid, std.path.join(snap_dir, name))
+            }
+        }
+        // Return to All for subsequent scenarios that reopen Snips.
+        let _ = run_sh("xdotool key ctrl+shift+Left ctrl+shift+Left ctrl+shift+Left ctrl+shift+Left")
+        sleep_ms(300)
     }
 
     // 3. Emoji Sub-menu switch (People) + right-click Emoji action sheet
