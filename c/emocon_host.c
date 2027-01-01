@@ -1001,7 +1001,6 @@ static gboolean clear_cell_flash_cb(gpointer data) {
 void emocon_update_pause_ui(AppCtx *ctx) {
     GtkWidget *btn = ctx->clip_pause_btn;
     if (!btn) return;
-    gtk_widget_set_visible(btn, strcmp(ctx->page, "snippets") == 0);
     const char *label = "Pause";
     const char *tip = "Pause clipboard capture for 10 minutes";
     char timed[32];
@@ -2753,6 +2752,34 @@ static void cancel_view_pump(AppCtx *ctx) {
     }
 }
 
+static GtkWidget *section_header(AppCtx *ctx, GtkWidget *dest, const char *title) {
+    GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_margin_start(hdr, 14);
+    gtk_widget_set_margin_end(hdr, 14);
+    gtk_widget_set_margin_top(hdr, 12);
+    gtk_widget_set_margin_bottom(hdr, 4);
+    GtkWidget *lbl = gtk_label_new(title);
+    gtk_widget_add_css_class(lbl, "emocon-section");
+    gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+    gtk_widget_set_hexpand(lbl, TRUE);
+    gtk_box_append(GTK_BOX(hdr), lbl);
+    if (!strcmp(ctx->page, "snippets")) {
+        gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
+        if (!gtk_widget_get_first_child(dest)) {
+            /* The header owns the button. The countdown outlives view rebuilds. */
+            GtkWidget *pause = gtk_button_new();
+            gtk_widget_add_css_class(pause, "emocon-pause-pill");
+            gtk_widget_set_can_focus(pause, FALSE);
+            gtk_widget_set_valign(pause, GTK_ALIGN_CENTER);
+            g_signal_connect_swapped(pause, "clicked", G_CALLBACK(emocon_toggle_clip_pause), ctx);
+            gtk_box_append(GTK_BOX(hdr), pause);
+            g_set_weak_pointer(&ctx->clip_pause_btn, pause);
+            emocon_update_pause_ui(ctx);
+        }
+    }
+    return hdr;
+}
+
 static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool append_nav) {
     GtkWidget *recents_target = st->recents_target;
     GtkWidget *main_target = st->main_target;
@@ -2825,16 +2852,7 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
             if (!dest) continue;
             cur_sec_in_main = (dest == main_target);
 
-            GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-            gtk_widget_set_margin_start(hdr, 14);
-            gtk_widget_set_margin_end(hdr, 14);
-            gtk_widget_set_margin_top(hdr, 12);
-            gtk_widget_set_margin_bottom(hdr, 4);
-            GtkWidget *lbl = gtk_label_new(title);
-            gtk_widget_add_css_class(lbl, "emocon-section");
-            gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
-            gtk_widget_set_hexpand(lbl, TRUE);
-            gtk_box_append(GTK_BOX(hdr), lbl);
+            GtkWidget *hdr = section_header(ctx, dest, title);
             if (strcmp(skind, "recents") == 0 && total_count > 6) {
                 char plbl[32];
                 if (ctx->recents_expanded) snprintf(plbl, sizeof(plbl), "Less ▴");
@@ -3415,6 +3433,8 @@ static bool pump_view_lines(AppCtx *ctx, ViewPumpState *st, int max_items, bool 
     } else if (cur_grid && cur_sec_items == 0 && cur_sec_dest) {
         append_empty_section_notice(ctx, cur_sec_dest, cur_grid, st->cur_sec_kind);
     } else if (main_target && ctx->query[0] != '\0' && total_items == 0 && !ctx->gif_online_box) {
+        if (!strcmp(ctx->page, "snippets") && !gtk_widget_get_first_child(main_target))
+            gtk_box_append(GTK_BOX(main_target), section_header(ctx, main_target, "Snips"));
         GtkWidget *nlbl = gtk_label_new("No matches. Try a shorter word or clear your filters.");
         gtk_widget_add_css_class(nlbl, "emocon-gif-empty");
         gtk_label_set_wrap(GTK_LABEL(nlbl), TRUE);
@@ -3707,6 +3727,112 @@ static void apply_view_buf(AppCtx *ctx, char *buf, bool preserve_scroll) {
 
 /* ---- Chip bar, tabs, categories, search ---- */
 
+/* The selected Snips tab must stay usable even while browsing distant drop
+ * targets. Lay out whole buttons between the arrows, reserving the active
+ * button's measured width before spending space on its siblings. */
+typedef struct {
+    GtkWidget parent_instance;
+    int page_width;
+    int skip;  /* Number of inactive buttons to skip, or -1 for automatic reveal. */
+    double wheel;
+} SnipsStrip;
+typedef GtkWidgetClass SnipsStripClass;
+G_DEFINE_TYPE(SnipsStrip, snips_strip, GTK_TYPE_WIDGET)
+
+static void snips_strip_clear(GtkWidget *strip) {
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(strip))) gtk_widget_unparent(child);
+    ((SnipsStrip *)strip)->skip = -1;
+}
+
+static void snips_strip_dispose(GObject *obj) {
+    snips_strip_clear(GTK_WIDGET(obj));
+    G_OBJECT_CLASS(snips_strip_parent_class)->dispose(obj);
+}
+
+static void snips_strip_measure(GtkWidget *strip, GtkOrientation orientation, int for_size,
+                                int *minimum, int *natural, int *min_baseline, int *nat_baseline) {
+    (void)for_size;
+    *minimum = *natural = 0;
+    if (min_baseline) *min_baseline = -1;
+    if (nat_baseline) *nat_baseline = -1;
+    if (orientation == GTK_ORIENTATION_HORIZONTAL) return;
+    for (GtkWidget *c = gtk_widget_get_first_child(strip); c; c = gtk_widget_get_next_sibling(c)) {
+        int height;
+        gtk_widget_measure(c, orientation, -1, NULL, &height, NULL, NULL);
+        *natural = MAX(*natural, height);
+    }
+    *minimum = *natural;
+}
+
+enum { SNIPS_CHIP_GAP = 2 };
+
+static int snips_chip_width(GtkWidget *chip, int width) {
+    int natural;
+    gtk_widget_measure(chip, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &natural, NULL, NULL);
+    /* Even two exceptionally long custom names must fit together. */
+    return MIN(natural, MAX(0, width - SNIPS_CHIP_GAP) / 2);
+}
+
+static void snips_strip_allocate(GtkWidget *widget, int width, int height, int baseline) {
+    (void)baseline;
+    SnipsStrip *strip = (SnipsStrip *)widget;
+    GtkWidget *first = gtk_widget_get_first_child(widget);
+    GtkWidget *active = NULL;
+    const int gap = SNIPS_CHIP_GAP;
+    int total = -gap, active_end = 0, space = width + gap;
+    for (GtkWidget *c = first; c; c = gtk_widget_get_next_sibling(c)) {
+        int size = snips_chip_width(c, width) + gap;
+        total += size;
+        if (gtk_widget_has_css_class(c, "active")) {
+            active = c;
+            active_end = total;
+            space -= size;
+        }
+    }
+    /* Recompute on resize and selection changes, including a rebuild while
+     * unmapped. Inbox always starts at zero. No previous page's adjustment
+     * or pre-layout tick can override this allocation. */
+    bool reveal = strip->skip < 0 || width != strip->page_width;
+    if (reveal) strip->wheel = 0;
+    strip->page_width = width;
+    int skipped = 0, x = 0;
+    for (GtkWidget *c = first; c; c = gtk_widget_get_next_sibling(c)) {
+        int size = snips_chip_width(c, width) + gap;
+        if (c != active && total > width && (reveal ? active_end > width : skipped < strip->skip)) {
+            total -= size;
+            active_end -= size;
+            skipped++;
+            gtk_widget_set_child_visible(c, FALSE);
+            continue;
+        }
+        if (c != active) space -= size;
+        gboolean show = (c == active || space >= 0);
+        gtk_widget_set_child_visible(c, show);
+        if (show) {
+            GtkAllocation rect = {x, 0, size - gap, height};
+            gtk_widget_size_allocate(c, &rect, -1);
+            x += size;
+        }
+    }
+    strip->skip = skipped;
+}
+
+static void snips_strip_class_init(SnipsStripClass *klass) {
+    G_OBJECT_CLASS(klass)->dispose = snips_strip_dispose;
+    klass->measure = snips_strip_measure;
+    klass->size_allocate = snips_strip_allocate;
+}
+
+static void snips_strip_init(SnipsStrip *strip) {
+    strip->skip = -1;
+    gtk_widget_set_hexpand(GTK_WIDGET(strip), TRUE);
+}
+
+static GtkWidget *current_chip_box(AppCtx *ctx) {
+    return !strcmp(ctx->page, "snippets") ? ctx->snips_strip : ctx->chip_box;
+}
+
 bool emocon_is_snip_category(const char *name) {
     return name && *name && g_ascii_strcasecmp(name, "Inbox") && g_ascii_strcasecmp(name, "All") && g_ascii_strcasecmp(name, "Pinned")
         && g_ascii_strcasecmp(name, "Clipboard") && g_ascii_strcasecmp(name, "Archive")
@@ -3754,11 +3880,17 @@ static void on_chip_clicked(GtkButton *btn, gpointer data) {
     g_clear_pointer(&ctx->pending_select_val_id, g_free);
     const char *cname = (const char *)g_object_get_data(G_OBJECT(btn), "chip_name");
     if (!cname) return;
-    for (GtkWidget *c = gtk_widget_get_first_child(ctx->chip_box); c; c = gtk_widget_get_next_sibling(c)) {
+    GtkWidget *row = current_chip_box(ctx);
+    for (GtkWidget *c = gtk_widget_get_first_child(row); c; c = gtk_widget_get_next_sibling(c)) {
         if (c == GTK_WIDGET(btn)) gtk_widget_add_css_class(c, "active");
         else gtk_widget_remove_css_class(c, "active");
     }
-    emocon_reveal_active_pill(GTK_WIDGET(btn));
+    if (row == ctx->snips_strip) {
+        ((SnipsStrip *)row)->skip = -1;
+        gtk_widget_queue_allocate(row);
+    } else {
+        emocon_reveal_active_pill(GTK_WIDGET(btn));
+    }
     if (strcmp(ctx->page, "snippets") == 0 || strcmp(ctx->page, "gifs") == 0) {
         emocon_dismiss_action_sheet(ctx);
         snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", cname);
@@ -3796,42 +3928,53 @@ static void on_chip_clicked(GtkButton *btn, gpointer data) {
     }
 }
 
+static void scroll_chips(AppCtx *ctx, double delta, bool wheel) {
+    if (!strcmp(ctx->page, "snippets")) {
+        SnipsStrip *strip = (SnipsStrip *)ctx->snips_strip;
+        /* A pixel jump could skip a wide drop target entirely. Advance one
+         * whole button per detent and accumulate smooth touchpad events. */
+        strip->wheel = wheel ? strip->wheel + delta : delta;
+        int steps = (int)strip->wheel;
+        if (!steps) return;
+        strip->wheel -= steps;
+        strip->skip = MAX(0, strip->skip + steps);
+        gtk_widget_queue_allocate(ctx->snips_strip);
+        return;
+    }
+    GtkAdjustment *adj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll));
+    gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + delta * (wheel ? 60 : 160));
+}
+
 static void on_chip_scroll_left(GtkButton *btn, gpointer data) {
     (void)btn;
-    AppCtx *ctx = (AppCtx *)data;
-    GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll));
-    if (hadj) gtk_adjustment_set_value(hadj, fmax(0.0, gtk_adjustment_get_value(hadj) - 160.0));
+    scroll_chips(data, -1, false);
 }
 
 static void on_chip_scroll_right(GtkButton *btn, gpointer data) {
     (void)btn;
-    AppCtx *ctx = (AppCtx *)data;
-    GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll));
-    if (hadj) {
-        double max_v = fmax(0.0, gtk_adjustment_get_upper(hadj) - gtk_adjustment_get_page_size(hadj));
-        gtk_adjustment_set_value(hadj, fmin(max_v, gtk_adjustment_get_value(hadj) + 160.0));
-    }
+    scroll_chips(data, 1, false);
 }
 
 static gboolean on_chip_wheel_scroll(GtkEventControllerScroll *ctrl, double dx, double dy, gpointer data) {
     (void)ctrl;
-    AppCtx *ctx = (AppCtx *)data;
-    GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll));
-    if (!hadj) return FALSE;
     double delta = (fabs(dx) > 0.001) ? dx : dy;
     if (fabs(delta) < 0.001) return FALSE;
-    double max_v = fmax(0.0, gtk_adjustment_get_upper(hadj) - gtk_adjustment_get_page_size(hadj));
-    double next = fmax(0.0, fmin(max_v, gtk_adjustment_get_value(hadj) + delta * 60.0));
-    gtk_adjustment_set_value(hadj, next);
+    scroll_chips(data, delta, true);
     return TRUE;
 }
 
 static void apply_chips_buf(AppCtx *ctx, char *buf) {
-    if (!ctx->chip_box) return;
-    emocon_clear_box(ctx->chip_box);
     bool snips = strcmp(ctx->page, "snippets") == 0;
-    emocon_update_pause_ui(ctx);
-    if (snips) g_ptr_array_set_size(ctx->snips_categories, 0);
+    GtkWidget *row = current_chip_box(ctx);
+    if (!row) return;
+    gtk_widget_set_visible(ctx->chip_scroll, !snips);
+    gtk_widget_set_visible(ctx->snips_strip, snips);
+    if (snips) {
+        snips_strip_clear(row);
+        g_ptr_array_set_size(ctx->snips_categories, 0);
+    } else {
+        emocon_clear_box(row);
+    }
     GtkWidget *first_btn = NULL;
     GtkWidget *matched_btn = NULL;
     char *save = NULL;
@@ -3842,7 +3985,7 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
             GtkWidget *add = emocon_make_vector_btn("emocon-chip-add", 22, 10, emocon_draw_chip_plus, NULL);
             gtk_widget_set_tooltip_text(add, "Create new Snips tab");
             g_signal_connect(add, "clicked", G_CALLBACK(on_add_chip), ctx);
-            gtk_box_append(GTK_BOX(ctx->chip_box), add);
+            gtk_widget_set_parent(add, row);
         }
         GtkWidget *b = gtk_button_new_with_label(line);
         gtk_widget_add_css_class(b, "emocon-chipbtn");
@@ -3867,7 +4010,13 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
             g_signal_connect(cdt, "drop", G_CALLBACK(on_chip_drop_accept), ctx);
             gtk_widget_add_controller(b, GTK_EVENT_CONTROLLER(cdt));
         }
-        gtk_box_append(GTK_BOX(ctx->chip_box), b);
+        if (snips) {
+            gtk_label_set_ellipsize(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(b))), PANGO_ELLIPSIZE_END);
+            if (can_manage_snip_category(line)) gtk_widget_set_tooltip_text(b, line);
+            gtk_widget_set_parent(b, row);
+        } else {
+            gtk_box_append(GTK_BOX(row), b);
+        }
         if (!first_btn) first_btn = b;
         if (ctx->active_cat[0] && (snips ? !g_ascii_strcasecmp(line, ctx->active_cat) : !strcmp(line, ctx->active_cat)))
             matched_btn = b;
@@ -3875,7 +4024,6 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
     if (snips) emocon_refresh_editor_cat_pills(ctx);
     if (matched_btn) {
         gtk_widget_add_css_class(matched_btn, "active");
-        if (snips) emocon_reveal_active_pill(matched_btn);
     } else if (first_btn) {
         gtk_widget_add_css_class(first_btn, "active");
         if ((snips || !strcmp(ctx->page, "gifs")) && ctx->active_cat[0]) {
@@ -3884,8 +4032,8 @@ static void apply_chips_buf(AppCtx *ctx, char *buf) {
             emocon_request_view(ctx, false);
         }
     }
-    GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll));
-    if (hadj && !matched_btn) gtk_adjustment_set_value(hadj, 0.0);
+    if (!snips && !matched_btn)
+        gtk_adjustment_set_value(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(ctx->chip_scroll)), 0);
 }
 
 static const char *search_placeholder(const char *page) {
@@ -3945,7 +4093,6 @@ static void switch_to_page(AppCtx *ctx, const char *name) {
     ctx->in_settings = false;
     ctx->in_shortcuts = false;
     if (ctx->gif_api_entry) gtk_widget_set_can_focus(ctx->gif_api_entry, FALSE);
-    emocon_update_pause_ui(ctx);
     emocon_dismiss_action_sheet(ctx);
     if (ctx->settings_btn) gtk_widget_remove_css_class(ctx->settings_btn, "active");
     if (ctx->stack) gtk_stack_set_visible_child_name(GTK_STACK(ctx->stack), "main");
@@ -4087,7 +4234,6 @@ static void reset_to_default_on_hide(AppCtx *ctx) {
 
     emocon_gif_reset_online_view(ctx);
     snprintf(ctx->page, sizeof(ctx->page), "emoji");
-    emocon_update_pause_ui(ctx);
     snprintf(ctx->active_cat, sizeof(ctx->active_cat), "%s", EMOJI_CATS[0]);
     ctx->query[0] = '\0';
 
@@ -4337,11 +4483,12 @@ static void step_submenu(AppCtx *ctx, int dir) {
         }
         return;
     }
-    if (!ctx->chip_box) return;
+    GtkWidget *row = current_chip_box(ctx);
+    if (!row) return;
     GPtrArray *chips = g_ptr_array_new();
     int cur = 0;
     int idx = 0;
-    for (GtkWidget *c = gtk_widget_get_first_child(ctx->chip_box); c; c = gtk_widget_get_next_sibling(c)) {
+    for (GtkWidget *c = gtk_widget_get_first_child(row); c; c = gtk_widget_get_next_sibling(c)) {
         if (!g_object_get_data(G_OBJECT(c), "chip_name")) continue;
         if (gtk_widget_has_css_class(c, "active")) cur = idx;
         g_ptr_array_add(chips, c);
@@ -5844,18 +5991,13 @@ uint64_t emocon_host_open(
     ctx->chip_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ctx->chip_scroll), ctx->chip_box);
     gtk_box_append(GTK_BOX(ctx->chip_bar), ctx->chip_scroll);
+    ctx->snips_strip = g_object_new(snips_strip_get_type(), NULL);
+    gtk_widget_set_visible(ctx->snips_strip, FALSE);
+    gtk_box_append(GTK_BOX(ctx->chip_bar), ctx->snips_strip);
 
     GtkWidget *c_right = emocon_make_vector_btn("emocon-scrollbtn", 24, 12, emocon_draw_chevron, GINT_TO_POINTER(1));
     g_signal_connect(c_right, "clicked", G_CALLBACK(on_chip_scroll_right), ctx);
     gtk_box_append(GTK_BOX(ctx->chip_bar), c_right);
-    ctx->clip_pause_btn = gtk_button_new();
-    gtk_widget_add_css_class(ctx->clip_pause_btn, "emocon-pause-pill");
-    gtk_widget_set_can_focus(ctx->clip_pause_btn, FALSE);
-    gtk_widget_set_margin_start(ctx->clip_pause_btn, 4);
-    gtk_widget_set_valign(ctx->clip_pause_btn, GTK_ALIGN_CENTER);
-    g_signal_connect_swapped(ctx->clip_pause_btn, "clicked", G_CALLBACK(emocon_toggle_clip_pause), ctx);
-    gtk_box_append(GTK_BOX(ctx->chip_bar), ctx->clip_pause_btn);
-    emocon_update_pause_ui(ctx);
     GtkEventController *chip_wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
     gtk_event_controller_set_propagation_phase(chip_wheel, GTK_PHASE_CAPTURE);
     g_signal_connect(chip_wheel, "scroll", G_CALLBACK(on_chip_wheel_scroll), ctx);
@@ -6583,6 +6725,7 @@ void emocon_host_close(uint64_t handle) {
     if (!ctx) return;
     if (ctx->clip_pause_tick_id) g_source_remove(ctx->clip_pause_tick_id);
     ctx->clip_pause_tick_id = 0;
+    g_clear_weak_pointer(&ctx->clip_pause_btn);
     g_clear_handle_id(&ctx->quit_ibus_id, g_source_remove);
     if (ctx->store_cancel) {
         g_cancellable_cancel(ctx->store_cancel);

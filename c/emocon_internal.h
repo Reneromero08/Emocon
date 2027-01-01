@@ -107,6 +107,7 @@ typedef struct {
     GtkWidget *chip_bar;
     GtkWidget *chip_scroll;
     GtkWidget *chip_box;
+    GtkWidget *snips_strip;
     GtkWidget *search_entry;
     GtkWidget *tone_bar;
     GtkWidget *tone_areas[6];
